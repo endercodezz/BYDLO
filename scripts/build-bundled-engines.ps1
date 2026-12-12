@@ -67,7 +67,7 @@ New-Item -ItemType Directory -Force $ovpnDir | Out-Null
 $openvpnSource = Fetch 'openvpn-source'
 Copy-Item $openvpnSource $sources -Force
 if ($Rid.StartsWith('win-')) {
-    Copy-Item (Fetch 'dco-source') (Join-Path $sources 'ovpn-dco-2.8.14-source.tar.gz') -Force
+    Copy-Item (Fetch 'dco-source') (Join-Path $sources 'ovpn-dco-2.8.15-source.tar.gz') -Force
     $msi = Fetch ('openvpn-windows-' + $Rid.Split('-')[1])
     $lessmsiExe = ''
     if ($IsWindows) {

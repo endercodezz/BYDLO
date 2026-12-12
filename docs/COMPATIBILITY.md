@@ -32,7 +32,7 @@ macOS создаёт пользовательский `.app`-обработчи�
 | SOCKS5 / HTTP(S) | sing-box / Xray | ✅ | 🧪 | 🧪 | 🗓 |
 | WireGuard (в пространстве пользователя) | endpoint sing-box | ✅ | 🧪 | 🧪 | 🗓 |
 | WireGuard (нативный туннель) | wireguard.exe / wg-quick | ✅ | 🧪 | 🧪 | 🗓 |
-| AmneziaWG | встроенный amneziawg-go 3.1.20260828 | ✅ Wintun | 🧪 userspace TUN | 🧪 utun | 🗓 |
+| AmneziaWG | встроенный amneziawg-go 3.1.20261116 | ✅ Wintun | 🧪 userspace TUN | 🧪 utun | 🗓 |
 | OpenVPN | openvpn | ✅ | 🧪 | 🧪 | 🗓 |
 | Cloudflare WARP | регистрация в приложении (кнопка) + импорт профиля WireGuard | ✅ | 🧪 | 🧪 | 🗓 |
 
@@ -135,11 +135,11 @@ Hysteria2: ссылки с port hopping принимают списки порт
 
 | Движок | Как BYDLO его получает |
 |---|---|
-| sing-box 1.14.4, Xray-core 26.10.31 | Упаковываются для всех пяти десктопных платформ с проверкой SHA-256. Загрузка по запросу остаётся запасным путём. |
+| sing-box 1.14.9, Xray-core 26.11.9 | Упаковываются для всех пяти десктопных платформ с проверкой SHA-256. Загрузка по запросу остаётся запасным путём. |
 | Zapret: Flowseal 1.10.4 / bol-van 72.13 | Встроен в релизы Windows x64, Linux x64/ARM64 и macOS, только Apple Silicon; CI проверяет SHA-256. Загрузка по запросу и папка пользователя — резервные варианты. |
 | tg-ws-proxy 1.11.4 | Ничего не скачивается: ядро перенесено на C# и встроено в BYDLO. Без HTTP/2 для медиа через Cloudflare (`cf_h2`) и без Cloudflare Worker. PROXY protocol — только v1, см. ниже |
-| AmneziaWG 3.1.20260828 | Windows x64/ARM64 и Linux x64/ARM64: собственный процесс-хост upstream Go-библиотеки, без официального клиента и awg-quick. Windows: встроен подписанный Wintun 0.14.1. macOS Apple Silicon использует utun. |
-| OpenVPN 2.7.9 | Все пять платформ: консольный движок. Windows: DLL и подписанный DCO 2.8.14 извлечены из закреплённого официального MSI; установка DCO и выделенного адаптера — отдельная команда с согласием и правами администратора. Linux/macOS: сборка со статическим OpenSSL 3.6.5; Linux также со статическим libcap-ng 0.9.6. |
+| AmneziaWG 3.1.20261116 | Windows x64/ARM64 и Linux x64/ARM64: собственный процесс-хост upstream Go-библиотеки, без официального клиента и awg-quick. Windows: встроен подписанный Wintun 0.14.1. macOS Apple Silicon использует utun. |
+| OpenVPN 2.7.10 | Все пять платформ: консольный движок. Windows: DLL и подписанный DCO 2.8.15 извлечены из закреплённого официального MSI; установка DCO и выделенного адаптера — отдельная команда с согласием и правами администратора. Linux/macOS: сборка со статическим OpenSSL 3.6.5; Linux также со статическим libcap-ng 0.9.6. |
 | Нативный WireGuard | Официальный клиент, установленный пользователем; для userspace WireGuard доступен встроенный sing-box. |
 
 В Xray-core 26.10.31 MPTCP выключен по умолчанию: это исправление upstream снижает риск,
@@ -172,7 +172,7 @@ VLESS Vision и WireGuard на Darwin и Windows ARM64. Группы `selector` 
 серверу закрепляется до включения туннеля. Изменения привязаны к отдельному `bydlo-awg` и журналу восстановления.
 Хуки `PreUp/PostUp/PreDown/PostDown`, `Table`, `SaveConfig` и DNS-домены в `.conf` отклоняются.
 Адаптер распознаёт параметры закреплённого
-[`amneziawg-go/v3 v3.1.20260828`](https://github.com/amnezia-vpn/amneziawg-go/blob/v3.1.20260828/device/uapi.go):
+[`amneziawg-go/v3 v3.1.20261116`](https://github.com/amnezia-vpn/amneziawg-go/blob/v3.1.20261116/device/uapi.go):
 `Jc/Jmin/Jmax`, `S1–S4`, `H1–H4`, `I1–I5`, а также AWG3 `HeaderProtectionKey`,
 `ContentPaddingAddition`, `RekeyAfterTime`, `RekeyTimeout`, `RejectAfterTime`,
 `KeepaliveTimeout`, `MaxHandshakeAttempts`, `RandomTrailers`, `DisableCookies`.
@@ -206,15 +206,13 @@ Unix-сборка отключает LZO/LZ4, PKCS#11, плагины и DCO: Op
 Ранее сохранённые профили также проверяются перед запуском; небезопасный конфиг отклоняется до записи
 рабочего `.ovpn` и запуска процесса.
 
-### OpenVPN 2.7.9: применимость исправлений безопасности
+### OpenVPN 2.7.10
 
-Закреплены официальные Windows MSI 2.7.9-I001 (amd64 и arm64) и исходный архив `openvpn-2.7.9.tar.gz`.
-До внесения в lock-файлы проверены подписи Authenticode (OpenVPN Inc., отпечаток
-`32BF9F103192726DAA416FEF348066E5F2D831CF`) и GPG-подпись релиза ключом OpenVPN Security Mailing List
-(`F554A3687412CFFEBDEFE0A312F5F7B42F2B01E7`) для всех трёх артефактов, а также их SHA-256; суммы записаны
-в `engines/bundle-inputs.lock.json`. Состав файлов MSI совпадает с 2.7.8-I002: OpenSSL остаётся 3.6.5
-(переход на 4.x попутно не выполняется), `ovpn-dco` 2.8.14 побайтово тот же, libpkcs11-helper 1.31
-и `license.txt` не изменились.
+В [релизе 2.7.10](https://github.com/OpenVPN/openvpn/releases/tag/v2.7.10) исправлены CVE-2026-142094,
+CVE-2026-135412 и CVE-2026-142125. Исправление CVE-2026-135412 относится к mbedTLS, BYDLO использует OpenSSL.
+Для Windows проверены подписи Authenticode OpenVPN Inc. у MSI 2.7.10-I001 для amd64 и arm64.
+Оба пакета содержат OpenSSL 3.6.5 и драйвер DCO 2.8.15. Контрольные суммы MSI и архивов
+исходного кода OpenVPN и DCO закреплены в `engines/bundle-inputs.lock.json`.
 
 Применимость исправлений 2.7.9 к BYDLO:
 

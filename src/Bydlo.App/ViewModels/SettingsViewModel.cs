@@ -215,7 +215,7 @@ public sealed partial class SettingsViewModel : PageViewModel
         new("WireGuard", "Jason A. Donenfeld / WireGuard LLC", "MIT / GPL-2.0", "https://www.wireguard.com", "WireGuard tunnels"),
         new("AmneziaWG", "WireGuard LLC / Amnezia VPN", "MIT (core), GPL-3.0+ (host)", "https://github.com/amnezia-vpn/amneziawg-go", "Obfuscated WireGuard"),
         new("Wintun 0.14.1", "WireGuard LLC", "Prebuilt Binaries License", "https://www.wintun.net/", "", "about.wintun"),
-        new("OpenVPN DCO 2.8.14", "OpenVPN Inc. & contributors", "GPL-2.0", "https://github.com/OpenVPN/ovpn-dco-win", "", "about.dco"),
+        new("OpenVPN DCO 2.8.15", "OpenVPN Inc. & contributors", "GPL-2.0", "https://github.com/OpenVPN/ovpn-dco-win", "", "about.dco"),
         new("OpenSSL 3.6.5", "OpenSSL Project Authors", "Apache-2.0", "https://github.com/openssl/openssl", "TLS / cryptography"),
         new("libcap-ng 0.9.6", "Steve Grubb & contributors", "LGPL-2.1-or-later", "https://github.com/stevegrubb/libcap-ng", "", "about.libcap"),
         new("pkcs11-helper", "Alon Bar-Lev & contributors", "BSD", "https://github.com/OpenSC/pkcs11-helper", "", "about.pkcs11"),

@@ -1,11 +1,11 @@
 {
   "openvpn-windows-x64": {
-    "url": "https://build.openvpn.net/downloads/releases/OpenVPN-2.7.9-I001-amd64.msi",
-    "sha256": "47abc38a15c217b848fe099332a8523500fcbf2ebf8a1eaa7d5648c6e75079aa"
+    "url": "https://build.openvpn.net/downloads/releases/OpenVPN-2.7.10-I001-amd64.msi",
+    "sha256": "77b20c83628280422ca04d8979ff61e5871592283231b258eec63afd1e8f3bc3"
   },
   "openvpn-windows-arm64": {
-    "url": "https://build.openvpn.net/downloads/releases/OpenVPN-2.7.9-I001-arm64.msi",
-    "sha256": "41cd8dc2131bf5621eeb238ade5bbf2dc7c91c4ab6009d74b034c41819e35898"
+    "url": "https://build.openvpn.net/downloads/releases/OpenVPN-2.7.10-I001-arm64.msi",
+    "sha256": "07c8aa83d9c0d682b23ec4e5b3e3aa1ca71759b17eef54ea786b21ba95131926"
   },
   "lessmsi": {
     "url": "https://github.com/activescott/lessmsi/releases/download/v2.12.9/lessmsi-v2.12.9.zip",
@@ -16,24 +16,24 @@
     "sha256": "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
   },
   "openvpn-source": {
-    "url": "https://github.com/OpenVPN/openvpn/releases/download/v2.7.9/openvpn-2.7.9.tar.gz",
-    "sha256": "c42a6ed892ddfe2d6e3317a5040f19bec5827564affb2fe3f2b3904a94daacb1"
+    "url": "https://github.com/OpenVPN/openvpn/releases/download/v2.7.10/openvpn-2.7.10.tar.gz",
+    "sha256": "0584613ade97a5ab67bf3e7b99feaaf6a70d50f8a2600a66cc32ed2458d64d63"
   },
   "openssl-source": {
     "sha256": "a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98",
     "url": "https://github.com/openssl/openssl/releases/download/openssl-3.6.5/openssl-3.6.5.tar.gz"
   },
   "xray-source": {
-    "sha256": "be44f95d497ad4ba6e9d1dcfbbd71e8e51f812aff077d4c15c9947eff5e3046a",
-    "url": "https://codeload.github.com/XTLS/Xray-core/tar.gz/refs/tags/v26.10.31"
+    "sha256": "d5a47bed1b85e1cdfe3cb2f88a02e2db7144f0f8bee541d20b84fafa8fdf6c8d",
+    "url": "https://codeload.github.com/XTLS/Xray-core/tar.gz/refs/tags/v26.11.9"
   },
   "dco-source": {
-    "sha256": "9b86879f27f23a9cce3ff137c22f3147ddc0824e05e495f128e0e5318b39b3e3",
-    "url": "https://codeload.github.com/OpenVPN/ovpn-dco-win/tar.gz/refs/tags/2.8.14"
+    "sha256": "b339910ecae569c7e88634fb350d86f323a24364a054d8ef7476e00af0e504b4",
+    "url": "https://codeload.github.com/OpenVPN/ovpn-dco-win/tar.gz/refs/tags/2.8.15"
   },
   "sing-box-source": {
-    "sha256": "0958ccd23b1ea9a141d715d15478b1e040fd04bcca19d8ff5529636b1b753e18",
-    "url": "https://codeload.github.com/SagerNet/sing-box/tar.gz/refs/tags/v1.14.4"
+    "sha256": "0ab5b568826632ee4e38354b269bf30d6737ac20639c48da03d4bc8c191beef3",
+    "url": "https://codeload.github.com/SagerNet/sing-box/tar.gz/refs/tags/v1.14.9"
   },
   "libcap-ng-source": {
     "sha256": "399040138e0ca62fa2bcabd63da9af4431a246ef7a654561a0ca3cb00010a539",
