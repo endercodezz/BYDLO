@@ -19,4 +19,4 @@ CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -mod=readonly -trimpath -buildvcs
 
 В релиз включается архив исходников с `vendor/` и лицензиями зависимостей.
 Лицензия `amneziawg-go` — MIT, copyright WireGuard LLC и Amnezia VPN;
-исходники: https://github.com/amnezia-vpn/amneziawg-go/tree/v3.1.20260828.
+исходники: https://github.com/amnezia-vpn/amneziawg-go/tree/v3.1.20261116.

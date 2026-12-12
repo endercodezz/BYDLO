@@ -3,66 +3,66 @@
   "engines": [
     {
       "id": "sing-box",
-      "version": "1.14.4",
+      "version": "1.14.9",
       "license": "GPL-3.0-or-later (with additional name-use terms)",
       "upstream": "https://github.com/SagerNet/sing-box",
       "assets": {
         "windows-x64": {
-          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-windows-amd64.zip",
-          "sha256": "99185d75d314a07dbba4a130c8ad986cbeb629a07927975636b341ca61f991df",
-          "executable": "sing-box-1.14.4-windows-amd64/sing-box.exe"
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-windows-amd64.zip",
+          "sha256": "51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1",
+          "executable": "sing-box-1.14.9-windows-amd64/sing-box.exe"
         },
         "windows-arm64": {
-          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-windows-arm64.zip",
-          "sha256": "8cd0a4d0cd8cd480be5731ac31f17038969a42d12add9feb6e031fd43d85bbae",
-          "executable": "sing-box-1.14.4-windows-arm64/sing-box.exe"
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-windows-arm64.zip",
+          "sha256": "6b7e7f617d02b80d62ea6c8feac940cfa476fd6c3006d75365caa38014a07d2d",
+          "executable": "sing-box-1.14.9-windows-arm64/sing-box.exe"
         },
         "linux-x64": {
-          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-amd64.tar.gz",
-          "sha256": "699a1b510aa4396b2176d32d1181920399ebf1e267835da6f3b598d0f7c24968",
-          "executable": "sing-box-1.14.4-linux-amd64/sing-box"
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-linux-amd64.tar.gz",
+          "sha256": "24cadd90f6907ea0c5786a7dd61a3bfc1aa6b6fd0c4455fcf8737b57f6018f33",
+          "executable": "sing-box-1.14.9-linux-amd64/sing-box"
         },
         "linux-arm64": {
-          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-linux-arm64.tar.gz",
-          "sha256": "436441f76ee2f7fe21b5b2d426d3cb261a480455a704865789ad533e4273ec26",
-          "executable": "sing-box-1.14.4-linux-arm64/sing-box"
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-linux-arm64.tar.gz",
+          "sha256": "4b5430e10694163a03abe0781213a4e1d9120394c21b65edcd6337d1b3a0d505",
+          "executable": "sing-box-1.14.9-linux-arm64/sing-box"
         },
         "macos-arm64": {
-          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.4/sing-box-1.14.4-darwin-arm64.tar.gz",
-          "sha256": "0d8c7f5ed5d587b0f1a5e9772a708ec3bfa4ac4c9329604b01d8d9c2ba406838",
-          "executable": "sing-box-1.14.4-darwin-arm64/sing-box"
+          "url": "https://github.com/SagerNet/sing-box/releases/download/v1.14.9/sing-box-1.14.9-darwin-arm64.tar.gz",
+          "sha256": "eabde74438348b7e4566515eb76a7b575578fd38578189ecbd98586e50c462b5",
+          "executable": "sing-box-1.14.9-darwin-arm64/sing-box"
         }
       }
     },
     {
       "id": "xray",
-      "version": "26.10.31",
+      "version": "26.11.9",
       "license": "MPL-2.0",
       "upstream": "https://github.com/XTLS/Xray-core",
       "assets": {
         "windows-x64": {
-          "url": "https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-windows-64.zip",
-          "sha256": "2e04a9995a6f2ad1b28c0bb25c708ecb2695e43a1c9c7889c4b6ac2b48cf7a6a",
+          "url": "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-64.zip",
+          "sha256": "1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d",
           "executable": "xray.exe"
         },
         "windows-arm64": {
-          "url": "https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-windows-arm64-v8a.zip",
-          "sha256": "db062e8a177facacc8ae53d4c9c0df4132b13fc3a89acda6f21d92d36633077e",
+          "url": "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-windows-arm64-v8a.zip",
+          "sha256": "9fdd48ff890e54ffdc37f92df9037c940fe4d4f914755b70cc644b97e9678a83",
           "executable": "xray.exe"
         },
         "linux-x64": {
-          "url": "https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-64.zip",
-          "sha256": "e4bd9119f50ae7c41658b1abd0679ae06f98bd864a2907ff33f2f2cf7081b214",
+          "url": "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-64.zip",
+          "sha256": "b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82",
           "executable": "xray"
         },
         "linux-arm64": {
-          "url": "https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-linux-arm64-v8a.zip",
-          "sha256": "1811c8f1da0c3b6dc707ebaf1c8390e987ba39859a8f0a7aadd8526157f2ec8d",
+          "url": "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-linux-arm64-v8a.zip",
+          "sha256": "64ed6858982a7f5eb85d88b811089063bd4f17561f4c8f44e0f1dc8e6f6430be",
           "executable": "xray"
         },
         "macos-arm64": {
-          "url": "https://github.com/XTLS/Xray-core/releases/download/v26.10.31/Xray-macos-arm64-v8a.zip",
-          "sha256": "0a05dca3bd311b0bc5a89c7ce56350cab1e829e131e4b2bcd48eb304fac07e9a",
+          "url": "https://github.com/XTLS/Xray-core/releases/download/v26.11.9/Xray-macos-arm64-v8a.zip",
+          "sha256": "233f0c66681cd0726f81a6b2b6ed6a5710869e312047b522e46ed53035bebd26",
           "executable": "xray"
         }
       }
@@ -123,7 +123,7 @@
         "macos-arm64": "bydlo-amneziawg"
       },
       "upstream": "https://github.com/amnezia-vpn/amneziawg-go",
-      "version": "3.1.20260828-bydlo1",
+      "version": "3.1.20261116-bydlo1",
       "source": "tools/amneziawg/go.mod + go.sum; engines/bundle-inputs.lock.json"
     },
     {
@@ -138,7 +138,7 @@
         "macos-arm64": "openvpn"
       },
       "upstream": "https://github.com/OpenVPN/openvpn",
-      "version": "2.7.9-I001",
+      "version": "2.7.10-I001",
       "source": "engines/bundle-inputs.lock.json"
     }
   ]
