@@ -68,7 +68,7 @@ let
         f: f.hasExt "go" || f.name == "go.mod" || f.name == "go.sum"
       ) ../tools/amneziawg;
     };
-    vendorHash = "sha256-aX+urfamTADFR0p9IvOQD6sEyqtQxsxU9ibkOZkCANE=";
+    vendorHash = "sha256-3oLwahuYei9XRJ+Db9SsuMMAd92mJb1TFUytP7BVYYk=";
     env.CGO_ENABLED = 0;
     ldflags = [
       "-s"
