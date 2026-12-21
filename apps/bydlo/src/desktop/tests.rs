@@ -3,9 +3,7 @@ use super::{
     generated::ProfileRow,
     import::{Import, ProfileUpdate},
     tools::{telegram, zapret},
-    updates::format_request,
 };
-use bydlo_runtime::network::{Purpose, Request, RequestLog};
 use bydlo_runtime::storage::{Accent, Language as AppLanguage, Theme};
 
 fn snapshot(ui: &Desktop, shot: i32, width: f32, height: f32) {

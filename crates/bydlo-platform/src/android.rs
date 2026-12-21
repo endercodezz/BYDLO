@@ -21,20 +21,6 @@ pub use jni_keystore::{OsKeyring, init, request_vpn, service_storage, vpn_settin
 #[cfg(target_os = "android")]
 pub(crate) use jni_keystore::{call, files_directory};
 
-/// Android supplies the TLS trust store. Only the runtime network client calls this transport.
-#[cfg(target_os = "android")]
-pub fn https_get(address: &str, limit: usize) -> io::Result<Vec<u8>> {
-    let size = i32::try_from(limit).map_err(io::Error::other)?;
-    let mut request = size.to_be_bytes().to_vec();
-    request.extend_from_slice(address.as_bytes());
-    let bytes = call(jni::jni_str!("httpsGet"), &request)
-        .map_err(|_| io::Error::other("HTTPS request failed"))?;
-    if bytes.len() > limit {
-        return Err(io::Error::other("response too large"));
-    }
-    Ok(bytes)
-}
-
 /// Name of the wrapped vault key in the files directory.
 pub const WRAPPED_KEY: &str = "vault-key.wrapped";
 

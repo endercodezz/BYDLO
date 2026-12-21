@@ -27,9 +27,6 @@ mod settings;
 mod shared;
 mod transfer;
 #[cfg(target_os = "android")]
-#[path = "../../bydlo/src/desktop/updates.rs"]
-mod updates;
-#[cfg(target_os = "android")]
 mod vpn;
 
 /// Saved profiles and `.bydlo` transfer (ADR-0014). Profiles are kept in the app's private
@@ -147,20 +144,7 @@ fn android_main(app: slint::android::AndroidApp) {
             Some((profiles, _)) if !ui.get_mock() => Some(vpn::bind(&ui, profiles.clone())),
             _ => None,
         };
-        let mut refresh = updates::bind(&ui, bydlo_runtime::network::Client::online(policy).ok());
-        let weak = ui.as_weak();
-        let journal = slint::Timer::default();
-        journal.start(
-            slint::TimerMode::Repeated,
-            std::time::Duration::from_millis(500),
-            move || {
-                if let Some(ui) = weak.upgrade() {
-                    refresh(&ui);
-                }
-            },
-        );
         let _ = ui.run();
-        journal.stop();
         bydlo_runtime::vpn::close_window();
         if let Some(settings) = settings {
             settings.finish(&ui);

@@ -23,6 +23,7 @@ pub mod helper_setup;
 pub mod import;
 #[cfg(not(target_os = "android"))]
 pub mod migration;
+#[cfg(not(target_os = "android"))]
 pub mod network;
 pub mod profiles;
 #[cfg(not(target_os = "android"))]
@@ -30,7 +31,6 @@ pub mod recovery;
 pub mod storage;
 pub mod theme;
 pub mod transfer;
-pub mod updates;
 pub mod vault;
 #[cfg(any(target_os = "android", test))]
 pub mod vpn;
