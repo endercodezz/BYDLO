@@ -13,7 +13,7 @@
   с helper (.deb, .rpm и AUR) [#689](https://github.com/endercodezz/BYDLO/issues/689).
 - **Серверы и подписки.** Измерять задержку по кнопке [#770](https://github.com/endercodezz/BYDLO/issues/770), запоминать сервер и подключаться
   при запуске [#772](https://github.com/endercodezz/BYDLO/issues/772), обновлять подписки по явной настройке [#777](https://github.com/endercodezz/BYDLO/issues/777), делиться ссылкой и QR-кодом [#778](https://github.com/endercodezz/BYDLO/issues/778).
-- **Настройки.** Добавить проверку обновлений по кнопке [#775](https://github.com/endercodezz/BYDLO/issues/775). В «Дополнительно» вынести порт
+- **Настройки.** В «Дополнительно» вынести порт
   локального прокси и DNS [#773](https://github.com/endercodezz/BYDLO/issues/773), свои JSON-конфигурации [#783](https://github.com/endercodezz/BYDLO/issues/783), пути к sing-box и Xray [#784](https://github.com/endercodezz/BYDLO/issues/784),
   исключения доменов и приложений [#785](https://github.com/endercodezz/BYDLO/issues/785).
 

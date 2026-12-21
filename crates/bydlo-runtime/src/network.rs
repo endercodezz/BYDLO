@@ -1,4 +1,5 @@
 //! One application HTTP entry point. No startup tasks or implicit redirects.
+#[cfg(not(target_os = "android"))]
 pub(crate) mod counters;
 use crate::{
     safety::{EngineMode, SafetyPolicy},
@@ -7,10 +8,11 @@ use crate::{
 use bydlo_core::profile::Secret;
 use std::{
     collections::VecDeque,
-    io::Read,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime},
+    time::SystemTime,
 };
+#[cfg(not(target_os = "android"))]
+use std::{io::Read, time::Duration};
 use thiserror::Error;
 use url::Url;
 
@@ -83,6 +85,7 @@ impl RequestLog {
     }
 
     /// Resolve a peer only during an explicit device connection.
+    #[cfg(not(target_os = "android"))]
     pub(crate) async fn peer_ip(&self, host: &str) -> Option<std::net::IpAddr> {
         crate::safety::ensure_process_allows(crate::safety::GuardedAction::StartEngine).ok()?;
         self.record(Purpose::PeerLookup, host);
@@ -153,27 +156,41 @@ impl<T: Transport> Client<T> {
 }
 
 #[derive(Debug, Clone)]
-pub struct Https(reqwest::blocking::Client);
+#[non_exhaustive]
+pub struct Https {
+    #[cfg(not(target_os = "android"))]
+    client: reqwest::blocking::Client,
+}
 impl Client<Https> {
     pub fn online(policy: SafetyPolicy) -> Result<Self, RequestError> {
         let policy = policy.with_process();
         if policy.is_safe_dev() || policy.engine_mode() == EngineMode::Mock {
             return Err(RequestError::Disabled);
         }
+        #[cfg(not(target_os = "android"))]
         let client = reqwest::blocking::Client::builder()
             .https_only(true)
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(concat!("BYDLO/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| RequestError::Failed)?;
-        Ok(Self::new(Https(client)))
+        Ok(Self::new(Https {
+            #[cfg(not(target_os = "android"))]
+            client,
+        }))
     }
 }
 impl Transport for Https {
+    #[cfg(target_os = "android")]
+    fn get(&mut self, url: &Url, limit: usize) -> Result<Vec<u8>, RequestError> {
+        bydlo_platform::android::https_get(url.as_str(), limit).map_err(|_| RequestError::Failed)
+    }
+
+    #[cfg(not(target_os = "android"))]
     /// Redirects are never followed: a 3xx response is a failure.
     fn get(&mut self, url: &Url, limit: usize) -> Result<Vec<u8>, RequestError> {
         let response = self
-            .0
+            .client
             .get(url.clone())
             .timeout(Duration::from_secs(60))
             .send()
@@ -185,6 +202,7 @@ impl Transport for Https {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 fn read_body(response: impl Read, limit: usize) -> Result<Vec<u8>, RequestError> {
     // Read one extra byte to reject oversized bodies even without Content-Length.
     let mut bytes = Vec::new();
@@ -207,7 +225,7 @@ impl Transport for MockTransport {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "android")))]
 mod tests {
     use super::*;
 

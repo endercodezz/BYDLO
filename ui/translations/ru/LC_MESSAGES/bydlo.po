@@ -1206,3 +1206,31 @@ msgstr "Для постоянной VPN один раз подключитесь
 msgctxt "Desktop"
 msgid "Cannot open VPN settings. Open them in Android settings."
 msgstr "Не удалось открыть настройки VPN. Откройте их в настройках Android."
+
+msgctxt "Desktop"
+msgid "Checking GitHub…"
+msgstr "Проверяем GitHub…"
+
+msgctxt "Desktop"
+msgid "Check for updates"
+msgstr "Проверить обновления"
+
+msgctxt "Desktop"
+msgid "No newer version available."
+msgstr "Более новой версии нет."
+
+msgctxt "Desktop"
+msgid "Could not check for updates on GitHub. Check your connection and try again later."
+msgstr "Не удалось проверить обновления на GitHub. Проверьте подключение и повторите попытку позже."
+
+msgctxt "Desktop"
+msgid "BYDLO {} is available."
+msgstr "Доступна версия BYDLO {}."
+
+msgctxt "Desktop"
+msgid "Open release on GitHub"
+msgstr "Открыть релиз на GitHub"
+
+msgctxt "Desktop"
+msgid "Could not open the browser."
+msgstr "Не удалось открыть браузер."

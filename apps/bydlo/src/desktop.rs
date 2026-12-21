@@ -6,13 +6,14 @@ mod tests;
 mod theme;
 mod tools;
 mod transfer;
+mod updates;
 mod vpn;
 
 use crate::tray::{self, Action, MenuState};
 use bydlo_runtime::{
     components::{Id, Package},
     desktop,
-    network::{Client, Purpose, Request, RequestLog},
+    network::Client,
     safety::{EngineMode, SafetyPolicy},
     storage::{Settings, Store, StoreError},
 };
@@ -62,30 +63,6 @@ impl Desktop {
     }
 }
 
-fn format_request(ui: &Desktop, request: &Request) -> String {
-    let seconds = request
-        .time
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs();
-    let purpose = match request.purpose {
-        Purpose::Subscription => ui.get_log_subscription(),
-        Purpose::UpdateCheck => ui.get_log_update_check(),
-        Purpose::ConnectionCheck => ui.get_log_connection_check(),
-        Purpose::Latency => ui.get_log_latency(),
-        Purpose::ProxyDomains => ui.get_log_proxy_domains(),
-        Purpose::PeerLookup => ui.get_log_peer_lookup(),
-        Purpose::Telegram => ui.get_log_telegram(),
-    };
-    format!(
-        "{:02}:{:02}:{:02} UTC · {purpose} · {}",
-        seconds / 3600 % 24,
-        seconds / 60 % 60,
-        seconds % 60,
-        request.host
-    )
-}
-
 fn window_actions(ui: &Desktop) {
     ui.on_quit(|| {
         let _ = slint::quit_event_loop();
@@ -114,26 +91,6 @@ fn tray_events(ui: &Desktop) -> impl FnMut(&Desktop) + use<> {
                 Action::Toggle => ui.invoke_toggle(),
                 Action::Quit => ui.invoke_quit(),
             }
-        }
-    }
-}
-
-fn journal(mut language: Language, log: RequestLog) -> impl FnMut(&Desktop) {
-    let mut revision = 0;
-    move |ui| {
-        if language != ui.get_language() {
-            language = ui.get_language();
-            revision = 0;
-        }
-        if let Some((next, requests)) = log.snapshot_since(revision) {
-            revision = next;
-            let text = requests
-                .iter()
-                .rev()
-                .map(|r| format_request(ui, r))
-                .collect::<Vec<_>>()
-                .join("\n");
-            ui.set_journal(text.into());
         }
     }
 }
@@ -213,10 +170,10 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
     transfer::bind(&ui, vpn.clone(), store.clone());
     let client = Client::online(policy).ok();
     let log = client.as_ref().map(Client::request_log).unwrap_or_default();
+    let mut refresh_journal = updates::bind(&ui, client.clone());
     import::bind_subscriptions(&ui, vpn.clone(), store.clone(), client);
     vpn.borrow_mut().log = log.clone();
-    let tg = tools::telegram(&ui, policy, store.clone(), log.clone());
-    let mut refresh_journal = journal(ui.get_language(), log);
+    let tg = tools::telegram(&ui, policy, store.clone(), log);
     let zap = tools::zapret(&ui);
     vpn::bind(&ui, policy, vpn.clone(), store.clone());
     window_actions(&ui);

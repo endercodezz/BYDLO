@@ -2,6 +2,8 @@ import { ComboBox, LineEdit, ListView, ScrollView, Palette } from "std-widgets.s
 
 export enum Language { ru, en }
 
+export enum UpdateState { idle, checking, current, available, failed, open-failed }
+
 export enum Phase { idle, connecting, connected, stopping }
 
 export enum Notice {
@@ -442,6 +444,10 @@ export component Desktop inherits Window {
     in-out property <string> diagnostic-text;
     callback preview-report();
     callback copy-report();
+    in property <UpdateState> update-state;
+    in property <string> update-version;
+    callback check-updates();
+    callback open-release();
     in property <string> journal;
     out property <string> log-subscription: @tr("Subscription");
     out property <string> log-update-check: @tr("Update check");
@@ -1326,6 +1332,30 @@ export component Desktop inherits Window {
                     }
                     Rectangle { height: 1px; background: root.line; }
                     SectionLabel { text: @tr("Privacy"); color: root.muted; }
+                    Action {
+                        label: root.update-state == UpdateState.checking ? @tr("Checking GitHub…") : @tr("Check for updates");
+                        ink: root.highlight; outlined: true;
+                        enabled: !root.mock && !root.safe && root.update-state != UpdateState.checking;
+                        activate => { root.check-updates(); }
+                    }
+                    if root.update-state == UpdateState.current : Text {
+                        text: @tr("No newer version available."); color: root.ink; wrap: word-wrap;
+                    }
+                    if root.update-state == UpdateState.failed : Text {
+                        text: @tr("Could not check for updates on GitHub. Check your connection and try again later.");
+                        color: root.danger; wrap: word-wrap;
+                    }
+                    if root.update-state == UpdateState.available || root.update-state == UpdateState.open-failed : VerticalLayout {
+                        spacing: 6px;
+                        Text { text: @tr("BYDLO {} is available.", root.update-version); color: root.ink; wrap: word-wrap; }
+                        Action {
+                            label: @tr("Open release on GitHub"); ink: root.highlight; outlined: true;
+                            activate => { root.open-release(); }
+                        }
+                        if root.update-state == UpdateState.open-failed : Text {
+                            text: @tr("Could not open the browser."); color: root.danger; wrap: word-wrap;
+                        }
+                    }
                     Action {
                         label: root.show-journal ? @tr("Hide request log") : @tr("Request log");
                         ink: root.highlight; outlined: true;

@@ -16,13 +16,15 @@ tokio = { version = "1", features = ["sync"] }
 # Storage and the secret store also run on Android (ADR-0012).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+semver = "1"
+webbrowser = "1"
+url = "2"
 tempfile = "3"
 chacha20poly1305 = "0.11"
 zeroize = "1"
 getrandom = "0.4"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
-url = "2"
 bydlo-ipc.workspace = true
 aes = { version = "0.9", features = ["zeroize"] }
 ctr = "0.10"

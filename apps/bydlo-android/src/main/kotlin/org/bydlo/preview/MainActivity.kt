@@ -50,6 +50,28 @@ class MainActivity : NativeActivity() {
     @Suppress("unused")
     fun unwrapVaultKey(wrapped: ByteArray): ByteArray = VaultKeystore.unwrap(wrapped)
 
+    // Called on the network worker, after the Rust client validates and journals the URL.
+    @Suppress("unused")
+    fun httpsGet(request: ByteArray): ByteArray {
+        val limit = java.nio.ByteBuffer.wrap(request).int
+        require(limit in 0 until Int.MAX_VALUE)
+        val address = String(request, 4, request.size - 4, Charsets.UTF_8)
+        val url = java.net.URL(address)
+        require(url.protocol == "https" && url.userInfo == null)
+        val connection = url.openConnection() as javax.net.ssl.HttpsURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.connectTimeout = 60_000
+            connection.readTimeout = 60_000
+            connection.setRequestProperty("User-Agent", "BYDLO")
+            check(connection.responseCode in 200..299)
+            return connection.inputStream.use { bounded(it, limit) }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
     @Suppress("unused")
     fun openDocument(kind: ByteArray): ByteArray {
         val request = OPEN + kind[0]
