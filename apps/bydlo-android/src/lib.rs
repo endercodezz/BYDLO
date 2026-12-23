@@ -23,6 +23,8 @@ use generated::{Desktop, Metrics, Notice, Phase, ProfileRow};
 
 mod import;
 mod settings;
+// Host tests build the window without the storage and tunnel code that calls the rest.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[path = "../../bydlo/src/desktop/shared.rs"]
 mod shared;
 mod transfer;

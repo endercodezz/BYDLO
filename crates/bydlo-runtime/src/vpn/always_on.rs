@@ -50,7 +50,7 @@ pub(super) fn restore<N: Native>(
     let Loaded::Current(state) = store.load_locked().ok()? else {
         return None;
     };
-    let id = state.settings.last_android_vpn?;
+    let id = state.settings.last_android_vpn.as_deref()?;
     let (index, saved) = state
         .profiles
         .iter()
