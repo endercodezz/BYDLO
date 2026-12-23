@@ -14,7 +14,7 @@ bydlo-core.workspace = true
 serde = { version = "1", features = ["derive"] }
 bydlo-ipc.workspace = true
 bydlo-runtime.workspace = true
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "signal", "sync", "time"] }
 
 [target.'cfg(any(windows, target_os = "linux", target_os = "macos"))'.dependencies]
 getrandom = "0.4"

@@ -23,6 +23,7 @@ use bydlo_core::{
     profile::{Credentials, Protocol, Secret},
     redaction::Event,
 };
+use bydlo_ipc::limits;
 use std::{num::NonZeroU16, path::Path, time::Duration};
 use tokio::{
     sync::{broadcast, oneshot, watch},
@@ -213,6 +214,9 @@ struct Supervisor<R> {
     policy: SafetyPolicy,
     start_limit: Duration,
     stop_limit: Duration,
+    /// Device mode waits for the helper, which has longer limits of its own (#756).
+    tun_start_limit: Duration,
+    tun_stop_limit: Duration,
     active: Option<Active>,
 }
 impl<R: Runner> Supervisor<R> {
@@ -223,7 +227,15 @@ impl<R: Runner> Supervisor<R> {
             policy,
             streams: Streams::default(),
             start_limit: Duration::from_secs(15),
-            stop_limit: Duration::from_secs(5),
+            // On macOS the helper also restores the system proxy.
+            stop_limit: Duration::from_secs(5)
+                + if cfg!(target_os = "macos") {
+                    limits::APP_STATUS + limits::app(limits::PROXY)
+                } else {
+                    Duration::ZERO
+                },
+            tun_start_limit: limits::APP_TUN_START,
+            tun_stop_limit: limits::APP_TUN_STOP,
             active: None,
         }
     }
@@ -236,7 +248,7 @@ impl<R: Runner> Supervisor<R> {
         }
         if protocol.requires_device_mode() {
             let logs = self.streams.logs.clone();
-            let child = timeout(self.start_limit, async {
+            let child = timeout(self.tun_start_limit, async {
                 let request = match protocol {
                     Protocol::OpenVpn => connection.openvpn()?,
                     Protocol::AmneziaWg => connection.amneziawg(&self.journal).await?,
@@ -246,7 +258,7 @@ impl<R: Runner> Supervisor<R> {
             })
             .await
             .map_err(|_| Error::StartTimeout)??;
-            return self.supervise(child, None);
+            return self.supervise(child, None, self.tun_stop_limit);
         }
         let mut plan = connection.prepare().await?;
         let meter = self.streams.meter.clone();
@@ -256,7 +268,11 @@ impl<R: Runner> Supervisor<R> {
             None
         };
         let logs = self.streams.logs.clone();
-        let child = timeout(self.start_limit, async {
+        let (start_limit, stop_limit) = match plan.mode {
+            Mode::Proxy(_) => (self.start_limit, self.stop_limit),
+            Mode::Tun => (self.tun_start_limit, self.tun_stop_limit),
+        };
+        let child = timeout(start_limit, async {
             match plan.mode {
                 Mode::Proxy(_) => self.runner.launch(plan, logs).await,
                 Mode::Tun => {
@@ -275,18 +291,18 @@ impl<R: Runner> Supervisor<R> {
         })
         .await
         .map_err(|_| Error::StartTimeout)??;
-        self.supervise(child, counters)
+        self.supervise(child, counters, stop_limit)
     }
     fn supervise(
         &mut self,
         mut child: R::Child,
         counters: Option<CounterClient>,
+        limit: Duration,
     ) -> Result<(), Error> {
         let meter = self.streams.meter.clone();
         let (tx, rx) = oneshot::channel();
         let state = self.streams.state.clone();
         let logs = self.streams.logs.clone();
-        let limit = self.stop_limit;
         meter.send_replace(Meter::running());
         state.send_replace(State::Running);
         let _ = logs.send(Event::Started);

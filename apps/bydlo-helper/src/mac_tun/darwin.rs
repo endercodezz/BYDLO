@@ -2,6 +2,8 @@ mod awg;
 mod openvpn;
 use super::*;
 use bydlo_core::{engine::Engine, generate};
+use bydlo_helper::cancel;
+use bydlo_ipc::limits;
 use bydlo_runtime::{
     components::Package,
     recovery::mac_proxy::System,
@@ -131,8 +133,9 @@ impl Session {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + limits::LINK_UP;
         loop {
+            cancel::check()?;
             if !self.running() {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }

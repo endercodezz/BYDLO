@@ -4,8 +4,9 @@
 use super::*;
 use bydlo_ipc::{
     Activity, Config, PROTOCOL_VERSION, Request, Response, TunEngine, body_len, decode, encode,
+    limits,
 };
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub(super) struct Host(pub(super) guardian::Guardian);
 pub(super) enum Child {
@@ -92,7 +93,10 @@ fn allowed(engine: TunEngine) -> bool {
         )),
     }
 }
-async fn exchange(pipe: &mut Pipe, req: Request) -> Result<Response, Error> {
+async fn exchange(
+    pipe: &mut (impl AsyncRead + AsyncWrite + Unpin),
+    req: Request,
+) -> Result<Response, Error> {
     let frame = encode(&req).map_err(|_| Error::Process)?;
     pipe.write_all(&frame).await.map_err(|_| Error::Process)?;
     let mut len = [0; 4];
@@ -159,7 +163,7 @@ pub(crate) fn restore() -> Result<bool, Error> {
         .build()
         .map_err(|_| Error::Process)?;
     rt.block_on(async {
-        timeout(Duration::from_secs(5), async {
+        timeout(limits::app(limits::TUN_STOP), async {
             let Some(mut pipe) = handshake().await? else {
                 return Ok(false);
             };
@@ -192,8 +196,7 @@ pub(crate) fn install_driver() -> Result<(), Error> {
         .build()
         .map_err(|_| Error::Process)?;
     rt.block_on(async {
-        // Extraction, pnputil and tapctl are bounded by the helper; allow for all three.
-        timeout(Duration::from_secs(240), async {
+        timeout(limits::app(limits::DRIVER), async {
             let mut pipe = handshake().await?.ok_or(Error::HelperRequired)?;
             let request = Request::InstallDriver {
                 engine: TunEngine::OpenVpn,
@@ -215,10 +218,11 @@ pub(crate) fn install_driver() -> Result<(), Error> {
 }
 /// Poll the helper while `active` holds and send `halt` on stop.
 async fn monitor(
-    mut pipe: Pipe,
+    mut pipe: impl AsyncRead + AsyncWrite + Unpin,
     mut stop: oneshot::Receiver<()>,
     active: Activity,
     halt: fn() -> Request,
+    halt_limit: Duration,
 ) -> Result<(), Error> {
     loop {
         // Finish each frame before sending another one, including during stop.
@@ -226,13 +230,25 @@ async fn monitor(
             _=&mut stop=>true,
             _=tokio::time::sleep(Duration::from_secs(2))=>false,
         };
-        let request = if stopping { halt() } else { Request::Status {} };
-        let response = timeout(Duration::from_secs(3), exchange(&mut pipe, request))
+        let (request, limit) = if stopping {
+            (halt(), limits::app(halt_limit))
+        } else {
+            (Request::Status {}, limits::APP_STATUS)
+        };
+        let response = timeout(limit, exchange(&mut pipe, request))
             .await
-            .map_err(|_| Error::Process)??;
+            .map_err(|_| {
+                if stopping {
+                    Error::StopTimeout
+                } else {
+                    Error::Process
+                }
+            })??;
         match (stopping, response) {
             (true, Response::Done) => return Ok(()),
-            (false, Response::Status { activity }) if activity == active => (),
+            // Another client's request is being handled. This session goes on.
+            (false, Response::Status { activity })
+                if activity == active || activity == Activity::Working => {}
             (
                 false,
                 Response::Status {
@@ -260,42 +276,56 @@ impl Runner for Host {
         if !allowed(request.engine) {
             return Err(Error::HelperRequired);
         }
-        let mut pipe = handshake().await?.ok_or(Error::HelperRequired)?;
-        let start = Request::StartTun {
-            engine: request.engine,
-            version: request.version,
-            config: Config(request.config.expose().clone()),
-        };
-        match exchange(&mut pipe, start).await? {
-            Response::Done => (),
-            Response::Refused {
-                reason: bydlo_ipc::Refusal::Busy,
-            } => return Err(Error::Busy),
-            Response::Refused {
-                reason: bydlo_ipc::Refusal::Component,
-            } => {
-                return Err(match request.engine {
-                    TunEngine::OpenVpn => Error::OpenVpnMissing,
-                    TunEngine::Xray => Error::Missing(Kind::Xray),
-                    TunEngine::AmneziaWg => Error::AmneziaWgMissing,
-                    TunEngine::SingBox => Error::Missing(Kind::SingBox),
-                });
-            }
-            Response::Refused {
-                reason: bydlo_ipc::Refusal::Driver,
-            } => return Err(Error::DriverRequired),
-            // The installed helper was built for another BYDLO release.
-            Response::Refused {
-                reason: bydlo_ipc::Refusal::VersionMismatch,
-            } => return Err(Error::Version),
-            _ => return Err(Error::Process),
-        }
-        let (stop, rx) = oneshot::channel();
-        Ok(Child::Tun {
-            stop: Some(stop),
-            task: tokio::spawn(monitor(pipe, rx, Activity::Tun, || Request::StopTun {})),
-        })
+        let pipe = handshake().await?.ok_or(Error::HelperRequired)?;
+        begin(pipe, request).await
     }
+}
+
+/// Start a session on an authenticated connection.
+async fn begin(
+    mut pipe: impl AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    request: TunRequest,
+) -> Result<Child, Error> {
+    let start = Request::StartTun {
+        engine: request.engine,
+        version: request.version,
+        config: Config(request.config.expose().clone()),
+    };
+    match exchange(&mut pipe, start).await? {
+        Response::Done => (),
+        Response::Refused {
+            reason: bydlo_ipc::Refusal::Busy,
+        } => return Err(Error::Busy),
+        Response::Refused {
+            reason: bydlo_ipc::Refusal::Component,
+        } => {
+            return Err(match request.engine {
+                TunEngine::OpenVpn => Error::OpenVpnMissing,
+                TunEngine::Xray => Error::Missing(Kind::Xray),
+                TunEngine::AmneziaWg => Error::AmneziaWgMissing,
+                TunEngine::SingBox => Error::Missing(Kind::SingBox),
+            });
+        }
+        Response::Refused {
+            reason: bydlo_ipc::Refusal::Driver,
+        } => return Err(Error::DriverRequired),
+        // The installed helper was built for another BYDLO release.
+        Response::Refused {
+            reason: bydlo_ipc::Refusal::VersionMismatch,
+        } => return Err(Error::Version),
+        _ => return Err(Error::Process),
+    }
+    let (stop, rx) = oneshot::channel();
+    Ok(Child::Tun {
+        stop: Some(stop),
+        task: tokio::spawn(monitor(
+            pipe,
+            rx,
+            Activity::Tun,
+            || Request::StopTun {},
+            limits::TUN_STOP,
+        )),
+    })
 }
 impl Process for Child {
     async fn wait(&mut self) -> Result<(), Error> {
@@ -327,7 +357,7 @@ pub(super) struct MacProxy(Option<ProxyMonitor>);
 #[cfg(target_os = "macos")]
 impl guardian::Network for MacProxy {
     async fn enable(&mut self, port: NonZeroU16) -> Result<(), Error> {
-        let pipe = timeout(Duration::from_secs(5), async {
+        let pipe = timeout(limits::app(limits::PROXY), async {
             let mut pipe = handshake().await?.ok_or(Error::HelperRequired)?;
             match exchange(&mut pipe, Request::StartProxy { port }).await? {
                 Response::Done => Ok(pipe),
@@ -345,7 +375,13 @@ impl guardian::Network for MacProxy {
         let (stop, rx) = oneshot::channel();
         self.0 = Some((
             stop,
-            tokio::spawn(monitor(pipe, rx, Activity::Proxy, || Request::StopProxy {})),
+            tokio::spawn(monitor(
+                pipe,
+                rx,
+                Activity::Proxy,
+                || Request::StopProxy {},
+                limits::PROXY,
+            )),
         ));
         Ok(())
     }
@@ -379,7 +415,13 @@ impl ZapretSession {
     pub async fn start(settings: crate::zapret::Settings) -> Result<Self, Error> {
         ensure_process_allows(GuardedAction::StartEngine)?;
         let mut pipe = handshake().await?.ok_or(Error::HelperRequired)?;
-        match exchange(&mut pipe, Request::StartZapret { settings }).await? {
+        let answer = timeout(
+            limits::app(limits::QUEUE + limits::ZAPRET_START),
+            exchange(&mut pipe, Request::StartZapret { settings }),
+        )
+        .await
+        .map_err(|_| Error::StartTimeout)??;
+        match answer {
             Response::Done => (),
             Response::Refused {
                 reason: bydlo_ipc::Refusal::Busy,
@@ -392,9 +434,13 @@ impl ZapretSession {
         let (stop, rx) = oneshot::channel();
         Ok(Self {
             stop: Some(stop),
-            task: tokio::spawn(monitor(pipe, rx, Activity::Zapret, || {
-                Request::StopZapret {}
-            })),
+            task: tokio::spawn(monitor(
+                pipe,
+                rx,
+                Activity::Zapret,
+                || Request::StopZapret {},
+                limits::ZAPRET_STOP,
+            )),
         })
     }
     /// True once the helper reported an exit or the pipe broke.
@@ -406,5 +452,76 @@ impl ZapretSession {
             let _ = tx.send(());
         }
         (&mut self.task).await.map_err(|_| Error::Process)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A helper that answers each request at the end of its own limit.
+    async fn slowest(mut pipe: tokio::io::DuplexStream) {
+        loop {
+            let Ok(len) = pipe.read_u32_le().await else {
+                return;
+            };
+            let mut body = vec![0; len as usize];
+            pipe.read_exact(&mut body).await.unwrap();
+            let (limit, response) = match decode::<Request>(&body).unwrap() {
+                Request::Status {} => (
+                    limits::STATUS,
+                    Response::Status {
+                        activity: Activity::Working,
+                    },
+                ),
+                Request::StopTun {} => (limits::TUN_STOP, Response::Done),
+                _ => (limits::QUEUE + limits::TUN_START, Response::Done),
+            };
+            tokio::time::sleep(limit).await;
+            pipe.write_all(&encode(&response).unwrap()).await.unwrap();
+        }
+    }
+
+    struct Slow;
+    impl Runner for Slow {
+        type Child = Child;
+        async fn launch(&mut self, _: Plan, _: broadcast::Sender<Event>) -> Result<Child, Error> {
+            Err(Error::Unsupported)
+        }
+        async fn launch_tun(
+            &mut self,
+            request: TunRequest,
+            _: broadcast::Sender<Event>,
+        ) -> Result<Child, Error> {
+            let (client, server) = tokio::io::duplex(64 * 1024);
+            tokio::spawn(slowest(server));
+            begin(client, request).await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_slowest_allowed_helper_is_neither_a_failed_start_nor_a_failed_stop() {
+        let text = "client\ndev tun\nremote vpn.example.org 1194\n<ca>\n-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n</ca>\n<auth-user-pass>\nalice\nfake\n</auth-user-pass>\n";
+        let profile = bydlo_core::openvpn::parse(text)
+            .unwrap()
+            .into_profile(None)
+            .unwrap();
+        let connection = Connection {
+            profile: &profile,
+            data: Path::new("unused"),
+            mode: Mode::Tun,
+            routing: generate::Routing::All,
+            selection: None,
+        };
+        if Package::current(Id::OpenVpn).is_err() && !cfg!(target_os = "linux") {
+            return;
+        }
+        let mut engine = Supervisor::new(SafetyPolicy::default(), Slow);
+        engine.start(&connection).await.unwrap();
+        // Stop while the slowest Status answer is still on its way.
+        tokio::time::sleep(Duration::from_millis(2100)).await;
+        assert_eq!(*engine.state().borrow(), State::Running);
+        engine.stop().await.unwrap();
+        assert_eq!(*engine.state().borrow(), State::Stopped);
     }
 }

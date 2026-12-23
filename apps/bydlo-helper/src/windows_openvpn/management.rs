@@ -1,4 +1,5 @@
 //! Reverse management channel. Only the helper chooses the endpoint and commands.
+use bydlo_helper::cancel;
 use process_wrap::std::ChildWrapper;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -62,6 +63,7 @@ pub(super) fn accept(
     let port = listener.local_addr()?.port();
     listener.set_nonblocking(true)?;
     while Instant::now() < deadline {
+        cancel::check()?;
         if child.try_wait()?.is_some() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
@@ -95,11 +97,7 @@ pub(super) fn connect(mut socket: &TcpStream, deadline: Instant) -> io::Result<(
             let _ = io::copy(&mut reader, &mut io::sink());
         }
     })?;
-    rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .map_err(|e| match e {
-            mpsc::RecvTimeoutError::Timeout => io::ErrorKind::TimedOut,
-            mpsc::RecvTimeoutError::Disconnected => io::ErrorKind::BrokenPipe,
-        })?
+    cancel::receive(&rx, deadline.saturating_duration_since(Instant::now()))?
 }
 
 fn wait_ready(input: &mut impl BufRead) -> io::Result<()> {

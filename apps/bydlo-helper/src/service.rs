@@ -1,12 +1,11 @@
 //! Windows service control: report status to the SCM and stop the server on request.
 use crate::{owner::Owner, server};
 use anyhow::{Context, Result};
-use bydlo_ipc::WINDOWS_SERVICE;
+use bydlo_ipc::{WINDOWS_SERVICE, limits};
 use bydlo_runtime::safety::SafetyPolicy;
 use std::{
     ffi::OsString,
     sync::{Mutex, OnceLock},
-    time::Duration,
 };
 use tokio::sync::oneshot;
 use windows_service::{
@@ -36,7 +35,8 @@ fn status(state: ServiceState, accept: ServiceControlAccept, code: u32) -> Servi
         controls_accepted: accept,
         exit_code: ServiceExitCode::Win32(code),
         checkpoint: 0,
-        wait_hint: Duration::from_secs(5),
+        // A stop first cancels a start in progress and rolls it back.
+        wait_hint: limits::app(limits::TUN_STOP),
         process_id: None,
     }
 }
@@ -72,7 +72,12 @@ fn service_main(_: Vec<OsString>) {
                 let services = bydlo_helper::zapret::WithZapret::new(network, zapret);
                 tokio::select! {
                     result = server::serve(owner, policy, services) => result,
-                    _ = stopped => Ok(()),
+                    _ = stopped => {
+                        // Dropping the runtime ends every session before Stopped is reported.
+                        let accept = ServiceControlAccept::empty();
+                        let _ = handle.set_service_status(status(ServiceState::StopPending, accept, 0));
+                        Ok(())
+                    }
                 }
             })
         });

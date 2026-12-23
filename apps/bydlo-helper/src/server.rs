@@ -4,12 +4,15 @@ use crate::{
     dispatch::{Connection, Next, Services},
     owner::Owner,
 };
-use bydlo_ipc::{FrameError, Refusal, Request, Response, body_len, decode, encode};
+use bydlo_helper::cancel::Token;
+use bydlo_ipc::{
+    Activity, FrameError, Refusal, Request, Response, body_len, decode, encode, limits,
+};
 use bydlo_runtime::safety::{GuardedAction, SafetyPolicy};
 use std::{
     io,
-    sync::{Arc, Mutex},
-    time::Duration,
+    sync::{Arc, Mutex, MutexGuard, TryLockError},
+    time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
@@ -18,18 +21,85 @@ use tokio::{
 
 /// A client that sends nothing for this long is disconnected.
 const IDLE: Duration = Duration::from_secs(300);
+/// Status does not wait for a running operation, only for a short one.
+const STATUS_WAIT: Duration = Duration::from_millis(200);
 
-// This guard also runs when the runtime cancels an in-flight connection.
+/// One client. The guard also runs when the server is stopped during an operation: it cancels
+/// a start, waits for its rollback and then ends what this client still owns.
 struct Session<S: Services> {
     services: Arc<Mutex<S>>,
-    connection: Connection,
+    connection: Arc<Mutex<Connection>>,
+    operation: Token,
+}
+impl<S: Services> Session<S> {
+    fn close(services: &Mutex<S>, connection: &Mutex<Connection>) {
+        // Always in this order, as in `perform`.
+        if let Ok(mut services) = services.lock()
+            && let Ok(mut connection) = connection.lock()
+        {
+            connection.disconnect(&mut *services);
+        }
+    }
 }
 impl<S: Services> Drop for Session<S> {
     fn drop(&mut self) {
-        if let Ok(mut services) = self.services.lock() {
-            self.connection.disconnect(&mut *services);
+        self.operation.cancel();
+        Self::close(&self.services, &self.connection);
+    }
+}
+
+/// Take the services within `limit`. One operation runs at a time; a poisoned lock is an error.
+fn acquire<'a, S>(
+    services: &'a Mutex<S>,
+    limit: Duration,
+    token: &Token,
+) -> io::Result<Option<MutexGuard<'a, S>>> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match services.try_lock() {
+            Ok(services) => return Ok(Some(services)),
+            Err(TryLockError::Poisoned(_)) => {
+                return Err(io::Error::other("service unavailable"));
+            }
+            Err(TryLockError::WouldBlock) if token.cancelled() || Instant::now() >= deadline => {
+                return Ok(None);
+            }
+            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
         }
     }
+}
+
+/// Handle one request on a worker thread.
+fn perform<S: Services>(
+    policy: SafetyPolicy,
+    services: &Mutex<S>,
+    connection: &Mutex<Connection>,
+    token: &Token,
+    request: &Request,
+) -> io::Result<(Response, Next)> {
+    let unavailable = |_| io::Error::other("service unavailable");
+    let refused = |reason| Ok((Response::Refused { reason }, Next::Continue));
+    let mut guard = match request {
+        // A stop always gets its turn, even after its client has gone.
+        Request::StopTun {} | Request::StopProxy {} | Request::StopZapret {} => services
+            .lock()
+            .map_err(|_| io::Error::other("service unavailable"))?,
+        Request::Status {} => match acquire(services, STATUS_WAIT, token)? {
+            Some(guard) => guard,
+            None => {
+                let activity = Activity::Working;
+                return Ok((Response::Status { activity }, Next::Continue));
+            }
+        },
+        _ => match acquire(services, limits::QUEUE, token)? {
+            // The client left before its operation began.
+            Some(_) if token.cancelled() => return refused(Refusal::Failed),
+            Some(guard) => guard,
+            None => return refused(Refusal::Busy),
+        },
+    };
+    let mut connection = connection.lock().map_err(unavailable)?;
+    Ok(token.scope(|| connection.handle(&policy, &mut *guard, request)))
 }
 
 /// Serve one authorized connection until it closes or breaks the protocol.
@@ -40,15 +110,42 @@ pub(crate) async fn run<T, S>(
 ) -> Result<(), FrameError>
 where
     T: AsyncRead + AsyncWrite + Unpin,
-    S: Services,
+    S: Services + Send + 'static,
 {
     let mut session = Session {
         services,
-        connection: Connection::default(),
+        connection: Arc::default(),
+        operation: Token::default(),
     };
+    let result = converse(&mut stream, policy, &mut session).await;
+    // A rollback can take seconds, so it must not hold up the other clients.
+    let services = session.services.clone();
+    let connection = session.connection.clone();
+    let _ = tokio::task::spawn_blocking(move || Session::close(&services, &connection)).await;
+    result
+}
+
+async fn converse<T, S>(
+    stream: &mut T,
+    policy: SafetyPolicy,
+    session: &mut Session<S>,
+) -> Result<(), FrameError>
+where
+    T: AsyncRead + AsyncWrite + Unpin,
+    S: Services + Send + 'static,
+{
+    // First byte of the next frame, if it came while an operation was running.
+    let mut early = None;
     loop {
         let mut header = [0; 4];
-        match timeout(IDLE, stream.read_exact(&mut header)).await {
+        let start = match early.take() {
+            Some(byte) => {
+                header[0] = byte;
+                1
+            }
+            None => 0,
+        };
+        match timeout(IDLE, stream.read_exact(&mut header[start..])).await {
             Err(_) => return Ok(()),
             Ok(Err(error)) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             Ok(result) => result?,
@@ -58,13 +155,7 @@ where
             .await
             .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
         let (response, next) = match decode::<Request>(&body) {
-            Ok(request) => {
-                let mut services = session
-                    .services
-                    .lock()
-                    .map_err(|_| io::Error::other("service unavailable"))?;
-                session.connection.handle(&policy, &mut *services, &request)
-            }
+            Ok(request) => execute(stream, &mut early, policy, session, request).await?,
             Err(_) => (
                 Response::Refused {
                     reason: Refusal::Failed,
@@ -85,6 +176,49 @@ where
     }
 }
 
+/// Run a request off this thread and cancel it when the client disconnects.
+async fn execute<T, S>(
+    stream: &mut T,
+    early: &mut Option<u8>,
+    policy: SafetyPolicy,
+    session: &mut Session<S>,
+    request: Request,
+) -> io::Result<(Response, Next)>
+where
+    T: AsyncRead + Unpin,
+    S: Services + Send + 'static,
+{
+    let greeting = session
+        .connection
+        .lock()
+        .map_err(|_| io::Error::other("service unavailable"))?
+        .greet(&request);
+    if let Some(answer) = greeting {
+        return Ok(answer);
+    }
+    session.operation = Token::default();
+    let token = session.operation.clone();
+    let services = session.services.clone();
+    let connection = session.connection.clone();
+    let mut operation = tokio::task::spawn_blocking(move || {
+        perform(policy, &services, &connection, &token, &request)
+    });
+    let mut byte = [0];
+    let mut listening = true;
+    loop {
+        tokio::select! {
+            result = &mut operation => return result.map_err(io::Error::other)?,
+            read = stream.read(&mut byte), if listening => {
+                listening = false;
+                match read {
+                    Ok(1) => *early = Some(byte[0]),
+                    _ => session.operation.cancel(),
+                }
+            }
+        }
+    }
+}
+
 pub(crate) async fn serve<S: Services + Send + 'static>(
     owner: Owner,
     policy: SafetyPolicy,
@@ -98,7 +232,7 @@ pub(crate) async fn serve<S: Services + Send + 'static>(
     }
 }
 
-async fn retry_recovery<S: Services>(
+async fn retry_recovery<S: Services + Send + 'static>(
     policy: SafetyPolicy,
     services: Arc<Mutex<S>>,
 ) -> io::Result<()> {
@@ -107,21 +241,27 @@ async fn retry_recovery<S: Services>(
     let mut delay = FIRST;
     loop {
         tokio::time::sleep(delay).await;
-        let mut service = services
-            .lock()
-            .map_err(|_| io::Error::other("service unavailable"))?;
+        let services = services.clone();
         // Check and restore under the same lock as IPC. Never retry a stale session
         // after a manual restore and a new connection during the delay.
-        delay = if service.activity() == bydlo_ipc::Activity::Recovering {
+        let restored = tokio::task::spawn_blocking(move || {
+            let mut service = services
+                .lock()
+                .map_err(|_| io::Error::other("service unavailable"))?;
+            if service.activity() != Activity::Recovering {
+                return Ok(true);
+            }
             policy
                 .ensure_allowed(GuardedAction::PrivilegedOperation)
                 .map_err(io::Error::other)?;
-            match service.restore_network() {
-                Ok(()) => FIRST,
-                Err(_) => (delay * 2).min(MAX),
-            }
-        } else {
+            Ok::<_, io::Error>(service.restore_network().is_ok())
+        })
+        .await
+        .map_err(io::Error::other)??;
+        delay = if restored {
             FIRST
+        } else {
+            (delay * 2).min(MAX)
         };
     }
 }
@@ -252,6 +392,132 @@ mod tests {
                 reason: Refusal::Failed
             }
         );
+    }
+
+    /// A start that lasts until it is cancelled, like an engine that never gets ready.
+    #[derive(Default)]
+    struct Slow {
+        running: bool,
+        log: Arc<Mutex<Vec<&'static str>>>,
+    }
+    impl Slow {
+        fn note(&self, event: &'static str) {
+            self.log.lock().unwrap().push(event);
+        }
+    }
+    impl Services for Slow {
+        fn activity(&self) -> Activity {
+            if self.running {
+                Activity::Tun
+            } else {
+                Activity::Idle
+            }
+        }
+        fn start_tun(
+            &mut self,
+            _: bydlo_ipc::TunEngine,
+            version: &str,
+            _: &bydlo_ipc::Config,
+        ) -> Result<(), Refusal> {
+            self.note("start");
+            if version != "slow" {
+                self.running = true;
+                return Ok(());
+            }
+            while bydlo_helper::cancel::check().is_ok() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.note("rollback");
+            Err(Refusal::Failed)
+        }
+        fn stop_tun(&mut self) -> Result<(), Refusal> {
+            self.note("stop");
+            self.running = false;
+            Ok(())
+        }
+        fn start_zapret(&mut self, _: &bydlo_runtime::zapret::Settings) -> Result<(), Refusal> {
+            Err(Refusal::Unsupported)
+        }
+        fn stop_zapret(&mut self) -> Result<(), Refusal> {
+            Err(Refusal::NotRunning)
+        }
+        fn restore_network(&mut self) -> Result<(), Refusal> {
+            Ok(())
+        }
+    }
+
+    type Client = tokio::io::DuplexStream;
+    async fn send(client: &mut Client, request: Request) {
+        client.write_all(&encode(&request).unwrap()).await.unwrap();
+    }
+    async fn receive(client: &mut Client) -> Response {
+        let len = client.read_u32_le().await.unwrap();
+        let mut body = vec![0; len as usize];
+        client.read_exact(&mut body).await.unwrap();
+        decode(&body).unwrap()
+    }
+    type Task = tokio::task::JoinHandle<Result<(), FrameError>>;
+    async fn client(services: &Arc<Mutex<Slow>>) -> (Client, Task) {
+        let (mut client, server) = tokio::io::duplex(4096);
+        let task = tokio::spawn(run(server, policy(), services.clone()));
+        let protocol = PROTOCOL_VERSION;
+        send(&mut client, Request::Hello { protocol }).await;
+        assert!(matches!(receive(&mut client).await, Response::Hello { .. }));
+        (client, task)
+    }
+    fn start(version: &str) -> Request {
+        Request::StartTun {
+            engine: bydlo_ipc::TunEngine::SingBox,
+            version: version.into(),
+            config: bydlo_ipc::Config(String::new()),
+        }
+    }
+    async fn started(log: &Mutex<Vec<&'static str>>) {
+        while log.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn status_answers_during_a_start_and_a_lost_client_cancels_it() {
+        let services = Arc::new(Mutex::new(Slow::default()));
+        let log = services.lock().unwrap().log.clone();
+        let (mut slow, task) = client(&services).await;
+        send(&mut slow, start("slow")).await;
+        started(&log).await;
+        let (mut other, _task) = client(&services).await;
+        let begun = Instant::now();
+        send(&mut other, Request::Status {}).await;
+        assert_eq!(
+            receive(&mut other).await,
+            Response::Status {
+                activity: Activity::Working
+            }
+        );
+        assert!(begun.elapsed() < limits::STATUS);
+        assert_eq!(*log.lock().unwrap(), ["start"]);
+        // The next start waits for the rollback of the cancelled one.
+        send(&mut other, start("fast")).await;
+        drop(slow);
+        let _ = task.await.unwrap();
+        assert_eq!(receive(&mut other).await, Response::Done);
+        assert_eq!(*log.lock().unwrap(), ["start", "rollback", "start"]);
+        assert!(begun.elapsed() < limits::QUEUE);
+    }
+
+    #[tokio::test]
+    async fn stopping_the_server_during_a_start_rolls_back_at_once() {
+        let services = Arc::new(Mutex::new(Slow::default()));
+        let log = services.lock().unwrap().log.clone();
+        let (mut slow, task) = client(&services).await;
+        send(&mut slow, start("slow")).await;
+        started(&log).await;
+        let begun = Instant::now();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        assert_eq!(*log.lock().unwrap(), ["start", "rollback"]);
+        assert!(begun.elapsed() < limits::START_WAIT / 2);
+        assert_eq!(services.lock().unwrap().activity(), Activity::Idle);
     }
 
     #[tokio::test]

@@ -8,11 +8,12 @@
 //! Like the network module, this is generic over the OS ([`Host`]) and compiled on every
 //! helper platform so the fake-backed tests run everywhere. The real host is Linux-only.
 use crate::{
+    cancel,
     linux_net::{self, Address, Cidr, DnsMode, Family, Net, Policy, System},
     network::Platform,
 };
 use bydlo_core::{engine::Engine, generate, profile::Secret};
-use bydlo_ipc::{Config, Refusal, TunEngine};
+use bydlo_ipc::{Config, Refusal, TunEngine, limits};
 use bydlo_runtime::{
     recovery::{Backend, Resource},
     safety::{GuardedAction, SafetyPolicy},
@@ -121,8 +122,8 @@ impl<H: Host> Linux<H> {
             host,
             negotiated: Vec::new(),
             policy,
-            start_limit: Duration::from_secs(6),
-            stop_limit: Duration::from_secs(2),
+            start_limit: limits::LINK_UP,
+            stop_limit: limits::LINK_DOWN,
         }
     }
     /// Wait until the started engine has prepared its link. sing-box creates the link first and
@@ -150,8 +151,11 @@ impl<H: Host> Linux<H> {
             if ready()? {
                 return Ok(());
             }
-            if starting && self.host.exited()? {
-                return Err(io::ErrorKind::BrokenPipe.into());
+            if starting {
+                cancel::check()?;
+                if self.host.exited()? {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
             }
             if Instant::now() >= deadline {
                 return Err(io::ErrorKind::TimedOut.into());
