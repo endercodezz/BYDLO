@@ -872,8 +872,8 @@ msgid "Nothing to restore."
 msgstr "Восстанавливать нечего."
 
 msgctxt "Desktop"
-msgid "A BYDLO session is active. Nothing was changed."
-msgstr "Сеанс BYDLO активен. Ничего не изменено."
+msgid "BYDLO is busy. Retry recovery later."
+msgstr "BYDLO занят. Повторите восстановление позже."
 
 msgctxt "Desktop"
 msgid "Recovery failed. Nothing was lost: try again."
@@ -1526,3 +1526,7 @@ msgstr "Работает, только пока открыто окно BYDLO."
 msgctxt "Desktop"
 msgid "The proxy keeps running after you close the window. Stop it here or in the notification."
 msgstr "Прокси продолжит работать после закрытия окна. Остановить его можно здесь или в уведомлении."
+
+msgctxt "Desktop"
+msgid "Android will skip {} desktop JSON profiles. Import the remaining items?"
+msgstr "Android пропустит профили JSON для ПК ({}). Импортировать остальные данные?"

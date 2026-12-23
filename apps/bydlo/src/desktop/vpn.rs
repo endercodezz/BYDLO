@@ -207,6 +207,9 @@ impl Vpn {
                 self.previous = None;
                 return;
             }
+            if !ui.window().is_visible() {
+                return;
+            }
             let stats = session.stats();
             if self
                 .previous
@@ -366,6 +369,7 @@ fn restore_action(ui: &Desktop, policy: SafetyPolicy) {
 
 fn recovery_outcome(result: Result<Report, recovery::Error>) -> (RecoveryState, Report) {
     match result {
+        Ok(report) if report.helper_busy => (RecoveryState::Active, report),
         Ok(report)
             if report.restored.is_empty()
                 && report.skipped.is_empty()
@@ -433,8 +437,16 @@ mod tests {
             restored: vec![Resource::Proxy],
             skipped: vec![Resource::Dns],
             retry: vec![Resource::Tun],
+            ..Report::default()
         }));
         assert_eq!(state, RecoveryState::Done);
+        assert_eq!(report.retry, [Resource::Tun]);
+        let (state, report) = recovery_outcome(Ok(Report {
+            helper_busy: true,
+            ..report
+        }));
+        assert_eq!(state, RecoveryState::Active);
+        assert_eq!(report.restored, [Resource::Proxy]);
         assert_eq!(report.retry, [Resource::Tun]);
         for (error, state) in [
             (recovery::Error::Active, RecoveryState::Active),

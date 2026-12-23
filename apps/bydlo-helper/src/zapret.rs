@@ -8,11 +8,16 @@ use bydlo_runtime::zapret::{Backend, Error, Session, Settings};
 pub struct WithZapret<S: Services, B: Backend> {
     inner: S,
     zapret: Session<B>,
+    cleanup_pending: bool,
 }
 
 impl<S: Services, B: Backend> WithZapret<S, B> {
     pub fn new(inner: S, zapret: Session<B>) -> Self {
-        Self { inner, zapret }
+        Self {
+            inner,
+            zapret,
+            cleanup_pending: false,
+        }
     }
 }
 
@@ -35,7 +40,9 @@ impl<S: Services, B: Backend> Services for WithZapret<S, B> {
         }
     }
     fn activity(&self) -> Activity {
-        if self.zapret.active() {
+        if self.cleanup_pending {
+            Activity::Recovering
+        } else if self.zapret.active() {
             Activity::Zapret
         } else {
             self.inner.activity()
@@ -55,22 +62,38 @@ impl<S: Services, B: Backend> Services for WithZapret<S, B> {
     fn stop_tun(&mut self) -> Result<(), Refusal> {
         self.inner.stop_tun()
     }
+    fn install_driver(&mut self, engine: TunEngine) -> Result<(), Refusal> {
+        if self.activity() != Activity::Idle {
+            return Err(Refusal::Busy);
+        }
+        self.inner.install_driver(engine)
+    }
     fn start_zapret(&mut self, settings: &Settings) -> Result<(), Refusal> {
         if self.inner.activity() != Activity::Idle {
             return Err(Refusal::Busy);
         }
-        self.zapret.start(settings).map_err(refusal)
+        let result = self.zapret.start(settings);
+        // A failed launch can itself fail to roll back. Busy is not a failed cleanup.
+        if matches!(result, Err(Error::Cleanup)) {
+            self.cleanup_pending = true;
+        }
+        result.map_err(refusal)
     }
     fn stop_zapret(&mut self) -> Result<(), Refusal> {
         if !self.zapret.active() {
             return Err(Refusal::NotRunning);
         }
-        self.zapret.stop().map_err(refusal)
+        let result = self.zapret.stop();
+        self.cleanup_pending = result.is_err();
+        result.map_err(refusal)
     }
     fn restore_network(&mut self) -> Result<(), Refusal> {
         // A pending Zapret cleanup is finished first; it never touches the TUN journal.
         if self.zapret.active() {
-            self.zapret.stop().map_err(refusal)?;
+            if !self.cleanup_pending {
+                return Err(Refusal::Busy);
+            }
+            self.stop_zapret()?;
         }
         self.inner.restore_network()
     }
@@ -150,6 +173,10 @@ mod tests {
         fn activity(&self) -> Activity {
             self.0
         }
+        fn install_driver(&mut self, engine: TunEngine) -> Result<(), Refusal> {
+            assert_eq!(engine, TunEngine::OpenVpn);
+            Ok(())
+        }
         fn start_tun(&mut self, _: TunEngine, _: &str, _: &Config) -> Result<(), Refusal> {
             self.0 = Activity::Tun;
             Ok(())
@@ -185,10 +212,43 @@ mod tests {
     }
 
     #[test]
+    fn driver_request_reaches_the_wrapped_idle_service_only() {
+        use crate::dispatch::Connection;
+        use bydlo_ipc::{PROTOCOL_VERSION, Request, Response};
+
+        let mut client = Connection::default();
+        let policy = SafetyPolicy::default();
+        let mut both = services(Tun(Activity::Idle)).0;
+        client.handle(
+            &policy,
+            &mut both,
+            &Request::Hello {
+                protocol: PROTOCOL_VERSION,
+            },
+        );
+        let request = Request::InstallDriver {
+            engine: TunEngine::OpenVpn,
+        };
+        assert_eq!(
+            client.handle(&policy, &mut both, &request).0,
+            Response::Done
+        );
+        both.inner.0 = Activity::Tun;
+        assert_eq!(
+            client.handle(&policy, &mut both, &request).0,
+            Response::Refused {
+                reason: Refusal::Busy
+            }
+        );
+    }
+
+    #[test]
     fn zapret_and_tun_exclude_each_other() {
         let (mut both, fake) = services(Tun(Activity::Idle));
         both.start_zapret(&settings()).unwrap();
         assert_eq!(both.activity(), Activity::Zapret);
+        assert_eq!(both.restore_network(), Err(Refusal::Busy));
+        assert_eq!(both.install_driver(TunEngine::OpenVpn), Err(Refusal::Busy));
         let config = Config(String::new());
         assert_eq!(
             both.start_tun(TunEngine::SingBox, "", &config),
@@ -211,7 +271,8 @@ mod tests {
         both.start_zapret(&settings()).unwrap();
         fake.0.borrow_mut().fail = Some("unload");
         assert_eq!(both.stop_zapret(), Err(Refusal::Failed));
-        assert_eq!(both.activity(), Activity::Zapret);
+        assert_eq!(both.activity(), Activity::Recovering);
+        assert_eq!(both.install_driver(TunEngine::OpenVpn), Err(Refusal::Busy));
         assert_eq!(both.start_zapret(&settings()), Err(Refusal::Busy));
         fake.0.borrow_mut().dead = true;
         assert!(!both.alive());

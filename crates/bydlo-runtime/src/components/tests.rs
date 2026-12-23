@@ -571,3 +571,45 @@ fn only_a_macos_application_uses_the_installed_bundle() {
     let unpacked = Path::new("/Users/a/bydlo");
     assert_eq!(bundle_for(unpacked, true), unpacked);
 }
+
+#[test]
+fn verified_archive_repairs_an_incomplete_digest_directory() {
+    let data = tempfile::tempdir().unwrap();
+    let bundle = tempfile::tempdir().unwrap();
+    let bytes = zip(&[("xray.exe", "binary"), ("geoip.dat", "data")]);
+    let package = fixture(&bytes);
+    let archives = bundle.path().join("components");
+    fs::create_dir(&archives).unwrap();
+    let archive = archives.join(package.filename());
+    let dest = package.directory(data.path()).unwrap();
+    fs::create_dir_all(&dest).unwrap();
+    let sidecar = dest.join("geoip.dat");
+    fs::write(&sidecar, "old").unwrap();
+    fs::write(&archive, b"bad").unwrap();
+    assert!(matches!(
+        package.install_offline(data.path(), bundle.path()),
+        Err(Error::Integrity)
+    ));
+    assert_eq!(fs::read(&sidecar).unwrap(), b"old");
+    fs::write(&archive, &bytes).unwrap();
+    let binary = package.install_offline(data.path(), bundle.path()).unwrap();
+    assert_eq!(fs::read(binary.path()).unwrap(), b"binary");
+    assert_eq!(fs::read(&sidecar).unwrap(), b"data");
+    fs::write(binary.path(), b"").unwrap();
+    package.install_offline(data.path(), bundle.path()).unwrap();
+    assert_eq!(fs::read(binary.path()).unwrap(), b"binary");
+}
+
+#[test]
+fn failed_publication_restores_the_previous_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("release");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("leftover"), b"old").unwrap();
+    // Simulate a staged directory that disappeared before publication.
+    assert!(matches!(
+        publish_release(&dir.path().join("gone"), &dest),
+        Err(Error::Storage(_))
+    ));
+    assert_eq!(fs::read(dest.join("leftover")).unwrap(), b"old");
+}

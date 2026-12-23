@@ -220,3 +220,26 @@ fn strict_body_rejects_unknown_fields_and_nulls() {
         assert_eq!(reseal(json).err(), Some(Error::Damaged), "{json}");
     }
 }
+
+#[test]
+fn many_small_subscriptions_round_trip_within_the_profile_limit() {
+    let mut data = Contents::default();
+    for i in 1..=257 {
+        data.feeds.push(Feed {
+            name: format!("Provider {i}"),
+            address: Secret::new(Zeroizing::new(format!("https://example.org/{i}"))),
+            profiles: vec![parse_link("socks://example.org:1080").unwrap()],
+        });
+        if i >= 255 {
+            let bytes = seal(&data, &password(PASSWORD), CHEAP, [7; SALT], [9; NONCE]).unwrap();
+            let reopened = open(&bytes, &password(PASSWORD)).unwrap();
+            assert_eq!(reopened.feeds.len(), i);
+            assert_eq!(reopened.preview(), data.preview());
+        }
+    }
+    data.feeds[0].profiles.clear();
+    assert_eq!(
+        seal(&data, &password(PASSWORD), CHEAP, [7; SALT], [9; NONCE]).err(),
+        Some(Error::Damaged)
+    );
+}

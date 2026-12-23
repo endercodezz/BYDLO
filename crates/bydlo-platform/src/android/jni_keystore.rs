@@ -24,6 +24,21 @@ struct Context {
 // Android may destroy the activity and create a new one in the same process.
 static CONTEXT: Mutex<Option<Arc<Context>>> = Mutex::new(None);
 
+struct Window(Arc<Context>);
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        let mut current = CONTEXT.lock().unwrap_or_else(PoisonError::into_inner);
+        // An older activity may finish after its replacement has registered.
+        if current
+            .as_ref()
+            .is_some_and(|ctx| Arc::ptr_eq(ctx, &self.0))
+        {
+            *current = None;
+        }
+    }
+}
+
 fn context() -> Result<Arc<Context>, KeyringUnavailable> {
     CONTEXT
         .lock()
@@ -35,7 +50,8 @@ fn context() -> Result<Arc<Context>, KeyringUnavailable> {
 /// Reads the files directory and keeps a reference to the activity. Call from every
 /// `android_main` before the runtime opens its store: the new activity replaces the old one.
 /// `ndk-context` cannot be used here because it holds the `Application` object.
-pub fn init(app: &AndroidApp) -> Result<(), KeyringUnavailable> {
+/// Keep the returned guard until the window has finished saving its state.
+pub fn init(app: &AndroidApp) -> Result<impl Drop + use<>, KeyringUnavailable> {
     if app.vm_as_ptr().is_null() || app.activity_as_ptr().is_null() {
         return Err(KeyringUnavailable);
     }
@@ -68,12 +84,13 @@ pub fn init(app: &AndroidApp) -> Result<(), KeyringUnavailable> {
             Ok((PathBuf::from(path), env.new_global_ref(&activity)?))
         })
         .map_err(|_| KeyringUnavailable)?;
-    *CONTEXT.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(Context {
+    let context = Arc::new(Context {
         files,
         vm,
         activity,
-    }));
-    Ok(())
+    });
+    *CONTEXT.lock().unwrap_or_else(PoisonError::into_inner) = Some(context.clone());
+    Ok(Window(context))
 }
 
 /// A system-started service can precede NativeActivity. Keep its JNI reference scoped

@@ -21,7 +21,10 @@ use bydlo_core::{
 use std::{
     fmt::Write as _,
     num::NonZeroU16,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use thiserror::Error;
@@ -49,6 +52,15 @@ pub enum Status {
 }
 
 mod always_on;
+
+/// Always-on retries are unbounded. Only a full minute online resets the delay.
+/// Android supplies elapsed wall time from its monotonic boot clock.
+pub fn managed_retry_ms(previous_ms: i64, connected_ms: i64) -> i64 {
+    if connected_ms >= 60_000 {
+        return 5_000;
+    }
+    previous_ms.saturating_mul(2).clamp(5_000, 60_000)
+}
 
 #[cfg(target_os = "android")]
 pub use bydlo_platform::android::service_storage;
@@ -179,6 +191,8 @@ fn engine_versions(text: &mut String) {
 }
 
 struct Shared {
+    session: i64,
+    cancelled: Arc<AtomicBool>,
     status: Status,
     /// For the diagnostic report. A later connection does not clear it.
     last_error: Option<Error>,
@@ -223,6 +237,8 @@ impl<N: Native> Tunnel<N> {
             diagnostics: Mutex::new((engine.logs(), Diagnostics::default())),
             engine: Mutex::new(engine),
             shared: Mutex::new(Shared {
+                session: 0,
+                cancelled: Arc::default(),
                 status: Status::Idle,
                 last_error: None,
                 plan: None,
@@ -234,6 +250,10 @@ impl<N: Native> Tunnel<N> {
                 manual: None,
             }),
         }
+    }
+
+    fn session(&self) -> i64 {
+        lock(&self.shared).session
     }
 
     fn status(&self) -> Status {
@@ -265,6 +285,8 @@ impl<N: Native> Tunnel<N> {
         if !matches!(shared.status, Status::Idle | Status::Failed(_)) {
             return Err(engines::Error::Busy.into());
         }
+        shared.session = shared.session.wrapping_add(1);
+        shared.cancelled = Arc::default();
         match config {
             Ok(config) => {
                 let device = config.interface.is_some();
@@ -316,11 +338,16 @@ impl<N: Native> Tunnel<N> {
     }
 
     /// Starts the engine on the interface. Blocks until it is ready or has failed.
+    #[cfg(test)]
     fn run(&self, tun: Option<i32>) -> bool {
+        self.run_in(self.session(), tun)
+    }
+
+    fn run_in(&self, session: i64, tun: Option<i32>) -> bool {
         let mut engine = lock(&self.engine);
-        let config = {
+        let (config, cancelled) = {
             let mut shared = lock(&self.shared);
-            let waiting = shared.waiting;
+            let waiting = shared.session == session && shared.waiting;
             let plan = shared
                 .plan
                 .clone()
@@ -329,9 +356,9 @@ impl<N: Native> Tunnel<N> {
                 return false;
             };
             shared.waiting = false;
-            plan
+            (plan, shared.cancelled.clone())
         };
-        let result = engine.start(config.kind, &config.config, tun);
+        let result = engine.start_cancellable(config.kind, &config.config, tun, cancelled);
         let mut shared = lock(&self.shared);
         // After a cancellation `end` waits for the engine and stops it.
         if shared.status == Status::Connecting {
@@ -348,24 +375,36 @@ impl<N: Native> Tunnel<N> {
                 }
             }
         }
-        result.is_ok()
+        result.is_ok() && matches!(shared.status, Status::Connected { .. })
     }
 
     /// Blocks until the engine no longer runs.
-    fn watch(&self) {
+    fn watch(&self, session: i64) {
         // Subscribe before the first look at the state, so no stop is missed.
         let (mut logs, state) = {
             let engine = lock(&self.engine);
+            if self.session() != session {
+                return;
+            }
             (engine.logs(), engine.state())
         };
-        while *state.borrow() == State::Running {
+        while *state.borrow() == State::Running && self.session() == session {
             if logs.blocking_recv() == Err(RecvError::Closed) {
                 break;
             }
         }
-        let state = *state.borrow();
+        let State::Failed(error) = *state.borrow() else {
+            return;
+        };
+        let engine = lock(&self.engine);
+        if self.session() != session || !matches!(self.status(), Status::Connected { .. }) {
+            return;
+        }
+        // A terminated OpenVPN endpoint does not close the containing engine.
+        // Finish teardown before exposing a state that admits the next start.
+        engine.release_failed();
         let mut shared = lock(&self.shared);
-        if let (Status::Connected { .. }, State::Failed(error)) = (shared.status, state) {
+        if shared.session == session && matches!(shared.status, Status::Connected { .. }) {
             shared.fail(error.into());
         }
     }
@@ -373,8 +412,11 @@ impl<N: Native> Tunnel<N> {
     /// After [`Self::watch`]: the pause before the next attempt, or `None` when the connection
     /// has ended. Then [`Self::begin`] and [`Self::run`] start it again. As on the desktop,
     /// only an unexpected exit is worth another attempt.
-    fn retry(&self) -> Option<Duration> {
+    fn retry(&self, session: i64) -> Option<Duration> {
         let mut shared = lock(&self.shared);
+        if shared.session != session {
+            return None;
+        }
         let lost = shared.status == Status::Failed(engines::Error::Exited.into());
         if !lost || shared.retries == 0 || shared.plan.is_none() {
             shared.plan = None;
@@ -387,16 +429,21 @@ impl<N: Native> Tunnel<N> {
     }
 
     /// True once per connection that worked and then failed for good.
-    fn lost(&self) -> bool {
+    fn lost(&self, session: i64) -> bool {
         let mut shared = lock(&self.shared);
+        if shared.session != session {
+            return false;
+        }
         matches!(shared.status, Status::Failed(_)) && std::mem::take(&mut shared.connected)
     }
 
     /// The local proxy has no service: this thread owns it. `pause` waits before an attempt.
-    fn serve_proxy(&self, pause: impl Fn(Duration)) {
-        while self.run(None) {
-            self.watch();
-            let Some(delay) = self.retry() else { break };
+    fn serve_proxy(&self, session: i64, pause: impl Fn(Duration)) {
+        while self.run_in(session, None) {
+            self.watch(session);
+            let Some(delay) = self.retry(session) else {
+                break;
+            };
             pause(delay);
         }
     }
@@ -406,6 +453,7 @@ impl<N: Native> Tunnel<N> {
         let mut shared = lock(&self.shared);
         let active = matches!(shared.status, Status::Connecting | Status::Connected { .. });
         if active {
+            shared.cancelled.store(true, Ordering::Release);
             shared.plan = None;
             shared.waiting = false;
             shared.connected = false;
@@ -439,8 +487,8 @@ impl<N: Native> Tunnel<N> {
 pub(crate) use process::profiles_changed;
 #[cfg(target_os = "android")]
 pub use process::{
-    active, begin, close_window, connect, disconnect, end, lost, open_settings, report, restore,
-    retry, run, status, watch,
+    active, begin, cancel_start, close_window, connect, disconnect, end, lost, open_settings,
+    report, restore, retry, run, session, status, watch,
 };
 
 #[cfg(target_os = "android")]
@@ -482,11 +530,12 @@ mod process {
         if let Ok(device) = tunnel().prepare(profile, routing, options, retry) {
             SELECTED.store(index, Relaxed);
             if !device {
+                let session = tunnel().session();
                 let started = std::thread::Builder::new()
                     .name("bydlo-proxy".into())
-                    .spawn(|| {
-                        tunnel().serve_proxy(std::thread::sleep);
-                        if tunnel().lost() {
+                    .spawn(move || {
+                        tunnel().serve_proxy(session, std::thread::sleep);
+                        if tunnel().lost(session) {
                             let _ = bydlo_platform::android::notify_lost();
                         }
                     });
@@ -563,10 +612,17 @@ mod process {
     pub fn begin() -> Option<String> {
         tunnel().begin()
     }
-    pub fn run(tun: i32) -> bool {
-        let profile = lock(&tunnel().shared).manual.take();
-        let running = tunnel().run(Some(tun));
+    pub fn run(session: i64, tun: i32) -> bool {
+        let profile = {
+            let mut shared = lock(&tunnel().shared);
+            if shared.session != session {
+                return false;
+            }
+            shared.manual.take()
+        };
+        let running = tunnel().run_in(session, Some(tun));
         if running
+            && tunnel().session() == session
             && matches!(status(), Status::Connected { .. })
             && let Some(profile) = profile
             && let Ok(store) = crate::storage::Store::local()
@@ -580,14 +636,24 @@ mod process {
         }
         running
     }
-    pub fn watch() {
-        tunnel().watch();
+    /// Revoke may arrive while the service worker is blocked in native startup.
+    pub fn cancel_start() {
+        let shared = lock(&tunnel().shared);
+        if shared.status == Status::Connecting {
+            shared.cancelled.store(true, Ordering::Release);
+        }
     }
-    pub fn retry() -> Option<Duration> {
-        tunnel().retry()
+    pub fn session() -> i64 {
+        tunnel().session()
     }
-    pub fn lost() -> bool {
-        tunnel().lost()
+    pub fn watch(session: i64) {
+        tunnel().watch(session);
+    }
+    pub fn retry(session: i64) -> Option<Duration> {
+        tunnel().retry(session)
+    }
+    pub fn lost(session: i64) -> bool {
+        tunnel().lost(session)
     }
     pub fn end(error: Option<Error>) {
         tunnel().end(error);
@@ -611,9 +677,17 @@ mod tests {
         code: AtomicI32,
         starts: AtomicU32,
         sink: Mutex<Option<Sink>>,
+        block_start: AtomicBool,
     }
     impl Native for Arc<Library> {
-        fn start(&self, engine: i32, config: &str, tun: i32, sink: Sink) -> Option<i32> {
+        fn start(
+            &self,
+            engine: i32,
+            config: &str,
+            tun: i32,
+            sink: Sink,
+            cancelled: Arc<AtomicBool>,
+        ) -> Option<i32> {
             if engine == LibraryKind::AmneziaWg as i32 {
                 assert_eq!(tun, 7);
                 assert!(config.starts_with("private_key="));
@@ -625,9 +699,19 @@ mod tests {
             self.tun.store(tun, SeqCst);
             self.starts.fetch_add(1, SeqCst);
             *lock(&self.sink) = Some(sink);
+            if self.block_start.load(SeqCst) {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while !cancelled.load(SeqCst) {
+                    assert!(Instant::now() < deadline, "start was never cancelled");
+                    std::thread::yield_now();
+                }
+                // Simulate a successful reply racing with cancellation.
+                return Some(0);
+            }
             Some(self.code.load(SeqCst))
         }
         fn stop(&self) -> i32 {
+            *lock(&self.sink) = None;
             0
         }
     }
@@ -965,7 +1049,7 @@ mod tests {
             prepare(&tunnel, LINK).unwrap();
             assert!(tunnel.run(Some(7)));
             std::thread::scope(|scope| {
-                let watcher = scope.spawn(|| tunnel.watch());
+                let watcher = scope.spawn(|| tunnel.watch(tunnel.session()));
                 std::thread::sleep(Duration::from_millis(50));
                 assert!(!watcher.is_finished());
                 if crash {
@@ -997,7 +1081,8 @@ mod tests {
     fn crash(tunnel: &Tunnel<Arc<Library>>) {
         let library = LIBRARY.with(Arc::clone);
         lock(&library.sink).as_ref().unwrap()("stopped");
-        tunnel.watch();
+        tunnel.watch(tunnel.session());
+        assert!(lock(&library.sink).is_none());
     }
 
     #[test]
@@ -1012,10 +1097,10 @@ mod tests {
             crash(&tunnel);
             let last = attempt == engines::RECONNECT_ATTEMPTS;
             let pause = (!last).then_some(engines::RECONNECT_DELAY);
-            assert_eq!(tunnel.retry(), pause);
-            assert_eq!(tunnel.lost(), last);
+            assert_eq!(tunnel.retry(tunnel.session()), pause);
+            assert_eq!(tunnel.lost(tunnel.session()), last);
         }
-        assert!(!tunnel.lost());
+        assert!(!tunnel.lost(tunnel.session()));
         assert_eq!(tunnel.begin(), None);
         let failed = Status::Failed(engines::Error::Exited.into());
         assert_eq!(tunnel.status(), failed);
@@ -1029,29 +1114,81 @@ mod tests {
         prepare(&tunnel, LINK).unwrap();
         assert!(tunnel.run(Some(7)));
         crash(&tunnel);
-        assert_eq!(tunnel.retry(), None);
-        assert!(tunnel.lost());
+        assert_eq!(tunnel.retry(tunnel.session()), None);
+        assert!(tunnel.lost(tunnel.session()));
         // Disconnected by the user, or the permission was revoked (`end` as well).
         retrying(&tunnel, false);
         assert!(tunnel.run(Some(7)));
         tunnel.end(None);
-        assert_eq!(tunnel.retry(), None);
-        assert!(!tunnel.lost());
+        assert_eq!(tunnel.retry(tunnel.session()), None);
+        assert!(!tunnel.lost(tunnel.session()));
         assert_eq!(tunnel.status(), Status::Idle);
         // The same during the pause before an attempt.
         retrying(&tunnel, false);
         assert!(tunnel.run(Some(7)));
         crash(&tunnel);
-        assert!(tunnel.retry().is_some());
+        assert!(tunnel.retry(tunnel.session()).is_some());
         tunnel.end(None);
         assert_eq!(tunnel.begin(), None);
-        assert!(!tunnel.run(Some(7)) && !tunnel.lost());
+        assert!(!tunnel.run(Some(7)) && !tunnel.lost(tunnel.session()));
         // A connection that never worked is a failed start, not a loss.
         LIBRARY.with(|l| l.code.store(3, SeqCst));
         retrying(&tunnel, false);
         assert!(!tunnel.run(Some(7)));
-        assert_eq!(tunnel.retry(), None);
-        assert!(!tunnel.lost());
+        assert_eq!(tunnel.retry(tunnel.session()), None);
+        assert!(!tunnel.lost(tunnel.session()));
+    }
+
+    #[test]
+    fn short_connections_do_not_reset_always_on_backoff() {
+        let mut previous = 0;
+        for expected in [5_000, 10_000, 20_000, 40_000, 60_000, 60_000] {
+            previous = managed_retry_ms(previous, 100);
+            assert_eq!(previous, expected);
+        }
+        assert_eq!(managed_retry_ms(previous, 59_999), 60_000);
+        assert_eq!(managed_retry_ms(previous, 60_000), 5_000);
+    }
+
+    #[test]
+    fn stale_observer_cannot_change_a_new_session() {
+        let tunnel = tunnel("");
+        retrying(&tunnel, false);
+        let prior = tunnel.session();
+        assert!(tunnel.run(Some(7)));
+        crash(&tunnel);
+        assert!(LIBRARY.with(|library| lock(&library.sink).is_none()));
+        prepare(&tunnel, LINK).unwrap();
+        assert_eq!(tunnel.retry(prior), None);
+        assert!(!tunnel.run_in(prior, Some(7)));
+        assert!(!tunnel.lost(prior));
+        assert!(tunnel.begin().is_some());
+        assert!(tunnel.run(Some(7)));
+        tunnel.watch(prior);
+        assert!(matches!(tunnel.status(), Status::Connected { .. }));
+        tunnel.end(None);
+    }
+
+    #[test]
+    fn stop_signals_blocked_start_and_rejects_late_success() {
+        let tunnel = tunnel("");
+        let library = LIBRARY.with(Arc::clone);
+        library.block_start.store(true, SeqCst);
+        prepare(&tunnel, LINK).unwrap();
+        std::thread::scope(|scope| {
+            let stopper = scope.spawn(|| {
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while library.starts.load(SeqCst) == 0 {
+                    assert!(Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                tunnel.end(None);
+            });
+            assert!(!tunnel.run(Some(7)));
+            stopper.join().unwrap();
+        });
+        assert_eq!(tunnel.status(), Status::Idle);
+        assert!(lock(&library.sink).is_none());
     }
 
     #[test]
@@ -1082,11 +1219,13 @@ mod tests {
                 tunnel.end(None);
                 reconnected
             });
-            tunnel.serve_proxy(|delay| assert_eq!(delay, engines::RECONNECT_DELAY));
+            tunnel.serve_proxy(tunnel.session(), |delay| {
+                assert_eq!(delay, engines::RECONNECT_DELAY)
+            });
             assert!(user.join().unwrap());
         });
         assert_eq!(library.starts.load(SeqCst), 2);
-        assert!(!tunnel.lost());
+        assert!(!tunnel.lost(tunnel.session()));
     }
 
     #[test]
@@ -1102,8 +1241,8 @@ mod tests {
         ] {
             lock(&library.sink).as_ref().unwrap()(line);
         }
-        tunnel.watch();
-        assert_eq!(tunnel.retry(), None);
+        tunnel.watch(tunnel.session());
+        assert_eq!(tunnel.retry(tunnel.session()), None);
         let text = tunnel.report(true, false, true);
         assert!(text.starts_with(&format!("BYDLO {}\nos=", crate::VERSION)));
         assert!(text.contains("mode=tun mock=false safe_dev=true"));
