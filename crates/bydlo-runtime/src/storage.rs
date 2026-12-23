@@ -673,7 +673,11 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path().to_owned());
-        store.save_desktop(Settings::default()).unwrap();
+        let plain = Settings {
+            bypass: true,
+            ..Settings::default()
+        };
+        store.save_desktop(plain).unwrap();
         let text = fs::read_to_string(dir.path().join("state.json")).unwrap();
         assert!(!text.contains("network"));
         let settings = Settings {

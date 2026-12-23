@@ -292,7 +292,12 @@ mod tests {
             |name| (name == "BYDLO_SAFE_DEV").then(|| "1".into()),
             [] as [&str; 0],
         );
-        assert!(!list.check_latency(safe, log.clone(), cancel(), |_| ()));
+        // The lock of the process counts too: with BYDLO_MOCK=1 the answer is simulated.
+        let simulated = SafetyPolicy::from_process().engine_mode() == EngineMode::Mock;
+        assert_eq!(
+            list.check_latency(safe, log.clone(), cancel(), |_| ()),
+            simulated
+        );
         assert!(log.snapshot_since(0).is_none());
     }
 }
