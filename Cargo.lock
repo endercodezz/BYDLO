@@ -805,7 +805,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "windows-service",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zbus 5.19.0",
 ]
 
@@ -838,7 +838,7 @@ dependencies = [
  "sha2 0.11.3",
  "tempfile",
  "windows 0.62.2",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zeroize",
 ]
 
@@ -878,7 +878,7 @@ dependencies = [
  "url",
  "webbrowser",
  "windows-service",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
  "zeroize",
  "zip",
 ]
