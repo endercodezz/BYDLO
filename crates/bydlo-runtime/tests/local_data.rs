@@ -1,7 +1,7 @@
 use bydlo_core::{
     import::parse_link,
     profile::Secret,
-    redaction::{Event, diagnostic_report, engine_event},
+    redaction::{Event, engine_event},
 };
 use bydlo_platform::{KeyStore, KeyringUnavailable};
 use bydlo_runtime::{
@@ -14,6 +14,11 @@ use std::{
     fs,
 };
 use url::Url;
+
+fn events(output: &str, active: &[Secret<String>]) -> String {
+    let events = output.lines().map(|line| engine_event(line, active));
+    events.map(|event| format!("{event:?}\n")).collect()
+}
 
 #[test]
 fn migrate_and_recover_without_overwriting_original() {
@@ -190,7 +195,7 @@ fn credentials_stay_out_of_public_state_and_reports() {
     store.save(&state).unwrap();
     let active = [Secret::new("not-for-logs".to_owned())];
     let log = "connected\nERROR not-for-logs\nhttps://example.org?token=hidden-value\n12345678-1234-4123-8123-123456789abc\nPrivateKey = somesecret";
-    let report = diagnostic_report(log, &active);
+    let report = events(log, &active);
     assert_eq!(engine_event("connected", &active), Event::Connected);
     assert_eq!(engine_event("WARN sensitive data", &active), Event::Warning);
     for output in [
@@ -366,7 +371,7 @@ fn encrypted_profiles_are_bound_to_their_original_destination() {
     .unwrap();
     for s in ["not-for-logs", "private-path"] {
         assert!(config.expose().contains(s));
-        assert!(!diagnostic_report(config.expose(), &[]).contains(s));
+        assert!(!events(config.expose(), &[]).contains(s));
     }
     assert!(vault.unlock_profile(&other).is_ok());
     saved.profile.host = "changed.example.org".into();

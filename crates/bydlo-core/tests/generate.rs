@@ -2,7 +2,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bydlo_core::{
     custom,
     engine::Engine,
-    generate::{Error, Mode, Routing, generate, wireguard},
+    generate::{Error, Mode, Routing, generate},
     import::{parse_link, parse_qr_image},
     tunnel_import,
 };
@@ -63,14 +63,6 @@ fn configurations() {
             }
         }
     }
-    let key = STANDARD.encode([1; 32]);
-    let wg=tunnel_import::wireguard(&format!("[Interface]\nPrivateKey={key}\nAddress=10.0.0.2/32\n[Peer]\nPublicKey={key}\nAllowedIPs=0.0.0.0/0\nEndpoint=example.org:51820")).unwrap();
-    snapshot.push(
-        wireguard(&wg, proxy, Routing::All)
-            .unwrap()
-            .expose()
-            .clone(),
-    );
     assert_eq!(
         snapshot.join("\n"),
         include_str!("configs.snap")

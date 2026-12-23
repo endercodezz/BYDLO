@@ -72,9 +72,6 @@ impl Proto {
             Self::Tcp6 => "tcp6-client",
         }
     }
-    pub fn is_tcp(self) -> bool {
-        matches!(self, Self::Tcp | Self::Tcp4 | Self::Tcp6)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -127,13 +124,14 @@ impl Block {
     }
 }
 
-/// Non-secret part of a configuration. Safe to show and to store in public state.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Summary {
-    pub remotes: Vec<Remote>,
-    pub proto: Proto,
-    pub login: bool,
-    pub client_certificate: bool,
+/// Non-secret part of a configuration.
+#[cfg(test)]
+#[derive(Debug)]
+struct Summary {
+    remotes: Vec<Remote>,
+    proto: Proto,
+    login: bool,
+    client_certificate: bool,
 }
 
 /// A validated configuration. Holds key material, so it has no `Debug` output.
@@ -594,7 +592,8 @@ impl Config {
         }
         Ok(())
     }
-    pub fn summary(&self) -> Summary {
+    #[cfg(test)]
+    fn summary(&self) -> Summary {
         Summary {
             remotes: self.remotes.clone(),
             proto: self.proto,

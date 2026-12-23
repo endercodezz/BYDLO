@@ -33,14 +33,6 @@ pub fn engine_event(line: &str, active: &[Secret<String>]) -> Event {
     }
 }
 
-/// Diagnostics contain only structured events, never the corresponding raw lines.
-pub fn diagnostic_report(output: &str, active: &[Secret<String>]) -> String {
-    output
-        .lines()
-        .map(|line| format!("{:?}\n", engine_event(line, active)))
-        .collect()
-}
-
 /// A subscription host may itself contain a credential, e.g. a UUID subdomain.
 pub fn journal_host(host: &str) -> String {
     // Providers can add a prefix or suffix to a compact or hyphenated UUID.

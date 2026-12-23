@@ -339,7 +339,7 @@ mod transactions;
 mod tests {
     use super::*;
     use crate::dispatch::Unavailable;
-    use bydlo_ipc::{PROTOCOL_VERSION, read_frame};
+    use bydlo_ipc::{PROTOCOL_VERSION, body_len, decode};
     use std::ffi::OsString;
 
     fn policy() -> SafetyPolicy {
@@ -357,7 +357,10 @@ mod tests {
         let mut slice = output.as_slice();
         let mut responses = Vec::new();
         while !slice.is_empty() {
-            responses.push(read_frame(&mut slice).unwrap());
+            let (header, rest) = slice.split_first_chunk().unwrap();
+            let (body, rest) = rest.split_at(body_len(*header).unwrap());
+            responses.push(decode(body).unwrap());
+            slice = rest;
         }
         responses
     }

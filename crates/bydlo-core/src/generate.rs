@@ -5,10 +5,8 @@ mod rules;
 use crate::{
     engine::Engine,
     profile::{Credentials, ImportedProfile, Profile, Protocol, Secret},
-    tunnel_import::WireGuard,
 };
 pub use amneziawg::{Device as AmneziaWg, Prefix, amneziawg, amneziawg_conf};
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 pub use device::{
     DEVICE_DNS, android_openvpn, android_tun, android_vpn, device_dns, linux_tun, mac_tun,
     windows_tun, windows_xray,
@@ -504,24 +502,4 @@ fn xray_outbound(p: &Profile, kind: Kind, mut auth: Value, stream: Stream<'_>) -
         }] = tls
     }
     json!({"protocol":kind,"tag":"proxy","settings":settings,"streamSettings":stream})
-}
-
-pub fn wireguard(wg: &WireGuard, mode: Mode, routing: Routing<'_>) -> Result<Secret<String>> {
-    if !wg.awg.is_empty() {
-        return Err(Error::Protocol);
-    }
-    let mut doc = base(Engine::SingBox, mode, routing)?;
-    let mut peers = Vec::new();
-    for peer in &wg.peers {
-        let mut item = json!({"address":peer.endpoint.0,"port":peer.endpoint.1,"public_key":STANDARD.encode(peer.public_key),"allowed_ips":peer.allowed_ips});
-        if let Some(key) = &peer.preshared_key {
-            item["pre_shared_key"] = json!(STANDARD.encode(key.expose()));
-        }
-        if let Some(interval) = peer.keepalive {
-            item["persistent_keepalive_interval"] = json!(interval);
-        }
-        peers.push(item);
-    }
-    doc["endpoints"] = json!([{"type":"wireguard","tag":"proxy","address":wg.addresses,"private_key":STANDARD.encode(wg.private_key.expose()),"peers":peers}]);
-    Ok(Secret::new(doc.to_string()))
 }

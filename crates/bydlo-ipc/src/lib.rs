@@ -173,19 +173,5 @@ pub fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, FrameError> {
     serde_json::from_slice(body).map_err(|_| FrameError::Malformed)
 }
 
-/// Blocking helpers for clients and tests.
-pub fn write_frame<T: Serialize>(out: &mut impl io::Write, message: &T) -> Result<(), FrameError> {
-    out.write_all(&encode(message)?)?;
-    Ok(out.flush()?)
-}
-
-pub fn read_frame<T: DeserializeOwned>(input: &mut impl io::Read) -> Result<T, FrameError> {
-    let mut header = [0; 4];
-    input.read_exact(&mut header)?;
-    let mut body = vec![0; body_len(header)?];
-    input.read_exact(&mut body)?;
-    decode(&body)
-}
-
 #[cfg(test)]
 mod tests;
