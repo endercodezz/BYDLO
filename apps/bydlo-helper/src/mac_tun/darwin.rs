@@ -323,6 +323,7 @@ impl Driver for Darwin {
             TunEngine::Xray => ["run", "-config", "stdin:"],
             _ => return Err(io::ErrorKind::Unsupported.into()),
         };
+        let dns = generate::device_dns(&config).map_err(io::Error::other)?;
         s.launch(cmd.args(args))?;
         let mut pipe = s
             .child
@@ -333,7 +334,7 @@ impl Driver for Darwin {
         drop(pipe);
         s.configure(Net {
             routes: vec![(IpAddr::from([0; 4]), 0), (IpAddr::from([0u16; 8]), 0)],
-            dns: vec![generate::DEVICE_DNS.into()],
+            dns: vec![dns.into()],
             exclude: vec![],
         })
     }

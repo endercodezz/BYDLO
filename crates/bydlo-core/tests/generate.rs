@@ -353,3 +353,39 @@ fn xray_plain_vless_only_to_private_hosts() {
         generate(Engine::Xray, &tls, proxy, Routing::All).unwrap();
     }
 }
+
+#[test]
+fn own_exclusions_go_directly_in_both_engines() {
+    use bydlo_core::generate::{Rules, parse_apps, parse_domains};
+    let input = parse_link("trojan://sample@example.org:443").unwrap();
+    let mut rules = Rules {
+        domains: parse_domains("bank.example").unwrap(),
+        ..Rules::default()
+    };
+    for mode in [Mode::Tun, Mode::Proxy(1080.try_into().unwrap())] {
+        for (engine, field, outbound, name) in [
+            (Engine::SingBox, "domain_suffix", "outbound", "bank.example"),
+            (Engine::Xray, "domain", "outboundTag", "domain:bank.example"),
+        ] {
+            let doc = generate(engine, &input, mode, Routing::Custom(&rules)).unwrap();
+            let doc: serde_json::Value = serde_json::from_str(doc.expose()).unwrap();
+            let section = if engine == Engine::Xray {
+                "routing"
+            } else {
+                "route"
+            };
+            let last = doc[section]["rules"].as_array().unwrap().last().unwrap();
+            assert_eq!(last[field], serde_json::json!([name]));
+            assert_eq!(last[outbound], "direct");
+            // Everything else still leaves through the first outbound.
+            assert_eq!(doc["outbounds"][0]["tag"], "proxy");
+        }
+    }
+    // Programs are known only to sing-box in device mode.
+    rules.apps = parse_apps("firefox.exe").unwrap();
+    let proxy = Mode::Proxy(1080.try_into().unwrap());
+    let render = |engine, mode| generate(engine, &input, mode, Routing::Custom(&rules));
+    assert!(render(Engine::SingBox, Mode::Tun).is_ok());
+    assert_eq!(render(Engine::SingBox, proxy).err(), Some(Error::Option));
+    assert_eq!(render(Engine::Xray, Mode::Tun).err(), Some(Error::Option));
+}

@@ -160,7 +160,7 @@ fn xray_plan(config: &Config, session: u64, uplink: &str) -> Result<Adapter, Ref
 
 // The adapter is the unit of rollback: it owns every address, route and DNS
 // setting below. Split defaults leave the original default routes untouched.
-fn configure_xray(os: &mut impl Device, session: u64) -> io::Result<()> {
+fn configure_xray(os: &mut impl Device, session: u64, dns: std::net::Ipv4Addr) -> io::Result<()> {
     let addresses = [
         Prefix {
             ip: [172, 19, 0, 1].into(),
@@ -189,12 +189,7 @@ fn configure_xray(os: &mut impl Device, session: u64) -> io::Result<()> {
             bits: 1,
         },
     ];
-    os.configure(
-        &awg::adapter(session),
-        &addresses,
-        &routes,
-        &[generate::DEVICE_DNS.into()],
-    )
+    os.configure(&awg::adapter(session), &addresses, &routes, &[dns.into()])
 }
 
 trait Device {
@@ -219,9 +214,13 @@ fn replace_device(os: &mut impl Device, expected: &Adapter, desired: &Adapter) -
         return Ok(false);
     }
     let config = desired.config.take().ok_or(io::ErrorKind::InvalidData)?;
+    let dns = match desired.kind {
+        Kind::Xray => Some(generate::device_dns(&config).map_err(io::Error::other)?),
+        _ => None,
+    };
     os.start(desired.session, desired.kind, config)?;
-    if desired.kind == Kind::Xray {
-        configure_xray(os, desired.session)?;
+    if let Some(dns) = dns {
+        configure_xray(os, desired.session, dns)?;
     }
     Ok(true)
 }

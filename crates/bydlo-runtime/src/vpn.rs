@@ -95,7 +95,8 @@ fn plan(
     }
     let proxy = options.proxy && !protocol.requires_device_mode();
     let mode = if proxy {
-        Mode::Proxy(NonZeroU16::new(1080).ok_or(engines::Error::PortUnavailable)?)
+        let port = crate::storage::local_proxy(options.proxy_port, true).port();
+        Mode::Proxy(NonZeroU16::new(port).ok_or(engines::Error::PortUnavailable)?)
     } else {
         Mode::Tun
     };
@@ -138,7 +139,13 @@ fn plan(
     Ok(Plan {
         kind,
         config,
-        interface: (!proxy).then(|| generate::ANDROID_VPN.to_owned()),
+        interface: (!proxy).then(|| {
+            generate::android_vpn(match routing {
+                // An OpenVPN profile keeps its own DNS servers.
+                Routing::Custom(rules) if *protocol != Protocol::OpenVpn => rules.dns,
+                _ => None,
+            })
+        }),
     })
 }
 
@@ -641,6 +648,31 @@ mod tests {
     }
 
     #[test]
+    fn chosen_port_dns_and_exclusions_reach_the_engine() {
+        let profile = bydlo_core::import::parse_link("socks://example.org:1234").unwrap();
+        let rules = generate::Rules {
+            domains: generate::parse_domains("bank.example").unwrap(),
+            dns: Some([9, 9, 9, 9].into()),
+            ..Default::default()
+        };
+        for xray in [false, true] {
+            let mut options = AndroidOptions {
+                disable_sing_box: xray,
+                proxy_port: NonZeroU16::new(2080),
+                ..Default::default()
+            };
+            let device = plan(&profile, Routing::Custom(&rules), &options).unwrap();
+            assert!(device.interface.unwrap().contains("dns 9.9.9.9\n"));
+            assert!(device.config.expose().contains("bank.example"));
+            options.proxy = true;
+            let proxy = plan(&profile, Routing::Custom(&rules), &options).unwrap();
+            assert!(proxy.interface.is_none());
+            assert!(proxy.config.expose().contains("2080"));
+            assert!(proxy.config.expose().contains("bank.example"));
+        }
+    }
+
+    #[test]
     fn proxy_never_requests_an_interface_and_obeys_engine_switches() {
         let tunnel = tunnel("");
         let profile = bydlo_core::import::parse_link("socks://example.org:1234").unwrap();
@@ -755,7 +787,7 @@ mod tests {
         assert_eq!(tunnel.status(), Status::Connecting);
         let busy = Err(Error::Engine(engines::Error::Busy));
         assert_eq!(prepare(&tunnel, LINK), busy);
-        assert_eq!(tunnel.begin(), Some(generate::ANDROID_VPN.to_owned()));
+        assert_eq!(tunnel.begin(), Some(generate::android_vpn(None)));
         assert!(tunnel.run(Some(7)));
         assert!(matches!(tunnel.status(), Status::Connected { .. }));
         assert_eq!(tunnel.begin(), None);

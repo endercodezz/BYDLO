@@ -1,6 +1,7 @@
 //! Pure engine configuration. No engine execution or system routing here.
 mod amneziawg;
 mod device;
+mod rules;
 use crate::{
     engine::Engine,
     profile::{Credentials, ImportedProfile, Profile, Protocol, Secret},
@@ -9,9 +10,10 @@ use crate::{
 pub use amneziawg::{Device as AmneziaWg, Prefix, amneziawg, amneziawg_conf};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 pub use device::{
-    ANDROID_VPN, DEVICE_DNS, android_openvpn, android_tun, linux_tun, mac_tun, windows_tun,
-    windows_xray,
+    DEVICE_DNS, android_openvpn, android_tun, android_vpn, device_dns, linux_tun, mac_tun,
+    windows_tun, windows_xray,
 };
+pub use rules::{Rules, parse_apps, parse_dns, parse_domains};
 use serde_json::{Value, json};
 use std::num::NonZeroU16;
 use thiserror::Error;
@@ -26,6 +28,8 @@ pub enum Routing<'a> {
     All,
     /// Bare domain suffixes supplied by the offline rules bundle.
     ExceptRussian(&'a [&'a str]),
+    /// The user's own exclusions and DNS server, with or without the preset.
+    Custom(&'a Rules),
 }
 impl Routing<'static> {
     /// Offline suffixes for .ru, .su and .рф. No GeoIP lookup or network access.
@@ -86,52 +90,79 @@ fn base(engine: Engine, mode: Mode, routing: Routing<'_>) -> Result<Value> {
             "routing":{"rules":[{"type":"field","ip":LOCAL,"outboundTag":"direct"}]}})
         }
     };
-    if let Routing::ExceptRussian(domains) = routing {
-        if domains.is_empty() || domains.iter().any(|d| !crate::valid_domain(d)) {
-            return Err(Error::Rules);
+    let preset;
+    let rules = match routing {
+        Routing::All => return Ok(doc),
+        Routing::ExceptRussian([]) => return Err(Error::Rules),
+        Routing::ExceptRussian(domains) => {
+            preset = Rules {
+                domains: domains.iter().map(|d| d.to_ascii_lowercase()).collect(),
+                ..Rules::default()
+            };
+            &preset
         }
+        Routing::Custom(rules) => rules,
+    };
+    if !rules.valid() {
+        return Err(Error::Rules);
+    }
+    apply(&mut doc, engine, matches!(mode, Mode::Tun), rules)?;
+    Ok(doc)
+}
 
+/// The only additions to the base document. The helper rebuilds them from checked values.
+fn apply(doc: &mut Value, engine: Engine, tun: bool, rules: &Rules) -> Result<()> {
+    if let Some(dns) = rules.dns.filter(|_| tun) {
+        let dns = dns.to_string();
+        doc["dns"] = match engine {
+            Engine::SingBox => json!({"servers":[{"type":"udp","tag":"local","server":dns}]}),
+            Engine::Xray => json!({"servers":[dns],"tag":"bootstrap"}),
+        };
+    }
+    let mut added = Vec::new();
+    if !rules.apps.is_empty() {
+        // The local proxy does not know which program connects to it.
+        if engine != Engine::SingBox || !tun {
+            return Err(Error::Option);
+        }
+        added.push(json!({"process_name":rules.apps,"action":"route","outbound":"direct"}));
+    }
+    if !rules.domains.is_empty() {
         // TUN supplies destination IPs. Use visible names only for routing, keeping
         // the original destination and the proxy fallback for unknown names.
-        if matches!(mode, Mode::Tun) {
+        if tun {
             let protocols = ["http", "tls", "quic"];
             match engine {
-                Engine::SingBox => doc["route"]["rules"]
-                    .as_array_mut()
-                    .ok_or(Error::Schema)?
-                    .push(json!({"action":"sniff","sniffer":protocols})),
+                Engine::SingBox => added.push(json!({"action":"sniff","sniffer":protocols})),
                 Engine::Xray => {
                     doc["inbounds"][0]["sniffing"] =
                         json!({"enabled":true,"destOverride":protocols,"routeOnly":true})
                 }
             }
         }
-        let domains = domains
-            .iter()
-            .map(|d| d.to_ascii_lowercase())
-            .collect::<std::collections::BTreeSet<_>>();
-        let (section, rule) = match engine {
-            Engine::SingBox => (
-                "route",
-                json!({"domain_suffix":domains,"action":"route","outbound":"direct"}),
-            ),
+        added.push(match engine {
+            Engine::SingBox => {
+                json!({"domain_suffix":rules.domains,"action":"route","outbound":"direct"})
+            }
             Engine::Xray => {
-                let names = domains
+                let names = rules
+                    .domains
                     .iter()
                     .map(|d| format!("domain:{d}"))
                     .collect::<Vec<_>>();
-                (
-                    "routing",
-                    json!({"type":"field","domain":names,"outboundTag":"direct"}),
-                )
+                json!({"type":"field","domain":names,"outboundTag":"direct"})
             }
-        };
-        doc[section]["rules"]
-            .as_array_mut()
-            .ok_or(Error::Schema)?
-            .push(rule);
+        });
     }
-    Ok(doc)
+    let section = match engine {
+        Engine::SingBox => "route",
+        Engine::Xray => "routing",
+    };
+    doc[section]["rules"]
+        .as_array_mut()
+        .ok_or(Error::Schema)?
+        .extend(added);
+    Ok(())
 }
 
 pub fn generate(

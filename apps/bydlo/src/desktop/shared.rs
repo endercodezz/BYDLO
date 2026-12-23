@@ -4,7 +4,10 @@ use super::generated::{AccentPreset, Desktop, Language, Notice, Phase, ProfileRo
 use bydlo_runtime::{
     color::{self, Rgb},
     profiles::{ProfileEdit, ProfileError, Profiles},
-    storage::{Accent, Language as AppLanguage, Loaded, Settings, Store, StoreError, Theme},
+    storage::{
+        Accent, Language as AppLanguage, Loaded, Network, NetworkError, Settings, Store,
+        StoreError, Theme, local_proxy,
+    },
 };
 use slint::ComponentHandle;
 use std::{rc::Rc, sync::Arc};
@@ -97,8 +100,62 @@ impl Desktop {
         });
     }
 
+    /// The saved fields only, never a half-typed value.
+    fn network(&self) -> Network {
+        Network::parse(
+            &self.get_net_port(),
+            &self.get_net_dns(),
+            &self.get_net_domains(),
+            &self.get_net_apps(),
+        )
+        .unwrap_or_default()
+    }
+
+    fn show_network(&self, network: &Network) {
+        let [port, dns, domains, apps] = network.texts().map(slint::SharedString::from);
+        self.set_draft_port(port.clone());
+        self.set_draft_dns(dns.clone());
+        self.set_draft_domains(domains.clone());
+        self.set_draft_apps(apps.clone());
+        self.set_net_port(port);
+        self.set_net_dns(dns);
+        self.set_net_domains(domains);
+        self.set_net_apps(apps);
+        let address = local_proxy(network.proxy_port, self.get_android());
+        self.set_local_proxy(address.to_string().into());
+    }
+
+    fn save_network(&self) {
+        if self.get_phase() != Phase::Idle {
+            return;
+        }
+        let result = Network::parse(
+            &self.get_draft_port(),
+            &self.get_draft_dns(),
+            &self.get_draft_domains(),
+            &self.get_draft_apps(),
+        );
+        self.set_notice(match result {
+            Ok(network) => {
+                self.show_network(&network);
+                Notice::NetworkSaved
+            }
+            Err(NetworkError::Port) => Notice::InvalidPort,
+            Err(NetworkError::Dns) => Notice::InvalidDns,
+            Err(NetworkError::Domains) => Notice::InvalidDomains,
+            Err(NetworkError::Apps) => Notice::InvalidApps,
+        });
+    }
+
     pub(super) fn prefs(&self) -> Settings {
+        let mut network = self.network();
+        let android_port = if self.get_android() {
+            network.proxy_port.take()
+        } else {
+            None
+        };
         Settings {
+            network,
             language: Some(match self.get_language() {
                 Language::Ru => AppLanguage::Ru,
                 Language::En => AppLanguage::En,
@@ -126,6 +183,7 @@ impl Desktop {
                     disable_xray: !self.get_xray_enabled(),
                     disable_awg: !self.get_awg_enabled(),
                     excluded_apps: self.get_excluded_apps().to_string(),
+                    proxy_port: android_port,
                 }),
             ..Settings::default()
         }
@@ -186,8 +244,16 @@ impl Desktop {
         self.set_retry(p.retry);
         self.set_except_ru(p.bypass);
         self.set_system_proxy(p.system_proxy);
+        let weak = self.as_weak();
+        self.on_save_network(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.save_network();
+            }
+        });
+        let mut network = p.network.clone();
         if self.get_android() {
             let options = p.android.clone().unwrap_or_default();
+            network.proxy_port = options.proxy_port;
             self.set_device_mode(!options.proxy);
             self.set_sing_enabled(!options.disable_sing_box);
             self.set_xray_enabled(!options.disable_xray);
@@ -196,6 +262,7 @@ impl Desktop {
         } else {
             self.set_device_mode(p.device_mode);
         }
+        self.show_network(&network);
         Ok(())
     }
 

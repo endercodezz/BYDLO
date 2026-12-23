@@ -82,8 +82,50 @@ fn valid_outbound(o: &Value) -> bool {
         })
 }
 
-/// Rebuild the generated device document around a validated proxy outbound.
-fn rebuild(engine: Engine, input: &str) -> Result<Value> {
+/// Read back the user's choices. Unknown fields are not an error here: the document is
+/// compared as a whole with the one generated from the result.
+fn supplied_rules(engine: Engine, doc: &Value) -> Result<Rules> {
+    fn list(value: &Value, prefix: &str) -> Result<std::collections::BTreeSet<String>> {
+        value
+            .as_array()
+            .ok_or(Error::Rules)?
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .and_then(|s| s.strip_prefix(prefix))
+                    .map(str::to_owned)
+                    .ok_or(Error::Rules)
+            })
+            .collect()
+    }
+    let mut rules = Rules::default();
+    let (section, domains, prefix) = match engine {
+        Engine::SingBox => ("route", "domain_suffix", ""),
+        Engine::Xray => ("routing", "domain", "domain:"),
+    };
+    for rule in doc[section]["rules"].as_array().ok_or(Error::Option)? {
+        if let Some(value) = rule.get(domains) {
+            rules.domains = list(value, prefix)?;
+        }
+        if let Some(value) = rule.get("process_name") {
+            rules.apps = list(value, "")?;
+        }
+    }
+    let server = &doc["dns"]["servers"][0];
+    let server = match engine {
+        Engine::SingBox => server.get("server"),
+        Engine::Xray => Some(server).filter(|v| !v.is_null()),
+    };
+    if let Some(server) = server {
+        let ip = server.as_str().and_then(|s| s.parse().ok());
+        rules.dns = Some(ip.ok_or(Error::Option)?);
+    }
+    Ok(rules)
+}
+
+/// Rebuild the generated device document around a validated proxy outbound and the
+/// validated choices of the user. Returns the chosen DNS server too.
+fn rebuild(engine: Engine, input: &str) -> Result<(Value, Option<Ipv4Addr>)> {
     let supplied: Value = serde_json::from_str(input).map_err(|_| Error::Option)?;
     let proxy = &supplied["outbounds"][0];
     let valid = match engine {
@@ -93,55 +135,80 @@ fn rebuild(engine: Engine, input: &str) -> Result<Value> {
     if !valid {
         return Err(Error::Option);
     }
-    for routing in [Routing::All, Routing::EXCEPT_RUSSIAN] {
-        let mut doc = base(engine, Mode::Tun, routing)?;
-        doc["outbounds"]
-            .as_array_mut()
-            .ok_or(Error::Schema)?
-            .insert(0, proxy.clone());
-        if supplied == doc {
-            return Ok(doc);
-        }
+    let rules = supplied_rules(engine, &supplied)?;
+    let mut doc = base(engine, Mode::Tun, Routing::Custom(&rules))?;
+    doc["outbounds"]
+        .as_array_mut()
+        .ok_or(Error::Schema)?
+        .insert(0, proxy.clone());
+    if supplied != doc {
+        return Err(Error::Option);
     }
-    Err(Error::Option)
+    Ok((doc, rules.dns))
+}
+
+/// The DNS server for the system resolver, read from a document that this module checked
+/// for Linux, macOS or Xray on Windows. Those always name one.
+pub fn device_dns(checked: &Secret<String>) -> Result<Ipv4Addr> {
+    let doc: Value = serde_json::from_str(checked.expose()).map_err(|_| Error::Schema)?;
+    let server = &doc["dns"]["servers"][0];
+    server
+        .as_str()
+        .or_else(|| server["server"].as_str())
+        .and_then(|s| s.parse().ok())
+        .filter(|ip| super::rules::valid_dns(*ip))
+        .ok_or(Error::Schema)
 }
 
 /// A random session id, never a caller-selected interface or route.
 pub fn windows_tun(input: &str, session: u64) -> Result<Secret<String>> {
-    let mut doc = rebuild(Engine::SingBox, input)?;
+    let (mut doc, dns) = rebuild(Engine::SingBox, input)?;
     let tun = &mut doc["inbounds"][0];
     tun["interface_name"] = json!(format!("BYDLO-{session:016x}"));
     tun["auto_route"] = json!(true);
     tun["dns_mode"] = json!("native");
     doc["route"]["auto_detect_interface"] = json!(true);
+    // sing-box answers the system resolver itself here. The server name of the proxy is looked
+    // up directly, everything else through the VPN, as with the routes of the other platforms.
+    if let Some(dns) = dns.filter(|ip| !ip.is_private() && !shared(*ip)) {
+        let servers = doc["dns"]["servers"].as_array_mut().ok_or(Error::Schema)?;
+        servers.push(json!({"type":"tcp","tag":"remote","server":dns,"detour":"proxy"}));
+        doc["dns"]["final"] = json!("remote");
+    }
     Ok(Secret::new(doc.to_string()))
+}
+
+/// 100.64.0.0/10 is in the list of local networks that go directly.
+fn shared(ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    a == 100 && b & 0xc0 == 64
 }
 
 /// Interface settings for `VpnService.Builder`, one `key value` line each. They match the
 /// document of [`android_tun`]. All traffic goes to the engine, which sends local networks and
 /// excluded domains directly.
-pub const ANDROID_VPN: &str = "mtu 1500
-address 172.19.0.1 30
-address fdfe:dcba:9876::1 126
-dns 1.1.1.1
-route 0.0.0.0 0
-route :: 0
-";
+pub fn android_vpn(dns: Option<Ipv4Addr>) -> String {
+    let dns = dns.unwrap_or(DEVICE_DNS);
+    format!(
+        "mtu 1500\naddress 172.19.0.1 30\naddress fdfe:dcba:9876::1 126\ndns {dns}\n\
+         route 0.0.0.0 0\nroute :: 0\n"
+    )
+}
 
 /// Android device document for sing-box. `VpnService` owns the interface, routes and DNS and
 /// keeps the app itself outside the VPN, so the engine looks up the proxy server directly.
 pub fn android_tun(input: &str) -> Result<Secret<String>> {
-    let mut doc = rebuild(Engine::SingBox, input)?;
-    bind_android(&mut doc);
+    let (mut doc, dns) = rebuild(Engine::SingBox, input)?;
+    bind_android(&mut doc, dns.unwrap_or(DEVICE_DNS));
     Ok(Secret::new(doc.to_string()))
 }
 
-fn bind_android(doc: &mut Value) {
+fn bind_android(doc: &mut Value, dns: Ipv4Addr) {
     let tun = &mut doc["inbounds"][0];
     tun["mtu"] = json!(1500);
     tun["dns_mode"] = json!("disabled");
     // Same tag, so `default_domain_resolver` keeps pointing at it.
-    doc["dns"]["servers"] = json!([{"type":"udp","tag":"local","server":DEVICE_DNS.to_string()}]);
+    doc["dns"]["servers"] = json!([{"type":"udp","tag":"local","server":dns}]);
 }
 
 /// Android device document with the OpenVPN client of sing-box (ADR-0015). All traffic goes
@@ -156,7 +223,8 @@ pub fn android_openvpn(input: &ImportedProfile, routing: Routing<'_>) -> Result<
         .sing_box_endpoint("proxy")
         .map_err(|_| Error::Option)?;
     let mut doc = base(Engine::SingBox, Mode::Tun, routing)?;
-    bind_android(&mut doc);
+    // The DNS server of the profile is kept, so the user's choice does not apply here.
+    bind_android(&mut doc, DEVICE_DNS);
     doc["endpoints"] = json!([endpoint]);
     // Names inside the VPN use the resolvers that the server sends for its own domains. Other
     // names go through the tunnel too, so they do not depend on what the server sends.
@@ -282,8 +350,8 @@ pub fn linux_tun(
     if !valid_interface(interface) || mark == 0 {
         return Err(Error::Option);
     }
-    let mut doc = rebuild(engine, input)?;
-    let dns = DEVICE_DNS.to_string();
+    let (mut doc, dns) = rebuild(engine, input)?;
+    let dns = dns.unwrap_or(DEVICE_DNS);
     match engine {
         Engine::SingBox => {
             let tun = &mut doc["inbounds"][0];
@@ -329,13 +397,13 @@ pub fn windows_xray(input: &str, session: u64, uplink: &str) -> Result<Secret<St
     {
         return Err(Error::Option);
     }
-    let mut doc = rebuild(Engine::Xray, input)?;
-    bind_xray(&mut doc, &format!("BYDLO-{session:016x}"), uplink)?;
+    let (mut doc, dns) = rebuild(Engine::Xray, input)?;
+    let link = format!("BYDLO-{session:016x}");
+    bind_xray(&mut doc, &link, uplink, dns.unwrap_or(DEVICE_DNS))?;
     Ok(Secret::new(doc.to_string()))
 }
 
-fn bind_xray(doc: &mut Value, link: &str, uplink: &str) -> Result<()> {
-    let dns = DEVICE_DNS.to_string();
+fn bind_xray(doc: &mut Value, link: &str, uplink: &str, dns: Ipv4Addr) -> Result<()> {
     doc["inbounds"][0]["settings"]["name"] = json!(link);
     doc["dns"] = json!({"servers":[dns],"tag":"bootstrap"});
     doc["routing"]["rules"]
@@ -367,8 +435,8 @@ pub fn mac_tun(engine: Engine, input: &str, link: &str, uplink: &str) -> Result<
     {
         return Err(Error::Option);
     }
-    let mut doc = rebuild(engine, input)?;
-    let dns = DEVICE_DNS.to_string();
+    let (mut doc, dns) = rebuild(engine, input)?;
+    let dns = dns.unwrap_or(DEVICE_DNS);
     match engine {
         Engine::SingBox => {
             let tun = &mut doc["inbounds"][0];
@@ -380,7 +448,7 @@ pub fn mac_tun(engine: Engine, input: &str, link: &str, uplink: &str) -> Result<
                 json!([{"type":"udp","tag":"local","server":dns,"bind_interface":uplink}]);
         }
         Engine::Xray => {
-            bind_xray(&mut doc, link, uplink)?;
+            bind_xray(&mut doc, link, uplink, dns)?;
         }
     }
     Ok(Secret::new(doc.to_string()))
@@ -437,12 +505,122 @@ mod tests {
             }
             let dns = doc["dns"]["servers"][0]["server"].as_str().unwrap();
             expected += &format!("dns {dns}\nroute 0.0.0.0 0\nroute :: 0\n");
-            assert_eq!(ANDROID_VPN, expected);
+            assert_eq!(android_vpn(None), expected);
             // A checked document is not a generated one and cannot be replayed.
             assert!(android_tun(checked.expose()).is_err());
         }
         let xray = sample(Engine::Xray, "https://u:p@example.org:443", Routing::All);
         assert!(android_tun(xray.expose()).is_err());
+    }
+
+    fn custom(engine: Engine) -> Rules {
+        Rules {
+            domains: parse_domains("example.net, bank.example").unwrap(),
+            apps: match engine {
+                Engine::SingBox => parse_apps("firefox.exe").unwrap(),
+                Engine::Xray => Default::default(),
+            },
+            dns: Some([9, 9, 9, 9].into()),
+        }
+        .except_russian()
+    }
+
+    #[test]
+    fn user_choices_reach_every_platform_document() {
+        const LINK: &str = "https://u:p@example.org:443";
+        for engine in [Engine::SingBox, Engine::Xray] {
+            let rules = custom(engine);
+            let input = sample(engine, LINK, Routing::Custom(&rules));
+            let linux = linux_tun(engine, input.expose(), "bydlo1", 1).unwrap();
+            let mac = mac_tun(engine, input.expose(), "utun12", "en0").unwrap();
+            let windows = match engine {
+                Engine::SingBox => windows_tun(input.expose(), 1).unwrap(),
+                Engine::Xray => windows_xray(input.expose(), 1, "Ethernet").unwrap(),
+            };
+            for doc in [&linux, &mac] {
+                assert_eq!(device_dns(doc).unwrap(), Ipv4Addr::new(9, 9, 9, 9));
+            }
+            for doc in [&linux, &mac, &windows] {
+                let text = doc.expose();
+                assert!(text.contains("9.9.9.9") && !text.contains("1.1.1.1"));
+                assert!(text.contains("example.net") && text.contains("xn--p1ai"));
+                assert_eq!(text.contains("firefox.exe"), engine == Engine::SingBox);
+            }
+        }
+        let default = sample(Engine::SingBox, LINK, Routing::All);
+        let default = linux_tun(Engine::SingBox, default.expose(), "bydlo1", 1).unwrap();
+        assert_eq!(device_dns(&default).unwrap(), DEVICE_DNS);
+    }
+
+    #[test]
+    fn windows_sends_a_public_dns_server_through_the_vpn() {
+        for (dns, tunnelled) in [([9, 9, 9, 9], true), ([192, 168, 1, 1], false)] {
+            let rules = Rules {
+                dns: Some(dns.into()),
+                ..Rules::default()
+            };
+            let input = sample(
+                Engine::SingBox,
+                "https://u:p@example.org:443",
+                Routing::Custom(&rules),
+            );
+            let doc = windows_tun(input.expose(), 1).unwrap();
+            let doc: Value = serde_json::from_str(doc.expose()).unwrap();
+            assert_eq!(doc["dns"]["final"] == "remote", tunnelled);
+            assert_eq!(doc["route"]["default_domain_resolver"], "local");
+        }
+    }
+
+    #[test]
+    fn helper_refuses_rules_that_the_application_cannot_create() {
+        for engine in [Engine::SingBox, Engine::Xray] {
+            let rules = custom(engine);
+            let input = sample(
+                engine,
+                "https://u:p@example.org:443",
+                Routing::Custom(&rules),
+            );
+            let good: Value = serde_json::from_str(input.expose()).unwrap();
+            let edits: &[(&str, Value)] = match engine {
+                Engine::SingBox => &[
+                    ("/dns/servers/0/server", json!("127.0.0.1")),
+                    ("/dns/servers/0/server", json!("dns.example.org")),
+                    ("/dns/servers/0/type", json!("dhcp")),
+                    ("/route/rules/1/process_name", json!(["/usr/bin/curl"])),
+                    ("/route/rules/1/process_name", json!([])),
+                    ("/route/rules/1/outbound", json!("proxy")),
+                    ("/route/rules/3/domain_suffix", json!(["*"])),
+                    ("/route/rules/3/domain_suffix", json!([1])),
+                    ("/route/rules/3/domain_suffix", json!(["B.org", "a.org"])),
+                    ("/route/rules/3/action", json!("reject")),
+                ],
+                Engine::Xray => &[
+                    ("/dns/servers/0", json!("127.0.0.1")),
+                    ("/dns/servers/0", json!({"address":"9.9.9.9"})),
+                    ("/routing/rules/1/domain", json!(["regexp:.*"])),
+                    ("/routing/rules/1/domain", json!(["domain:a b"])),
+                    ("/routing/rules/1/outboundTag", json!("proxy")),
+                ],
+            };
+            for (pointer, value) in edits {
+                let mut bad = good.clone();
+                *bad.pointer_mut(pointer).unwrap() = value.clone();
+                assert!(
+                    rebuild(engine, &bad.to_string()).is_err(),
+                    "{pointer} {value}"
+                );
+            }
+            // One more rule, even a harmless one, is not ours.
+            let section = if engine == Engine::Xray {
+                "routing"
+            } else {
+                "route"
+            };
+            let mut bad = good.clone();
+            let rules = bad[section]["rules"].as_array_mut().unwrap();
+            rules.push(rules[0].clone());
+            assert!(rebuild(engine, &bad.to_string()).is_err());
+        }
     }
 
     #[test]

@@ -154,6 +154,25 @@ fn mock_desktop_session() {
     ui.set_notice(Notice::VersionMismatch);
     assert!(ui.get_connection_error());
     ui.set_notice(Notice::None);
+    // #773, #785: a bad value is named and nothing changes; a good one reaches every label.
+    assert_eq!(ui.get_local_proxy(), "127.0.0.1:10808");
+    ui.set_draft_port("80".into());
+    ui.set_draft_domains("bank.example".into());
+    ui.invoke_save_network();
+    assert_eq!(ui.get_notice(), Notice::InvalidPort);
+    assert_eq!(ui.prefs().network, Default::default());
+    ui.set_draft_port("2080".into());
+    ui.set_draft_dns("localhost".into());
+    ui.invoke_save_network();
+    assert_eq!(ui.get_notice(), Notice::InvalidDns);
+    ui.set_draft_dns("9.9.9.9".into());
+    ui.invoke_save_network();
+    assert_eq!(ui.get_notice(), Notice::NetworkSaved);
+    assert_eq!(ui.get_local_proxy(), "127.0.0.1:2080");
+    let saved = ui.prefs();
+    assert!(saved.network.domains.contains("bank.example"));
+    assert_eq!(saved.network.dns, Some([9, 9, 9, 9].into()));
+    ui.set_notice(Notice::None);
     // Every engine of this platform is listed with its version and license, never a URL.
     let rows = super::components::rows();
     assert_eq!(slint::Model::row_count(&ui.get_components()), rows.len());

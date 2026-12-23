@@ -1164,8 +1164,8 @@ msgid "Check the subscription name, HTTPS URL and server list. No changes were s
 msgstr "Проверьте название подписки, HTTPS-ссылку и список серверов. Изменения не сохранены."
 
 msgctxt "Desktop"
-msgid "WireGuard, AmneziaWG and OpenVPN always use the VPN interface. In proxy mode, configure apps to use 127.0.0.1:1080."
-msgstr "WireGuard, AmneziaWG и OpenVPN всегда используют VPN. В режиме «Прокси» укажите в приложении адрес 127.0.0.1:1080."
+msgid "WireGuard, AmneziaWG and OpenVPN always use the VPN interface. In proxy mode, configure apps to use {}."
+msgstr "WireGuard, AmneziaWG и OpenVPN всегда используют VPN. В режиме «Прокси» укажите в приложении адрес {}."
 
 msgctxt "Desktop"
 msgid "sing-box (including OpenVPN)"
@@ -1234,3 +1234,67 @@ msgstr "Открыть релиз на GitHub"
 msgctxt "Desktop"
 msgid "Could not open the browser."
 msgstr "Не удалось открыть браузер."
+
+msgctxt "RouteSummary"
+msgid "Except .ru, .su, .рф and my list"
+msgstr "Кроме .ru, .su, .рф и своего списка"
+
+msgctxt "RouteSummary"
+msgid "Except my list"
+msgstr "Кроме своего списка"
+
+msgctxt "Desktop"
+msgid "Saved. The settings apply to the next connection."
+msgstr "Сохранено. Настройки применятся при следующем подключении."
+
+msgctxt "Desktop"
+msgid "Enter the IPv4 address of a DNS server, for example 9.9.9.9."
+msgstr "Введите IPv4-адрес DNS-сервера, например 9.9.9.9."
+
+msgctxt "Desktop"
+msgid "Check the domain list. Enter names such as example.org without https:// and paths."
+msgstr "Проверьте список доменов. Вводите имена вида example.org, без https:// и путей."
+
+msgctxt "Desktop"
+msgid "Check the program list. Enter file names without a path."
+msgstr "Проверьте список программ. Вводите имена файлов без пути."
+
+msgctxt "Desktop"
+msgid "The local port of {} is in use. Free it or choose another port in Settings → Advanced."
+msgstr "Локальный порт адреса {} занят. Освободите его или выберите другой в «Настройки → Дополнительно»."
+
+msgctxt "Desktop"
+msgid "Local proxy port"
+msgstr "Порт локального прокси"
+
+msgctxt "Desktop"
+msgid "DNS server"
+msgstr "DNS-сервер"
+
+msgctxt "Desktop"
+msgid "Automatic"
+msgstr "Автоматически"
+
+msgctxt "Desktop"
+msgid "Used in Whole device mode. AmneziaWG and OpenVPN profiles keep their own DNS."
+msgstr "Действует в режиме «Всё устройство». Профили AmneziaWG и OpenVPN используют свой DNS."
+
+msgctxt "Desktop"
+msgid "Sites outside the VPN (comma-separated domains)"
+msgstr "Сайты без VPN (домены через запятую)"
+
+msgctxt "Desktop"
+msgid "Subdomains are included. The list does not apply to AmneziaWG and desktop OpenVPN profiles."
+msgstr "Поддомены тоже учитываются. Для профилей AmneziaWG и OpenVPN на компьютере список не действует."
+
+msgctxt "Desktop"
+msgid "Programs outside the VPN (comma-separated file names)"
+msgstr "Программы без VPN (имена файлов через запятую)"
+
+msgctxt "Desktop"
+msgid "With this list BYDLO always uses sing-box. The names are case-sensitive."
+msgstr "С этим списком BYDLO всегда использует sing-box. Регистр букв в именах важен."
+
+msgctxt "Desktop"
+msgid "Save connection settings"
+msgstr "Сохранить настройки подключения"

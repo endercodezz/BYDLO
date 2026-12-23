@@ -57,16 +57,12 @@ pub(super) fn restore<N: Native>(
         .enumerate()
         .find(|(_, saved)| saved.id == id)?;
     let profile = Vault::new(store, keys).unlock_profile(saved).ok()?;
+    let rules = state.settings.rules(false);
     let mut options = state.settings.android.unwrap_or_default();
     // A later local proxy session must not replace the system's VPN.
     options.proxy = false;
-    let routing = if state.settings.bypass {
-        Routing::EXCEPT_RUSSIAN
-    } else {
-        Routing::All
-    };
     tunnel
-        .prepare(&profile, routing, &options)
+        .prepare(&profile, Routing::Custom(&rules), &options)
         .ok()?
         .then_some(index)
 }
