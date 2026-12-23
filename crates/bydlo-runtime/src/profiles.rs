@@ -77,7 +77,7 @@ fn finish_delete<K: bydlo_platform::KeyStore>(
     Ok(())
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq, Eq)]
 #[allow(missing_debug_implementations)]
 pub struct Profiles(pub(crate) Vec<Arc<ImportedProfile>>, Vec<Source>);
 // Bucket by public fields only. Equality also checks credentials and options.
