@@ -35,7 +35,7 @@ impl Rules {
 }
 
 /// A server that can be reached both from the tunnel and from the physical interface.
-pub fn valid_dns(ip: Ipv4Addr) -> bool {
+pub(super) fn valid_dns(ip: Ipv4Addr) -> bool {
     let [a, b, c, d] = ip.octets();
     a != 0
         && a < 224

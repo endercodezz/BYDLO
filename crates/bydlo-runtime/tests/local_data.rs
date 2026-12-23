@@ -105,6 +105,7 @@ fn v2_and_desktop_merge_without_losing_profiles_or_subscription_settings() {
         store
             .save_desktop(Settings {
                 theme: Theme::Light,
+                auto_update_subscriptions: settings.auto_update_subscriptions,
                 ..Settings::default()
             })
             .unwrap();

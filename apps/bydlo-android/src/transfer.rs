@@ -306,6 +306,9 @@ pub(crate) fn bind(
                             }
                         }
                         *saved.borrow_mut() = applied.profiles;
+                        if active.is_none() && applied.added > 0 {
+                            ui.invoke_profile_selected(ui.get_selected());
+                        }
                         if applied.added == 0 && count > 0 {
                             ui.set_notice(Notice::DuplicateProfiles);
                         } else if applied.added < count {

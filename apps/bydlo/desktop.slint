@@ -401,6 +401,10 @@ export component Desktop inherits Window {
     private property <bool> confirm-delete;
     private property <bool> editing-active: phase != Phase.idle && selected == editing;
     callback edit-profile(int, string, bool);
+    /// The user chose this profile. It is remembered (#772).
+    callback profile-selected(int);
+    in-out property <bool> connect-at-start;
+    in-out property <bool> auto-update;
     changed loading => { if root.loading { root.editing = -1; } }
     private property <bool> expanded;
     private property <bool> tools-expanded;
@@ -861,7 +865,7 @@ export component Desktop inherits Window {
                                     label: profile.name + ", " + profile.protocol;
                                     accessible-item-selectable: root.phase == Phase.idle;
                                     accessible-item-selected: root.selected == i;
-                                    activate => { root.selected = i; }
+                                    activate => { root.selected = i; root.profile-selected(i); }
                                     HorizontalLayout {
                                         padding-left: 12px; padding-right: 12px; spacing: 12px;
                                         Text {
@@ -1209,6 +1213,10 @@ export component Desktop inherits Window {
                         label: @tr("Reconnect on failure");
                         ink: root.ink; accent: root.accent-color; checked <=> root.retry; enabled: root.phase == Phase.idle;
                     }
+                    if !root.android : SwitchRow {
+                        label: @tr("Connect at launch");
+                        ink: root.ink; accent: root.accent-color; checked <=> root.connect-at-start;
+                    }
                     SwitchRow {
                         label: @tr("Bypass .ru, .su and .рф");
                         ink: root.ink; accent: root.accent-color; checked <=> root.except-ru; enabled: root.phase == Phase.idle;
@@ -1442,6 +1450,14 @@ export component Desktop inherits Window {
                         if root.update-state == UpdateState.open-failed : Text {
                             text: @tr("Could not open the browser."); color: root.danger; wrap: word-wrap;
                         }
+                    }
+                    if !root.android : SwitchRow {
+                        label: @tr("Refresh subscriptions automatically");
+                        ink: root.ink; accent: root.accent-color; checked <=> root.auto-update;
+                    }
+                    if !root.android : Text {
+                        text: @tr("A minute after launch and every 12 hours, BYDLO downloads your subscriptions from their addresses. If this fails, the servers stay as they are.");
+                        color: root.muted; wrap: word-wrap; font-size: 12px;
                     }
                     Action {
                         label: root.show-journal ? @tr("Hide request log") : @tr("Request log");

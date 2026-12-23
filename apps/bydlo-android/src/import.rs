@@ -127,6 +127,9 @@ impl Importer {
                     Ok(added) => {
                         ui.show_profiles(&added.profiles, added.index);
                         *saved.borrow_mut() = added.profiles;
+                        if active.is_none() {
+                            ui.invoke_profile_selected(ui.get_selected());
+                        }
                         if added.report != import::ImportReport::default() {
                             ui.show_import_report(&added.report);
                             ui.set_notice(Notice::ImportReport);

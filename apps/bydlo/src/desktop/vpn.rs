@@ -53,7 +53,40 @@ pub(super) fn bind(ui: &Desktop, policy: SafetyPolicy, state: Rc<RefCell<Vpn>>, 
     let weak = ui.as_weak();
     ui.on_toggle(move || {
         if let Some(ui) = weak.upgrade() {
+            let connecting = ui.get_phase() == Phase::Idle;
             state.borrow_mut().toggle(&ui, policy, &store);
+            if connecting && ui.get_phase() == Phase::Connecting {
+                ui.invoke_profile_selected(ui.get_selected());
+            }
+        }
+    });
+}
+
+/// "Connect at launch" (#772): once, after the profiles are loaded and the network of an
+/// interrupted session is restored. Without a remembered profile nothing happens.
+pub(super) fn connect_at_start(ui: &Desktop, policy: SafetyPolicy, state: &Rc<RefCell<Vpn>>) {
+    let Some(index) = state.borrow_mut().remembered.take() else {
+        return;
+    };
+    if !ui.get_connect_at_start() || ui.get_mock() || ui.get_safe() {
+        return;
+    }
+    let work = tokio::task::spawn_blocking(move || recovery::restore_network(policy));
+    let weak = ui.as_weak();
+    let _ = slint::spawn_local(async move {
+        let result = work.await.unwrap_or(Err(recovery::Error::Storage));
+        let Some(ui) = weak.upgrade() else { return };
+        // The user may have connected or chosen something else meanwhile.
+        if ui.get_phase() != Phase::Idle || usize::try_from(ui.get_selected()) != Ok(index) {
+            return;
+        }
+        let (state, report) = recovery_outcome(result);
+        if matches!(state, RecoveryState::Done | RecoveryState::Nothing) && report.retry.is_empty()
+        {
+            ui.invoke_toggle();
+        } else {
+            show_recovery(&ui, state, &report);
+            ui.set_notice(Notice::ProxyRecoveryRequired);
         }
     });
 }
@@ -66,6 +99,8 @@ pub(super) struct Vpn {
     pub(super) previous: Option<SessionStats>,
     diagnostics: desktop::Diagnostics,
     pub(super) login: Option<PendingLogin>,
+    /// The saved choice, set once by the first load.
+    pub(super) remembered: Option<usize>,
 }
 
 impl Vpn {

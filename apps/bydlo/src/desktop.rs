@@ -170,7 +170,9 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
     let client = Client::online(policy).ok();
     let log = client.as_ref().map(Client::request_log).unwrap_or_default();
     let mut refresh_journal = updates::bind(&ui, client.clone());
-    import::bind_subscriptions(&ui, vpn.clone(), store.clone(), client);
+    import::bind_subscriptions(&ui, vpn.clone(), store.clone(), client.clone());
+    let mut refresh_subscriptions =
+        import::scheduled_subscriptions(vpn.clone(), store.clone(), client);
     vpn.borrow_mut().log = log.clone();
     let tg = tools::telegram(&ui, policy, store.clone(), log);
     let zap = tools::zapret(&ui);
@@ -191,6 +193,8 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
         move || {
             let Some(ui) = weak.upgrade() else { return };
             state.borrow_mut().poll(&ui);
+            vpn::connect_at_start(&ui, policy, &state);
+            refresh_subscriptions(&ui);
             zap(&ui);
             tools::poll(&ui, &telegram);
             poll_tray(&ui);

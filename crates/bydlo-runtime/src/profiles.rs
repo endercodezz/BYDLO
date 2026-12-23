@@ -249,8 +249,13 @@ impl Profiles {
             store.save_locked(&state)?;
         } else {
             let removed = state.profiles.remove(index);
-            if state.settings.last_android_vpn.as_ref() == Some(&removed.id) {
-                state.settings.last_android_vpn = None;
+            for saved in [
+                &mut state.settings.last_android_vpn,
+                &mut state.settings.selected,
+            ] {
+                if saved.as_ref() == Some(&removed.id) {
+                    *saved = None;
+                }
             }
             result.profiles.1.retain_mut(|feed| {
                 feed.members.retain(|member| member != &removed.id);
@@ -316,6 +321,42 @@ impl Profiles {
             Self(items.into_iter().map(Arc::new).collect(), feeds),
             index,
         ))
+    }
+
+    /// Remember the profile the user chose. Only its ID is written, never credentials.
+    pub fn select(&self, store: &Store, index: usize) -> Result<(), ProfileError> {
+        let _guard = writer_lock(store.directory()).map_err(StoreError::Io)?;
+        let Loaded::Current(mut state) = store.load_locked()? else {
+            return Err(ProfileError::Recovery);
+        };
+        // This snapshot must still describe the saved list, or the index means another server.
+        if !self.matches(&state) {
+            return Err(ProfileError::Changed);
+        }
+        let id = &state.profiles.get(index).ok_or(ProfileError::Changed)?.id;
+        if state.settings.selected.as_ref() != Some(id) {
+            state.settings.selected = Some(id.clone());
+            store.save_locked(&state)?;
+        }
+        Ok(())
+    }
+
+    /// The remembered profile, if it still exists.
+    pub fn selected(&self, store: &Store) -> Option<usize> {
+        let Loaded::Current(state) = store.load().ok()? else {
+            return None;
+        };
+        let id = state.settings.selected.as_ref()?;
+        let index = state.profiles.iter().position(|p| p.id == *id)?;
+        self.matches(&state).then_some(index)
+    }
+
+    fn matches(&self, state: &crate::storage::State) -> bool {
+        state
+            .profiles
+            .iter()
+            .map(|p| &p.profile)
+            .eq(self.0.iter().map(|p| &p.profile))
     }
 
     pub fn subscription_names(&self) -> impl Iterator<Item = &str> {

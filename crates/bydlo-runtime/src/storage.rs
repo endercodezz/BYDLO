@@ -89,6 +89,12 @@ pub struct Settings {
     /// "Whole device" (TUN through the helper) for sing-box and Xray profiles (#702).
     #[serde(default)]
     pub device_mode: bool,
+    /// Stable ID of the profile the user chose last. Cleared together with that profile, so
+    /// nothing connects to a server that nobody chose (#772).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<String>,
+    #[serde(default)]
+    pub connect_at_start: bool,
     /// Settings → Advanced. Absent while everything has its default value.
     #[serde(default, skip_serializing_if = "Network::is_default")]
     pub network: Network,
@@ -289,8 +295,18 @@ pub enum Loaded {
 }
 
 /// Serialize read-modify-replace operations, including initial key creation.
+/// Every holder is short, so a second writer waits a moment instead of failing.
 pub(crate) fn writer_lock(dir: &Path) -> io::Result<fs::File> {
-    Ok(exclusive_lock(dir, "writer.lock")?)
+    let mut attempts = 50;
+    loop {
+        match exclusive_lock(dir, "writer.lock") {
+            Err(fs::TryLockError::WouldBlock) if attempts > 0 => {
+                attempts -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return Ok(result?),
+        }
+    }
 }
 
 pub(crate) fn exclusive_lock(dir: &Path, name: &str) -> Result<fs::File, fs::TryLockError> {
@@ -503,13 +519,13 @@ impl Store {
         }
     }
 
-    /// Keep profiles and subscription settings written after the window opened.
+    /// Keep profiles and other values written after the window opened.
     pub fn save_desktop(&self, mut settings: Settings) -> Result<(), StoreError> {
         let _lock = writer_lock(&self.dir)?;
         let Loaded::Current(mut state) = self.load_locked()? else {
             return Err(StoreError::Damaged);
         };
-        settings.auto_update_subscriptions = state.settings.auto_update_subscriptions;
+        settings.selected.clone_from(&state.settings.selected);
         // The proxy port is committed separately by the Apply action.
         settings.telegram_port = state.settings.telegram_port;
         settings

@@ -1298,3 +1298,15 @@ msgstr "С этим списком BYDLO всегда использует sing-
 msgctxt "Desktop"
 msgid "Save connection settings"
 msgstr "Сохранить настройки подключения"
+
+msgctxt "Desktop"
+msgid "Connect at launch"
+msgstr "Подключаться при запуске"
+
+msgctxt "Desktop"
+msgid "Refresh subscriptions automatically"
+msgstr "Обновлять подписки автоматически"
+
+msgctxt "Desktop"
+msgid "A minute after launch and every 12 hours, BYDLO downloads your subscriptions from their addresses. If this fails, the servers stay as they are."
+msgstr "Через минуту после запуска и каждые 12 часов BYDLO загружает подписки по их адресам. При ошибке сохранённые серверы остаются."

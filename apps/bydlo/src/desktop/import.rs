@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 enum DropKind {
@@ -107,6 +107,10 @@ pub(super) fn bind(
         move || current.borrow().profiles.clone(),
         move |profiles| saved.borrow_mut().profiles = profiles,
     );
+    if !ui.get_mock() && !ui.get_safe() {
+        let current = state.clone();
+        ui.bind_selection(store.clone(), move || current.borrow().profiles.clone());
+    }
     if ui.get_mock() {
         let mut state = state.borrow_mut();
         state.profiles.append(desktop::parse_subscription(
@@ -184,6 +188,7 @@ pub(super) fn bind_subscriptions(
         let profiles = state.borrow().profiles.clone();
         let state = state.clone();
         let store = store.clone();
+        let chosen = index < 0;
         ui.set_loading(true);
         let weak = ui.as_weak();
         if slint::spawn_local(async move {
@@ -197,12 +202,13 @@ pub(super) fn bind_subscriptions(
                     report: Default::default(),
                     profiles,
                     index,
+                    chosen,
                     notice: Notice::SubscriptionSaved,
                 }),
                 Ok(Err(Error::Storage(error))) => Err(profile_error(error)),
                 _ => Err(Notice::SubscriptionFailed),
             };
-            ui.apply_profiles(&mut state.borrow_mut(), update);
+            ui.finish_update(&state, update);
         })
         .is_err()
         {
@@ -212,7 +218,98 @@ pub(super) fn bind_subscriptions(
     });
 }
 
+/// Refresh subscriptions on the opt-in schedule (#777). Returns the step for the UI timer.
+/// The window stays usable: a change made meanwhile wins, and the next round tries again.
+pub(super) fn scheduled_subscriptions(
+    state: Rc<RefCell<Vpn>>,
+    store: Arc<Store>,
+    client: Option<bydlo_runtime::network::Client<bydlo_runtime::network::Https>>,
+) -> impl FnMut(&Desktop) {
+    use bydlo_runtime::profiles::subscriptions::Schedule;
+    let schedule = Rc::new(RefCell::new(Schedule::default()));
+    let running = Rc::new(std::cell::Cell::new(false));
+    move |ui| {
+        let Some(client) = &client else { return };
+        if running.get()
+            || !schedule.borrow_mut().due(&ui.prefs(), Instant::now())
+            || ui.get_mock()
+            || ui.get_safe()
+            || !ui.get_can_drop_file()
+            || !matches!(ui.get_phase(), Phase::Idle | Phase::Connected)
+            || ui.get_storage_state() != super::generated::StorageState::Ready
+        {
+            return;
+        }
+        let profiles = state.borrow().profiles.clone();
+        if profiles.subscription_names().next().is_none() {
+            return;
+        }
+        running.set(true);
+        let active = (ui.get_phase() != Phase::Idle)
+            .then(|| usize::try_from(ui.get_selected()).ok())
+            .flatten();
+        let (mut client, data) = (client.clone(), store.clone());
+        let work = tokio::task::spawn_blocking(move || {
+            profiles.refresh_scheduled(&data, &mut client, active)
+        });
+        let (weak, state, store) = (ui.as_weak(), state.clone(), store.clone());
+        let (schedule, finished) = (schedule.clone(), running.clone());
+        let started = slint::spawn_local(async move {
+            let round = work.await;
+            finished.set(false);
+            let success = round.as_ref().is_ok_and(|round| round.success);
+            schedule.borrow_mut().finished(success, Instant::now());
+            let Some((mut profiles, mut shown)) = round.ok().and_then(|round| round.updated) else {
+                return;
+            };
+            // Another change is being written. Take its result from the disk afterwards.
+            let mut reload = false;
+            loop {
+                let Some(ui) = weak.upgrade() else { return };
+                if !ui.get_loading() && !ui.get_transfer_busy() {
+                    break;
+                }
+                drop(ui);
+                reload = true;
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            if reload {
+                let data = store.clone();
+                let loaded = tokio::task::spawn_blocking(move || {
+                    let profiles = Profiles::load(&data).ok()?;
+                    let shown = profiles.selected(&data).unwrap_or(0);
+                    Some((profiles, shown))
+                });
+                let Ok(Some(loaded)) = loaded.await else {
+                    return;
+                };
+                (profiles, shown) = loaded;
+            }
+            let Some(ui) = weak.upgrade() else { return };
+            ui.show_profiles(&profiles, shown);
+            // Connected meanwhile to a server that this round removed.
+            if ui.get_phase() != Phase::Idle && profiles.selected(&store).is_none() {
+                ui.set_selected(-1);
+            }
+            state.borrow_mut().profiles = profiles;
+        });
+        if started.is_err() {
+            running.set(false);
+        }
+    }
+}
+
 impl Desktop {
+    /// Show the result and remember a profile that the user has just added.
+    fn finish_update(&self, vpn: &RefCell<Vpn>, result: Result<ProfileUpdate, Notice>) {
+        let chosen = result.as_ref().is_ok_and(|update| update.chosen);
+        self.apply_profiles(&mut vpn.borrow_mut(), result);
+        // The callback reads the profiles, so the borrow has to end first.
+        if chosen {
+            self.invoke_profile_selected(self.get_selected());
+        }
+    }
+
     pub(super) fn apply_profiles(&self, vpn: &mut Vpn, result: Result<ProfileUpdate, Notice>) {
         self.set_loading(false);
         let notice = match result {
@@ -331,6 +428,8 @@ pub(super) struct ProfileUpdate {
     report: import::ImportReport,
     profiles: Profiles,
     index: usize,
+    /// The user added the profile at `index`, so it is the new choice.
+    chosen: bool,
     notice: Notice,
 }
 
@@ -354,6 +453,7 @@ impl ProfileUpdate {
             report: added.report,
             profiles: added.profiles,
             index: added.index,
+            chosen: active.is_none(),
             notice,
         })
     }
@@ -386,18 +486,18 @@ pub(super) fn update_profiles(
                 source,
                 active,
             )
-            .map(Ok)
+            .map(|update| Ok((update, None)))
         } else {
-            Profiles::load(&store)
-                .map(|profiles| {
-                    Ok(ProfileUpdate {
-                        report: Default::default(),
-                        profiles,
-                        index: 0,
-                        notice: Notice::None,
-                    })
-                })
-                .map_err(profile_error)
+            let profiles = Profiles::load(&store).map_err(profile_error)?;
+            let remembered = profiles.selected(&store);
+            let update = ProfileUpdate {
+                report: Default::default(),
+                profiles,
+                index: remembered.unwrap_or(0),
+                chosen: false,
+                notice: Notice::None,
+            };
+            Ok(Ok((update, remembered)))
         }
     });
     if slint::spawn_local(async move {
@@ -409,8 +509,11 @@ pub(super) fn update_profiles(
                     state.borrow_mut().login = Some(pending);
                     ui.set_login_open(true);
                 }
-                Ok(Ok(update)) => ui.apply_profiles(&mut state.borrow_mut(), Ok(update)),
-                Err(notice) => ui.apply_profiles(&mut state.borrow_mut(), Err(notice)),
+                Ok(Ok((update, remembered))) => {
+                    ui.finish_update(&state, Ok(update));
+                    state.borrow_mut().remembered = remembered;
+                }
+                Err(notice) => ui.finish_update(&state, Err(notice)),
             }
         }
     })

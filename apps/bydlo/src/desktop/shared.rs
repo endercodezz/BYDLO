@@ -10,7 +10,10 @@ use bydlo_runtime::{
     },
 };
 use slint::ComponentHandle;
-use std::{rc::Rc, sync::Arc};
+use std::{
+    rc::Rc,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 impl Desktop {
     pub(super) fn read_settings(&self, store: &Store) -> Option<Settings> {
@@ -58,7 +61,11 @@ impl Desktop {
                         data.restore_backup()
                             .and_then(|()| data.settings())
                             .map(|settings| {
-                                let profiles = persistent.then(|| Profiles::load(&data));
+                                let profiles = persistent.then(|| {
+                                    let profiles = Profiles::load(&data)?;
+                                    let selected = profiles.selected(&data).unwrap_or(0);
+                                    Ok((profiles, selected))
+                                });
                                 (settings, profiles)
                             });
                     let _ = send.send(result);
@@ -76,8 +83,8 @@ impl Desktop {
                                 return;
                             }
                             match profiles {
-                                Some(Ok(profiles)) => {
-                                    ui.show_profiles(&profiles, 0);
+                                Some(Ok((profiles, selected))) => {
+                                    ui.show_profiles(&profiles, selected);
                                     replace(profiles);
                                     ui.set_transfer_available(true);
                                 }
@@ -175,6 +182,8 @@ impl Desktop {
             bypass: self.get_except_ru(),
             system_proxy: self.get_system_proxy(),
             device_mode: self.get_device_mode(),
+            connect_at_start: self.get_connect_at_start(),
+            auto_update_subscriptions: self.get_auto_update(),
             android: self
                 .get_android()
                 .then(|| bydlo_runtime::storage::AndroidOptions {
@@ -243,6 +252,8 @@ impl Desktop {
         self.set_minimize(p.tray);
         self.set_retry(p.retry);
         self.set_except_ru(p.bypass);
+        self.set_connect_at_start(p.connect_at_start);
+        self.set_auto_update(p.auto_update_subscriptions);
         self.set_system_proxy(p.system_proxy);
         let weak = self.as_weak();
         self.on_save_network(move || {
@@ -379,6 +390,44 @@ impl Desktop {
             {
                 ui.set_loading(false);
                 ui.set_notice(Notice::ProfileStorageFailed);
+            }
+        });
+    }
+
+    /// Remember every choice in the background. Of several quick ones only the last is written.
+    pub(super) fn bind_selection(
+        &self,
+        store: Arc<Store>,
+        current: impl Fn() -> Profiles + 'static,
+    ) {
+        type Choice = Arc<Mutex<Option<(Profiles, usize)>>>;
+        let latest = Choice::default();
+        let writing = Arc::new(Mutex::new(()));
+        let weak = self.as_weak();
+        self.on_profile_selected(move |index| {
+            let Ok(index) = usize::try_from(index) else {
+                return;
+            };
+            *latest.lock().unwrap_or_else(PoisonError::into_inner) = Some((current(), index));
+            let (latest, writing, store) = (latest.clone(), writing.clone(), store.clone());
+            let window = weak.clone();
+            let worker = std::thread::Builder::new()
+                .name("profile-choice".into())
+                .spawn(move || {
+                    let _turn = writing.lock().unwrap_or_else(PoisonError::into_inner);
+                    let choice = latest.lock().unwrap_or_else(PoisonError::into_inner).take();
+                    if let Some((profiles, index)) = choice
+                        && profiles.select(&store, index).is_err()
+                    {
+                        let _ = window.upgrade_in_event_loop(|ui| {
+                            ui.set_notice(Notice::PreferencesSaveFailed);
+                        });
+                    }
+                });
+            if worker.is_err()
+                && let Some(ui) = weak.upgrade()
+            {
+                ui.set_notice(Notice::PreferencesSaveFailed);
             }
         });
     }

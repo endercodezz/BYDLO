@@ -58,7 +58,7 @@ fn storage(
         }
     };
     if profiles.labels().next().is_some() {
-        ui.show_profiles(&profiles, 0);
+        ui.show_profiles(&profiles, profiles.selected(&store).unwrap_or(0));
     }
     let profiles = std::rc::Rc::new(RefCell::new(profiles));
     let current = profiles.clone();
@@ -68,6 +68,8 @@ fn storage(
         move || current.borrow().clone(),
         move |profiles| *saved.borrow_mut() = profiles,
     );
+    let chosen = profiles.clone();
+    ui.bind_selection(store.clone(), move || chosen.borrow().clone());
     let restored = profiles.clone();
     ui.bind_restore(store.clone(), move |profiles| {
         *restored.borrow_mut() = profiles
@@ -83,7 +85,6 @@ fn window(policy: SafetyPolicy) -> Result<Desktop, slint::PlatformError> {
     let mock = policy.engine_mode() == EngineMode::Mock;
     ui.set_android(true);
     ui.set_device_mode_available(true);
-    ui.set_local_proxy("127.0.0.1:1080".into());
     ui.global::<Metrics>().set_touch(true);
     ui.set_mock(mock);
     ui.set_safe(policy.is_safe_dev());

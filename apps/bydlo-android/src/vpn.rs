@@ -84,6 +84,7 @@ pub(crate) fn bind(ui: &Desktop, profiles: Rc<RefCell<Profiles>>) -> slint::Time
             return;
         };
         ui.set_notice(Notice::None);
+        ui.invoke_profile_selected(ui.get_selected());
         let prefs = ui.prefs();
         let rules = prefs.rules(false);
         let options = prefs.android.unwrap_or_default();
