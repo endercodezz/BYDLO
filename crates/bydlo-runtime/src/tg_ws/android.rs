@@ -27,6 +27,9 @@ pub(super) fn certificates() -> Result<Vec<CertificateDer<'static>>> {
 pub(super) fn connector(certificates: &[CertificateDer<'static>]) -> Result<Connector> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add_parsable_certificates(certificates.iter().cloned());
+    // Deprecated only for having no post-quantum key exchange. reqwest and tokio-tungstenite use the
+    // same provider here; aws-lc-rs would add a second native crypto library to the APK.
+    #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
