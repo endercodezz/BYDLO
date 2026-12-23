@@ -178,6 +178,9 @@ struct Plan {
 trait Process: Send + 'static {
     fn wait(&mut self) -> impl Future<Output = Result<(), Error>> + Send;
     fn stop_tree(&mut self) -> impl Future<Output = Result<(), Error>> + Send;
+    fn dns_unchanged(&self) -> bool {
+        false
+    }
 }
 trait Runner: Send {
     type Child: Process;
@@ -328,7 +331,10 @@ impl<R: Runner> Supervisor<R> {
         let (tx, rx) = oneshot::channel();
         let state = self.streams.state.clone();
         let logs = self.streams.logs.clone();
-        meter.send_replace(Meter::running());
+        meter.send_replace(Meter {
+            dns_unchanged: child.dns_unchanged(),
+            ..Meter::running()
+        });
         state.send_replace(State::Running);
         let _ = logs.send(Event::Started);
         let task = tokio::spawn(async move {

@@ -1,4 +1,8 @@
-use super::{Desktop, Notice, telegram::failure};
+use super::{
+    Desktop, Notice,
+    telegram::failure,
+    vpn::{copier, private},
+};
 use bydlo_runtime::{
     network::{Client, Https},
     safety::SafetyPolicy,
@@ -22,17 +26,15 @@ pub(super) fn telegram(
     let tool = Rc::new(RefCell::new(None::<Telegram>));
     let state = tool.clone();
     let weak = ui.as_weak();
+    // The link carries the proxy key.
+    let copy = copier(|clipboard, link: &str| private(clipboard.set()).text(link));
     ui.on_copy_link(move || {
         if let Some(ui) = weak.upgrade() {
             let copied = state
                 .borrow()
                 .as_ref()
                 .and_then(Telegram::link)
-                .is_some_and(|link| {
-                    arboard::Clipboard::new()
-                        .and_then(|mut c| c.set_text(link.to_owned()))
-                        .is_ok()
-                });
+                .is_some_and(&copy);
             ui.set_notice(if copied {
                 Notice::LinkCopied
             } else {

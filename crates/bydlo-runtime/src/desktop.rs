@@ -224,6 +224,11 @@ impl Session {
         }
     }
 
+    /// Connected in device mode, but the helper could not change the system DNS.
+    pub fn dns_unchanged(&self) -> bool {
+        self.meter.borrow().dns_unchanged
+    }
+
     /// Called only on terminal failure, after the retry loop has finished.
     pub fn take_disconnect(&mut self) -> bool {
         self.stop.is_some() && self.connected.try_recv().is_ok()

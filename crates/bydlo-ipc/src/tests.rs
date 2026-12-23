@@ -122,6 +122,7 @@ fn responses_round_trip() {
             activity: Activity::Zapret,
         },
         Response::Done,
+        Response::DnsUnchanged,
         Response::Refused {
             reason: Refusal::Unauthorized,
         },

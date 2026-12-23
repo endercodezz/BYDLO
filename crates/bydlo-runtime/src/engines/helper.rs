@@ -14,6 +14,7 @@ pub(super) enum Child {
     Tun {
         stop: Option<oneshot::Sender<()>>,
         task: JoinHandle<Result<(), Error>>,
+        dns_unchanged: bool,
     },
 }
 
@@ -291,8 +292,9 @@ async fn begin(
         version: request.version,
         config: Config(request.config.expose().clone()),
     };
-    match exchange(&mut pipe, start).await? {
-        Response::Done => (),
+    let dns_unchanged = match exchange(&mut pipe, start).await? {
+        Response::Done => false,
+        Response::DnsUnchanged => true,
         Response::Refused {
             reason: bydlo_ipc::Refusal::Busy,
         } => return Err(Error::Busy),
@@ -314,9 +316,10 @@ async fn begin(
             reason: bydlo_ipc::Refusal::VersionMismatch,
         } => return Err(Error::Version),
         _ => return Err(Error::Process),
-    }
+    };
     let (stop, rx) = oneshot::channel();
     Ok(Child::Tun {
+        dns_unchanged,
         stop: Some(stop),
         task: tokio::spawn(monitor(
             pipe,
@@ -328,6 +331,15 @@ async fn begin(
     })
 }
 impl Process for Child {
+    fn dns_unchanged(&self) -> bool {
+        matches!(
+            self,
+            Child::Tun {
+                dns_unchanged: true,
+                ..
+            }
+        )
+    }
     async fn wait(&mut self) -> Result<(), Error> {
         match self {
             Child::Proxy(child) => child.wait().await,
@@ -337,7 +349,7 @@ impl Process for Child {
     async fn stop_tree(&mut self) -> Result<(), Error> {
         match self {
             Child::Proxy(child) => child.stop_tree().await,
-            Child::Tun { stop, task } => {
+            Child::Tun { stop, task, .. } => {
                 if let Some(tx) = stop.take() {
                     let _ = tx.send(());
                 }
@@ -496,6 +508,25 @@ mod tests {
             let (client, server) = tokio::io::duplex(64 * 1024);
             tokio::spawn(slowest(server));
             begin(client, request).await
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unchanged_dns_is_a_start_with_a_warning() {
+        for (response, expected) in [(Response::Done, false), (Response::DnsUnchanged, true)] {
+            let (client, mut server) = tokio::io::duplex(4096);
+            let request = TunRequest {
+                engine: TunEngine::SingBox,
+                version: "test".into(),
+                config: Secret::new("{}".into()),
+            };
+            let helper = async {
+                let len = server.read_u32_le().await.unwrap();
+                server.read_exact(&mut vec![0; len as usize]).await.unwrap();
+                server.write_all(&encode(&response).unwrap()).await.unwrap();
+            };
+            let (child, ()) = tokio::join!(begin(client, request), helper);
+            assert_eq!(child.ok().unwrap().dns_unchanged(), expected);
         }
     }
 

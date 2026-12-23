@@ -48,6 +48,9 @@ impl<S: Services, B: Backend> Services for WithZapret<S, B> {
             self.inner.activity()
         }
     }
+    fn dns_unchanged(&self) -> bool {
+        self.inner.dns_unchanged()
+    }
     fn start_tun(
         &mut self,
         engine: TunEngine,

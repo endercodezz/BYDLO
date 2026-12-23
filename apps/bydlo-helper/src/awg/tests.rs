@@ -303,3 +303,16 @@ fn existing_route_and_adapter_are_not_ours() {
     let os = &lease.backend().os;
     assert!(os.adapters.contains(&adapter(0x42)) && os.log.is_empty());
 }
+
+#[test]
+fn a_routed_family_is_used_even_without_an_address() {
+    let plan = |allowed: &str| {
+        let wg = tunnel_import::wireguard(&conf(allowed).0).unwrap();
+        let device = generate::amneziawg(&wg).unwrap();
+        assert!(device.addresses.iter().all(|a| a.ip.is_ipv4()));
+        families(&device.addresses, &device.routes)
+    };
+    assert_eq!(plan("0.0.0.0/0, ::/0"), (true, true));
+    // The profile leaves IPv6 out of the tunnel.
+    assert_eq!(plan("0.0.0.0/0"), (true, false));
+}
