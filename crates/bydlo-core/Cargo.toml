@@ -15,7 +15,7 @@ workspace = true
 image = { version = "0.25", default-features = false, features = ["png","jpeg"] }
 quircs = "0.10"
 # QR code of a profile link (#778). Without features it only computes the modules.
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde-saphyr = "3.1"
 base64 = "0.22"
