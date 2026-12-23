@@ -4,6 +4,7 @@
 //!
 //! The configuration stays in Rust: the service receives only interface settings.
 use crate::{
+    diagnostics::Diagnostics,
     engines::{
         self, State,
         library::{LibraryEngine, LibraryKind, Native},
@@ -15,6 +16,7 @@ use bydlo_core::{
     engine::Engine,
     generate::{self, Mode, Routing},
     profile::{Credentials, ImportedProfile, Protocol, Secret},
+    redaction::Event,
 };
 use std::{
     fmt::Write as _,
@@ -23,7 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 use thiserror::Error;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 #[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
 pub enum Error {
@@ -161,8 +163,25 @@ fn exclude_apps(interface: &mut String, apps: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// `components/android-engines/build.py` checks that the APK carries exactly these versions.
+fn engine_versions(text: &mut String) {
+    const LOCK: &str = include_str!("../../../components/components.lock.json");
+    const AMNEZIAWG: &str = include_str!("../../../components/amneziawg-go/pins.json");
+    for (name, source, path) in [
+        ("sing-box", LOCK, "/sing-box/schema"),
+        ("xray", LOCK, "/xray/schema"),
+        ("amneziawg", AMNEZIAWG, "/version"),
+    ] {
+        let source: Option<serde_json::Value> = serde_json::from_str(source).ok();
+        let version = source.as_ref().and_then(|v| v.pointer(path)?.as_str());
+        let _ = writeln!(text, "engine.{name}={}", version.unwrap_or("unknown"));
+    }
+}
+
 struct Shared {
     status: Status,
+    /// For the diagnostic report. A later connection does not clear it.
+    last_error: Option<Error>,
     /// The configuration of the connection. It stays for a reconnection and ends with it.
     plan: Option<Arc<Plan>>,
     /// The connection waits for its interface.
@@ -182,6 +201,15 @@ struct Tunnel<N> {
     policy: SafetyPolicy,
     engine: Mutex<LibraryEngine<N>>,
     shared: Mutex<Shared>,
+    /// The channel keeps the latest events until somebody asks for a report.
+    diagnostics: Mutex<(Receiver<Event>, Diagnostics<Error>)>,
+}
+
+impl Shared {
+    fn fail(&mut self, error: Error) {
+        self.last_error = Some(error);
+        self.status = Status::Failed(error);
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -192,9 +220,11 @@ impl<N: Native> Tunnel<N> {
     fn new(policy: SafetyPolicy, engine: LibraryEngine<N>) -> Self {
         Self {
             policy,
+            diagnostics: Mutex::new((engine.logs(), Diagnostics::default())),
             engine: Mutex::new(engine),
             shared: Mutex::new(Shared {
                 status: Status::Idle,
+                last_error: None,
                 plan: None,
                 waiting: false,
                 retries: 0,
@@ -208,6 +238,18 @@ impl<N: Native> Tunnel<N> {
 
     fn status(&self) -> Status {
         lock(&self.shared).status
+    }
+
+    /// The report of the desktop app without its helper. Nothing is loaded or started for it.
+    fn report(&self, device: bool, mock: bool, safe_dev: bool) -> String {
+        let last_error = lock(&self.shared).last_error;
+        let mut guard = lock(&self.diagnostics);
+        let (events, diagnostics) = &mut *guard;
+        diagnostics.receive(events);
+        if let Some(error) = last_error {
+            diagnostics.failure(error);
+        }
+        diagnostics.text(device, mock, safe_dev, engine_versions)
     }
 
     /// `retry` is the setting "Reconnect on failure".
@@ -239,7 +281,7 @@ impl<N: Native> Tunnel<N> {
                 Ok(device)
             }
             Err(error) => {
-                shared.status = Status::Failed(error);
+                shared.fail(error);
                 Err(error)
             }
         }
@@ -293,18 +335,18 @@ impl<N: Native> Tunnel<N> {
         let mut shared = lock(&self.shared);
         // After a cancellation `end` waits for the engine and stops it.
         if shared.status == Status::Connecting {
-            shared.status = match result {
+            match result {
                 Ok(()) => {
                     shared.connected = true;
-                    Status::Connected {
+                    shared.status = Status::Connected {
                         since: Instant::now(),
-                    }
+                    };
                 }
                 Err(error) => {
                     shared.plan = None;
-                    Status::Failed(error.into())
+                    shared.fail(error.into());
                 }
-            };
+            }
         }
         result.is_ok()
     }
@@ -324,7 +366,7 @@ impl<N: Native> Tunnel<N> {
         let state = *state.borrow();
         let mut shared = lock(&self.shared);
         if let (Status::Connected { .. }, State::Failed(error)) = (shared.status, state) {
-            shared.status = Status::Failed(error.into());
+            shared.fail(error.into());
         }
     }
 
@@ -385,16 +427,20 @@ impl<N: Native> Tunnel<N> {
             return;
         }
         let stopped = engine.stop().err().map(Error::Engine);
-        lock(&self.shared).status = error.or(stopped).map_or(Status::Idle, Status::Failed);
+        let mut shared = lock(&self.shared);
+        match error.or(stopped) {
+            Some(error) => shared.fail(error),
+            None => shared.status = Status::Idle,
+        }
     }
 }
 
 #[cfg(target_os = "android")]
-pub(crate) use process::profile_removed;
+pub(crate) use process::profiles_changed;
 #[cfg(target_os = "android")]
 pub use process::{
-    active, begin, close_window, connect, disconnect, end, lost, open_settings, restore, retry,
-    run, status, watch,
+    active, begin, close_window, connect, disconnect, end, lost, open_settings, report, restore,
+    retry, run, status, watch,
 };
 
 #[cfg(target_os = "android")]
@@ -474,15 +520,23 @@ mod process {
         true
     }
 
-    pub(crate) fn profile_removed(index: usize) {
+    /// Follow the profile of the connection after a change of the list. `usize::MAX` stands
+    /// for a profile that is gone.
+    pub(crate) fn profiles_changed(successor: impl Fn(usize) -> Option<usize>) {
         let _ = SELECTED.fetch_update(Relaxed, Relaxed, |selected| {
-            (selected > index).then(|| selected - 1)
+            Some(successor(selected).unwrap_or(usize::MAX))
         });
+    }
+
+    pub fn report(device: bool, mock: bool, safe_dev: bool) -> String {
+        tunnel().report(device, mock, safe_dev)
     }
 
     /// The profile of the current connection, for a window that opens later.
     pub fn active() -> Option<usize> {
-        (!matches!(status(), Status::Idle | Status::Failed(_))).then(|| SELECTED.load(Relaxed))
+        (!matches!(status(), Status::Idle | Status::Failed(_)))
+            .then(|| SELECTED.load(Relaxed))
+            .filter(|index| *index != usize::MAX)
     }
 
     /// The local proxy has no service or notification. Never leave it running without its window.
@@ -1025,5 +1079,47 @@ mod tests {
         });
         assert_eq!(library.starts.load(SeqCst), 2);
         assert!(!tunnel.lost());
+    }
+
+    #[test]
+    fn report_has_event_codes_but_no_server_key_or_raw_line() {
+        let tunnel = tunnel("");
+        prepare(&tunnel, LINK).unwrap();
+        assert!(tunnel.run(Some(7)));
+        let library = LIBRARY.with(Arc::clone);
+        for line in [
+            "ERROR dial tcp example.org:443: fake-secret",
+            "WARN 192.0.2.1 /data/user/0/config.json",
+            "stopped",
+        ] {
+            lock(&library.sink).as_ref().unwrap()(line);
+        }
+        tunnel.watch();
+        assert_eq!(tunnel.retry(), None);
+        let text = tunnel.report(true, false, true);
+        assert!(text.starts_with(&format!("BYDLO {}\nos=", crate::VERSION)));
+        assert!(text.contains("mode=tun mock=false safe_dev=true"));
+        assert!(text.contains("last_error=Some(Engine(Exited))"));
+        assert!(text.ends_with("events: Started Error Warning Stopped"));
+        for engine in ["sing-box", "xray", "amneziawg"] {
+            assert!(text.contains(&format!("engine.{engine}=")), "{text}");
+        }
+        assert!(!text.contains("unknown"), "{text}");
+        for private in [
+            "example.org",
+            "fake-secret",
+            "192.0.2.1",
+            "/data/",
+            "user",
+            "dial",
+        ] {
+            assert!(!text.contains(private), "{private}");
+        }
+        // A later disconnection keeps the last error.
+        prepare(&tunnel, LINK).unwrap();
+        tunnel.end(None);
+        let later = tunnel.report(true, false, true);
+        assert!(later.contains("last_error=Some(Engine(Exited))"));
+        assert!(later.contains("events: Started Error Warning Stopped"));
     }
 }

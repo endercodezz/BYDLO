@@ -640,7 +640,7 @@ export component Desktop inherits Window {
     callback subscription(int, bool, string, string);
     in property <[string]> subscription-names;
     private property <bool> subscriptions-open;
-    out property <bool> can-manage-subscriptions: !android && !mock && !safe && !loading
+    out property <bool> can-manage-subscriptions: !mock && !safe && !loading
         && !transfer-busy && phase == Phase.idle && storage-state == StorageState.ready;
     callback quit();
     changed theme => { Palette.color-scheme = theme == 1 ? ColorScheme.light : theme == 2 ? ColorScheme.dark : ColorScheme.unknown; }
@@ -919,7 +919,7 @@ export component Desktop inherits Window {
                                 Rectangle { width: 1.5px; height: 16px; background: add.ink; }
                                 sources := PopupWindow {
                                     x: add.width - self.width; y: add.height + 3px;
-                                    width: 212px; height: 40px + (root.android ? 3 : 4) * Metrics.target;
+                                    width: 212px; height: 40px + 4 * Metrics.target;
                                     close-policy: close-on-click-outside;
                                     forward-focus: keys;
                                     keys := FocusScope {
@@ -953,7 +953,7 @@ export component Desktop inherits Window {
                                                         Text { text: source; color: root.ink; font-size: 14px; vertical-alignment: center; }
                                                     }
                                                 }
-                                                if !root.android : Action {
+                                                Action {
                                                     label: @tr("Subscription by URL"); ink: root.highlight;
                                                     enabled: root.can-manage-subscriptions;
                                                     activate => { root.subscriptions-open = true; sources.close(); }
@@ -1610,8 +1610,8 @@ export component Desktop inherits Window {
                             activate => { root.helper-step = 2; }
                         }
                     }
-                    if !root.android : Rectangle { height: 1px; background: root.line; }
-                    if !root.android : Action {
+                    Rectangle { height: 1px; background: root.line; }
+                    Action {
                         label: root.diagnostic-text == "" ? @tr("Diagnostic report") : @tr("Hide report");
                         ink: root.highlight;
                         activate => {
@@ -1619,7 +1619,7 @@ export component Desktop inherits Window {
                             else { root.diagnostic-text = ""; }
                         }
                     }
-                    if !root.android && root.diagnostic-text != "" : VerticalLayout {
+                    if root.diagnostic-text != "" : VerticalLayout {
                         spacing: 6px;
                         Text { text: @tr("Review this snapshot before copying. Nothing is sent."); color: root.muted; wrap: word-wrap; font-size: 13px; }
                         Text { text: root.diagnostic-text; color: root.ink; wrap: word-wrap; font-size: 13px; }
@@ -1673,12 +1673,16 @@ export component Desktop inherits Window {
                             text: @tr("Could not open the browser."); color: root.danger; wrap: word-wrap;
                         }
                     }
-                    if !root.android : SwitchRow {
+                    SwitchRow {
                         label: @tr("Refresh subscriptions automatically");
                         ink: root.ink; accent: root.accent-color; checked <=> root.auto-update;
                     }
-                    if !root.android : Text {
+                    Text {
                         text: @tr("A minute after launch and every 12 hours, BYDLO downloads your subscriptions from their addresses. If this fails, the servers stay as they are.");
+                        color: root.muted; wrap: word-wrap; font-size: 12px;
+                    }
+                    if root.android : Text {
+                        text: @tr("This works only while the BYDLO window is open.");
                         color: root.muted; wrap: word-wrap; font-size: 12px;
                     }
                     Action {

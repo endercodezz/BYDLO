@@ -1518,3 +1518,7 @@ msgstr "Проверьте домены Worker и CF. Вводите имена 
 msgctxt "Desktop"
 msgid "This device does not have the address {}. Check the network or change it under Advanced."
 msgstr "У этого устройства нет адреса {}. Проверьте сеть или измените адрес в разделе «Дополнительно»."
+
+msgctxt "Desktop"
+msgid "This works only while the BYDLO window is open."
+msgstr "Работает, только пока открыто окно BYDLO."

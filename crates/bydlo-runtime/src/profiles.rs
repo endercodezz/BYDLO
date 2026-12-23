@@ -346,7 +346,11 @@ impl Profiles {
             .map_err(StoreError::Io)?;
             store.save_locked(&state)?;
             #[cfg(target_os = "android")]
-            crate::vpn::profile_removed(index);
+            crate::vpn::profiles_changed(|old| match old {
+                old if old == index => None,
+                old if old > index => Some(old - 1),
+                old => Some(old),
+            });
             result.cleanup_pending = finish_delete(store, &vault, &state).is_err();
         }
         Ok(result)

@@ -210,7 +210,7 @@ pub struct SessionStats {
 }
 
 mod diagnostics;
-pub use diagnostics::Diagnostics;
+pub use crate::diagnostics::Diagnostics;
 
 impl Session {
     /// Current continuous connection. A reconnect starts a new engine and resets both totals.

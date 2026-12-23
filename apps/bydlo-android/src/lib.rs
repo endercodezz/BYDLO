@@ -27,6 +27,9 @@ mod settings;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[path = "../../bydlo/src/desktop/shared.rs"]
 mod shared;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[path = "../../bydlo/src/desktop/subscriptions.rs"]
+mod subscriptions;
 mod transfer;
 #[cfg(target_os = "android")]
 #[path = "../../bydlo/src/desktop/updates.rs"]
@@ -36,16 +39,16 @@ mod vpn;
 
 /// Saved profiles and `.bydlo` transfer (ADR-0014). Profiles are kept in the app's private
 /// storage with the secret store key in Android Keystore, in Mock Mode too. Returns the profiles
-/// and the timer that must live as long as the window.
+/// and the timers that must live as long as the window.
 #[cfg(target_os = "android")]
 fn storage(
     ui: &Desktop,
     store: std::sync::Arc<bydlo_runtime::storage::Store>,
-    log: bydlo_runtime::network::RequestLog,
+    client: Option<bydlo_runtime::network::Client<bydlo_runtime::network::Https>>,
     documents: std::rc::Rc<dyn transfer::Documents>,
 ) -> Option<(
     std::rc::Rc<RefCell<bydlo_runtime::profiles::Profiles>>,
-    slint::Timer,
+    [slint::Timer; 2],
 )> {
     use bydlo_runtime::profiles::Profiles;
     let ready = ui.get_storage_state() == generated::StorageState::Ready;
@@ -73,6 +76,30 @@ fn storage(
     );
     let chosen = profiles.clone();
     ui.bind_selection(store.clone(), move || chosen.borrow().clone());
+    let (current, replaced) = (profiles.clone(), profiles.clone());
+    let log = client
+        .as_ref()
+        .map(bydlo_runtime::network::Client::request_log)
+        .unwrap_or_default();
+    let subscriptions = subscriptions::Subscriptions {
+        store: store.clone(),
+        client,
+        current: std::rc::Rc::new(move || current.borrow().clone()),
+        replace: std::rc::Rc::new(move |profiles| *replaced.borrow_mut() = profiles),
+    };
+    subscriptions.bind(ui);
+    let mut refresh = subscriptions.scheduled();
+    let weak = ui.as_weak();
+    let schedule = slint::Timer::default();
+    schedule.start(
+        slint::TimerMode::Repeated,
+        std::time::Duration::from_millis(500),
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                refresh(&ui);
+            }
+        },
+    );
     let measured = profiles.clone();
     ui.bind_latency(SafetyPolicy::from_process(), log, move || {
         measured.borrow().clone()
@@ -88,7 +115,7 @@ fn storage(
     });
     let timer = transfer::bind(ui, store, profiles.clone(), documents);
     ui.set_transfer_available(ready);
-    Some((profiles, timer))
+    Some((profiles, [timer, schedule]))
 }
 
 /// The window. In Mock Mode the connect button only simulates a connection.
@@ -155,12 +182,11 @@ fn android_main(app: slint::android::AndroidApp) {
             .as_ref()
             .map(|store| settings::bind(&ui, store.clone()));
         let client = bydlo_runtime::network::Client::online(policy).ok();
-        let log = client
-            .as_ref()
-            .map(bydlo_runtime::network::Client::request_log)
-            .unwrap_or_default();
-        let saved =
-            store.and_then(|store| storage(&ui, store, log, std::rc::Rc::new(transfer::Activity)));
+        ui.bind_report(bydlo_runtime::vpn::report, |text| {
+            bydlo_runtime::transfer::documents::copy(text.as_bytes()).is_ok()
+        });
+        let documents = std::rc::Rc::new(transfer::Activity);
+        let saved = store.and_then(|store| storage(&ui, store, client.clone(), documents));
         let _timer = match &saved {
             Some((profiles, _)) if !ui.get_mock() => Some(vpn::bind(&ui, profiles.clone())),
             _ => None,
@@ -243,9 +269,62 @@ mod tests {
         }
         ui.invoke_toggle();
         assert_eq!(ui.get_phase(), Phase::Idle);
+        report_is_copied_exactly_as_shown(&ui);
+        subscriptions_need_real_mode_and_no_connection();
         transfer::tests::opened_files_start_the_password_step_and_save_results_end_the_export();
         transfer::tests::bound_sheet_opens_the_picker_and_polls_events();
         import::tests::content_is_imported_or_previewed();
         settings::tests::changes_are_saved_and_restored();
+    }
+
+    fn report_is_copied_exactly_as_shown(ui: &Desktop) {
+        let copied = std::rc::Rc::new(RefCell::new(Vec::new()));
+        let log = copied.clone();
+        ui.bind_report(
+            |device, mock, safe| format!("report {device} {mock} {safe}"),
+            move |text| {
+                log.borrow_mut().push(text.to_owned());
+                log.borrow().len() < 2
+            },
+        );
+        // Nothing to copy before the user has seen it.
+        ui.invoke_copy_report();
+        assert!(copied.borrow().is_empty() && ui.get_diagnostic_text().is_empty());
+        ui.invoke_preview_report();
+        assert_eq!(ui.get_diagnostic_text(), "report true true false");
+        assert!(copied.borrow().is_empty());
+        for notice in [Notice::ReportCopied, Notice::ReportCopyFailed] {
+            ui.invoke_copy_report();
+            assert_eq!(ui.get_notice(), notice);
+        }
+        assert_eq!(*copied.borrow(), ["report true true false"; 2]);
+        ui.set_notice(Notice::None);
+        ui.set_diagnostic_text("".into());
+    }
+
+    fn subscriptions_need_real_mode_and_no_connection() {
+        let ui = window(SafetyPolicy::from_sources(|_| None, [] as [&str; 0])).unwrap();
+        assert!(ui.get_can_manage_subscriptions());
+        ui.set_phase(Phase::Connected);
+        assert!(!ui.get_can_manage_subscriptions());
+        ui.set_phase(Phase::Idle);
+        ui.set_mock(true);
+        assert!(!ui.get_can_manage_subscriptions());
+        ui.set_mock(false);
+        // Without a client, as with the safety lock, nothing is downloaded.
+        let dir = tempfile::tempdir().unwrap();
+        let store = std::sync::Arc::new(bydlo_runtime::storage::Store::at(dir.path().into()));
+        let current =
+            || -> bydlo_runtime::profiles::Profiles { panic!("no schedule without a client") };
+        let mut step = subscriptions::Subscriptions {
+            store,
+            client: None,
+            current: std::rc::Rc::new(current),
+            replace: std::rc::Rc::new(|_| ()),
+        }
+        .scheduled();
+        ui.set_auto_update(true);
+        step(&ui);
+        assert!(!ui.get_loading());
     }
 }

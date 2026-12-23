@@ -1,6 +1,7 @@
 mod components;
 mod import;
 mod shared;
+mod subscriptions;
 mod telegram;
 #[cfg(test)]
 mod tests;
@@ -171,9 +172,15 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
     let client = Client::online(policy).ok();
     let log = client.as_ref().map(Client::request_log).unwrap_or_default();
     let mut refresh_journal = updates::bind(&ui, client.clone());
-    import::bind_subscriptions(&ui, vpn.clone(), store.clone(), client.clone());
-    let mut refresh_subscriptions =
-        import::scheduled_subscriptions(vpn.clone(), store.clone(), client.clone());
+    let (current, replaced) = (vpn.clone(), vpn.clone());
+    let subscriptions = subscriptions::Subscriptions {
+        store: store.clone(),
+        client: client.clone(),
+        current: Rc::new(move || current.borrow().profiles.clone()),
+        replace: Rc::new(move |profiles| replaced.borrow_mut().profiles = profiles),
+    };
+    subscriptions.bind(&ui);
+    let mut refresh_subscriptions = subscriptions.scheduled();
     vpn.borrow_mut().log = log.clone();
     let measured = vpn.clone();
     ui.bind_latency(policy, log, move || measured.borrow().profiles.clone());

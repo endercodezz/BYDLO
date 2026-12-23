@@ -643,6 +643,33 @@ impl Desktop {
         });
     }
 
+    /// The report is made on request, shown, and copied exactly as shown (#837).
+    pub(super) fn bind_report(
+        &self,
+        report: impl Fn(bool, bool, bool) -> String + 'static,
+        copy: impl Fn(&str) -> bool + 'static,
+    ) {
+        let weak = self.as_weak();
+        self.on_preview_report(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let text = report(ui.get_device_active(), ui.get_mock(), ui.get_safe());
+            ui.set_diagnostic_text(text.into());
+        });
+        let weak = self.as_weak();
+        self.on_copy_report(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let text = ui.get_diagnostic_text();
+            if text.is_empty() {
+                return;
+            }
+            ui.set_notice(if copy(&text) {
+                Notice::ReportCopied
+            } else {
+                Notice::ReportCopyFailed
+            });
+        });
+    }
+
     pub(super) fn show_profiles(&self, profiles: &Profiles, index: usize) {
         self.clear_latency();
         self.forget_shared_image();

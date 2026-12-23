@@ -18,6 +18,7 @@ pub use bydlo_core::{VERSION, color, generate::Routing, limits::IMPORT_BYTES, sh
 #[cfg(target_os = "android")]
 pub use bydlo_platform::android::init as init_android;
 pub mod desktop;
+pub mod diagnostics;
 #[cfg(not(target_os = "android"))]
 pub mod helper_setup;
 pub mod import;
