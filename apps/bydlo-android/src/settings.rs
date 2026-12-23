@@ -1,15 +1,15 @@
 //! Saved settings. Slint has no change event for all of them, so a timer compares.
-use super::{
-    generated::{Desktop, Notice},
-    transfer::background,
-};
+use super::generated::{Desktop, Notice};
 use bydlo_runtime::storage::{Settings, Store};
 use slint::ComponentHandle;
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, rc::Rc, sync::Arc, thread::JoinHandle, time::Duration};
+
+type Pending = Rc<RefCell<Option<JoinHandle<bool>>>>;
 
 pub(crate) struct Saver {
+    pending: Pending,
     store: Arc<Store>,
-    _timer: slint::Timer,
+    timer: slint::Timer,
 }
 
 /// Show the saved settings and keep later changes.
@@ -24,7 +24,8 @@ pub(crate) fn bind(ui: &Desktop, store: Arc<Store>) -> Saver {
         None => None,
     };
     let last = RefCell::new(shown);
-    let busy = Rc::new(std::cell::Cell::new(false));
+    let pending = Pending::default();
+    let worker = pending.clone();
     let timer = slint::Timer::default();
     let weak = ui.as_weak();
     let data = store.clone();
@@ -33,37 +34,49 @@ pub(crate) fn bind(ui: &Desktop, store: Arc<Store>) -> Saver {
         Duration::from_millis(500),
         move || {
             let Some(ui) = weak.upgrade() else { return };
+            let mut task = worker.borrow_mut();
+            if task.as_ref().is_some_and(|job| !job.is_finished()) {
+                return;
+            }
+            if let Some(job) = task.take()
+                && !matches!(job.join(), Ok(true))
+            {
+                ui.set_notice(Notice::PreferencesSaveFailed);
+            }
             let current = ui.prefs();
-            if busy.get()
-                || ui.get_storage_state() != super::generated::StorageState::Ready
+            if ui.get_storage_state() != super::generated::StorageState::Ready
                 || last.borrow().as_ref() == Some(&current)
             {
                 return;
             }
-            *last.borrow_mut() = Some(current.clone());
-            busy.set(true);
-            let (store, busy) = (data.clone(), busy.clone());
-            background(
-                &ui,
-                move || store.save_desktop(current),
-                move |ui, result| {
-                    busy.set(false);
-                    if result.is_err() {
-                        ui.set_notice(Notice::PreferencesSaveFailed);
-                    }
-                },
-            );
+            let store = data.clone();
+            let snapshot = current.clone();
+            match std::thread::Builder::new()
+                .name("android-settings".into())
+                .spawn(move || store.save_desktop(snapshot).is_ok())
+            {
+                Ok(job) => {
+                    *last.borrow_mut() = Some(current);
+                    *task = Some(job);
+                }
+                Err(_) => ui.set_notice(Notice::PreferencesSaveFailed),
+            }
         },
     );
     Saver {
+        pending,
         store,
-        _timer: timer,
+        timer,
     }
 }
 
 impl Saver {
     /// Write the last changes before the window closes. An equal file is not written again.
     pub(crate) fn finish(self, ui: &Desktop) {
+        self.timer.stop();
+        if let Some(job) = self.pending.borrow_mut().take() {
+            let _ = job.join();
+        }
         if ui.get_storage_state() == super::generated::StorageState::Ready {
             let _ = self.store.save_desktop(ui.prefs());
         }
@@ -90,7 +103,16 @@ pub(crate) mod tests {
         ui.set_theme(2);
         ui.set_except_ru(true);
         ui.invoke_select_language(super::super::generated::Language::En);
+        let previous = store.clone();
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = completed.clone();
+        saver.pending.replace(Some(std::thread::spawn(move || {
+            let saved = previous.save_desktop(Settings::default()).is_ok();
+            flag.store(true, std::sync::atomic::Ordering::Release);
+            saved
+        })));
         saver.finish(&ui);
+        assert!(completed.load(std::sync::atomic::Ordering::Acquire));
         let saved = store.settings().unwrap();
         assert!(saved.bypass && !saved.device_mode);
         assert_eq!(

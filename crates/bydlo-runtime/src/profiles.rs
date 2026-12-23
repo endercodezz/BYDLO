@@ -77,7 +77,7 @@ fn finish_delete<K: bydlo_platform::KeyStore>(
     Ok(())
 }
 
-#[derive(Default, Clone)]
+#[derive(Default, Clone, PartialEq, Eq)]
 #[allow(missing_debug_implementations)]
 pub struct Profiles(pub(crate) Vec<Arc<ImportedProfile>>, Vec<Source>);
 // Bucket by public fields only. Equality also checks credentials and options.
@@ -452,6 +452,11 @@ impl Profiles {
 
     /// Remember the profile the user chose. Only its ID is written, never credentials.
     pub fn select(&self, store: &Store, index: usize) -> Result<(), ProfileError> {
+        self.save_selection(store, Some(index))
+    }
+
+    /// Clear a choice if the selected server vanished during a scheduled refresh.
+    pub fn save_selection(&self, store: &Store, index: Option<usize>) -> Result<(), ProfileError> {
         let _guard = writer_lock(store.directory()).map_err(StoreError::Io)?;
         let Loaded::Current(mut state) = store.load_locked()? else {
             return Err(ProfileError::Recovery);
@@ -460,9 +465,19 @@ impl Profiles {
         if !self.matches(&state) {
             return Err(ProfileError::Changed);
         }
-        let id = &state.profiles.get(index).ok_or(ProfileError::Changed)?.id;
-        if state.settings.selected.as_ref() != Some(id) {
-            state.settings.selected = Some(id.clone());
+        let id = match index {
+            Some(i) => Some(
+                state
+                    .profiles
+                    .get(i)
+                    .ok_or(ProfileError::Changed)?
+                    .id
+                    .clone(),
+            ),
+            None => None,
+        };
+        if state.settings.selected != id {
+            state.settings.selected = id;
             store.save_locked(&state)?;
         }
         Ok(())

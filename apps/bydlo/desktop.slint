@@ -455,6 +455,8 @@ export component Desktop inherits Window {
     callback edit-profile(int, string, bool);
     /// The user chose this profile. It is remembered (#772).
     callback profile-selected(int);
+    in-out property <int> choice-revision;
+    in-out property <int> profiles-revision;
     in-out property <bool> connect-at-start;
     in-out property <bool> auto-update;
     changed loading => { if root.loading { root.editing = -1; root.sharing = -1; } }
@@ -660,6 +662,7 @@ export component Desktop inherits Window {
     out property <string> status: phase == Phase.connecting ? @tr("Connecting…") :
         phase == Phase.connected ? (device-active ? @tr("Connected · whole device") : @tr("Connected")) :
         phase == Phase.stopping ? @tr("Stopping…") : @tr("Disconnected");
+    out property <bool> offer-paste: profiles.length == 0 && phase == Phase.idle;
     out property <bool> can-toggle: !subscriptions-open && phase != Phase.stopping && (phase != Phase.idle || (!loading && selected >= 0 && selected < profiles.length));
     background: canvas;
     animate background { duration: 160ms * Metrics.motion-scale; }
@@ -857,8 +860,8 @@ export component Desktop inherits Window {
                             root.phase == Phase.connected ? @tr("Connected") : root.status;
                         ink: root.status-color;
                         canvas: root.canvas;
-                        empty: root.profiles.length == 0;
-                        enabled: root.can-toggle || (self.empty && !root.loading && !root.waiting && root.phase == Phase.idle);
+                        empty: root.offer-paste;
+                        enabled: root.can-toggle || (self.empty && !root.loading && !root.waiting && (!root.android || root.transfer-available));
                         label: root.system-vpn ? @tr("Android VPN settings") :
                             root.loading && self.empty ? @tr("Profiles…") :
                             root.failed ? @tr("Retry") :
@@ -1428,7 +1431,6 @@ export component Desktop inherits Window {
                         Action {
                             label: @tr("Android VPN settings");
                             ink: root.highlight; outlined: true;
-                            enabled: root.transfer-available;
                             activate => { root.vpn-settings(); }
                         }
                     }

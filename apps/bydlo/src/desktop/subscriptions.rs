@@ -126,6 +126,8 @@ impl Subscriptions {
                 return;
             }
             let active = active(ui);
+            let original = ui.get_choice_revision();
+            let revision = ui.get_profiles_revision();
             let store = self.store.clone();
             let (schedule, waiting, finished) =
                 (schedule.clone(), running.clone(), finished.clone());
@@ -136,12 +138,16 @@ impl Subscriptions {
                 move |ui, round: Option<Round>| {
                     let success = round.as_ref().is_some_and(|round| round.success);
                     schedule.borrow_mut().finished(success, Instant::now());
-                    match round.and_then(|round| round.updated) {
+                    match round
+                        .and_then(|round| round.updated.map(|update| (update, round.positions)))
+                    {
                         // The next step of the timer shows it.
-                        Some((profiles, shown)) => {
+                        Some(((profiles, shown), positions)) => {
                             finished.replace(Some(Finished {
                                 profiles,
                                 shown,
+                                revision,
+                                selection: Some((original, positions)),
                                 stale: ui.get_loading() || ui.get_transfer_busy(),
                             }));
                         }
@@ -162,22 +168,21 @@ impl Subscriptions {
         finished: &Rc<RefCell<Option<Finished>>>,
         running: &Rc<Cell<bool>>,
     ) {
-        if done.stale {
+        // A complete import or edit may have started and finished between ticks.
+        let revision = ui.get_profiles_revision();
+        if done.stale || done.revision != revision {
             let (store, slot, waiting) = (self.store.clone(), finished.clone(), running.clone());
+            let displayed = (self.current)();
             let started = background(
                 ui,
                 move || {
                     let profiles = Profiles::load(&store).ok()?;
-                    let shown = profiles.selected(&store).unwrap_or(0);
-                    Some((profiles, shown))
+                    done.reloaded(revision, &displayed, profiles, |list| list.selected(&store))
                 },
                 move |ui, loaded| match loaded.flatten() {
-                    Some((profiles, shown)) => {
-                        slot.replace(Some(Finished {
-                            profiles,
-                            shown,
-                            stale: ui.get_loading() || ui.get_transfer_busy(),
-                        }));
+                    Some(mut result) => {
+                        result.stale = ui.get_loading() || ui.get_transfer_busy();
+                        slot.replace(Some(result));
                     }
                     None => waiting.set(false),
                 },
@@ -188,7 +193,22 @@ impl Subscriptions {
             return;
         }
         running.set(false);
+        let choice = done.selection.and_then(|(original, positions)| {
+            changed_choice(
+                original,
+                ui.get_choice_revision(),
+                ui.get_selected(),
+                &positions,
+            )
+        });
         ui.show_profiles(&done.profiles, done.shown);
+        if let Some(index) = choice.filter(|_| !ui.get_system_vpn()) {
+            ui.set_selected(index);
+            (self.replace)(done.profiles);
+            // Persist against the new list. A write using the old one can be rejected.
+            ui.invoke_profile_selected(index);
+            return;
+        }
         // Connected meanwhile to a server that this round removed.
         if ui.get_phase() != Phase::Idle && done.profiles.selected(&self.store).is_none() {
             ui.set_selected(-1);
@@ -201,7 +221,50 @@ impl Subscriptions {
 struct Finished {
     profiles: Profiles,
     shown: usize,
+    revision: i32,
+    selection: Option<(i32, Vec<Option<usize>>)>,
     stale: bool,
+}
+
+impl Finished {
+    fn reloaded(
+        self,
+        revision: i32,
+        displayed: &Profiles,
+        profiles: Profiles,
+        selected: impl FnOnce(&Profiles) -> Option<usize>,
+    ) -> Option<Self> {
+        // An intervening import may already have published the latest list.
+        // Never replay a choice read from disk over that window.
+        if &profiles == displayed {
+            return None;
+        }
+        if self.revision == revision && profiles == self.profiles {
+            return Some(self);
+        }
+        let shown = selected(&profiles).unwrap_or(0);
+        Some(Self {
+            profiles,
+            shown,
+            revision,
+            selection: None,
+            stale: false,
+        })
+    }
+}
+
+fn changed_choice(
+    original: i32,
+    revision: i32,
+    current: i32,
+    positions: &[Option<usize>],
+) -> Option<i32> {
+    let index = usize::try_from(current).ok()?;
+    match positions.get(index)? {
+        None => Some(-1),
+        Some(next) if original != revision => Some(*next as i32),
+        Some(_) => None,
+    }
 }
 
 fn active(ui: &Desktop) -> Option<usize> {
@@ -235,4 +298,29 @@ fn background<T: Send + 'static>(
         }
     })
     .is_ok()
+}
+
+#[test]
+fn late_selection_follows_the_server_instead_of_the_row() {
+    let positions = [Some(0), None, Some(1)];
+    assert_eq!(changed_choice(0, 1, 2, &positions), Some(1));
+    assert_eq!(changed_choice(0, 1, 1, &positions), Some(-1));
+    assert_eq!(changed_choice(0, 0, 0, &positions), None);
+    assert_eq!(changed_choice(1, 1, 1, &positions), Some(-1));
+    // A -> B -> A is still a new choice, even when A stayed at row zero.
+    assert_eq!(changed_choice(0, 2, 0, &positions), Some(0));
+}
+
+#[test]
+fn a_completed_import_keeps_its_live_choice_after_a_reload() {
+    let done = Finished {
+        profiles: Profiles::default(),
+        shown: 1,
+        revision: 1,
+        selection: Some((0, vec![Some(1)])),
+        stale: true,
+    };
+    let current = Profiles::default();
+    let result = done.reloaded(2, &current, current.clone(), |_| panic!("stale choice"));
+    assert!(result.is_none());
 }

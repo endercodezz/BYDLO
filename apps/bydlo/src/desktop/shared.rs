@@ -490,14 +490,14 @@ impl Desktop {
         store: Arc<Store>,
         current: impl Fn() -> Profiles + 'static,
     ) {
-        type Choice = Arc<Mutex<Option<(Profiles, usize)>>>;
+        type Choice = Arc<Mutex<Option<(Profiles, Option<usize>)>>>;
         let latest = Choice::default();
         let writing = Arc::new(Mutex::new(()));
         let weak = self.as_weak();
         self.on_profile_selected(move |index| {
-            let Ok(index) = usize::try_from(index) else {
-                return;
-            };
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_choice_revision(ui.get_choice_revision().wrapping_add(1));
+            let index = usize::try_from(index).ok();
             *latest.lock().unwrap_or_else(PoisonError::into_inner) = Some((current(), index));
             let (latest, writing, store) = (latest.clone(), writing.clone(), store.clone());
             let window = weak.clone();
@@ -507,7 +507,7 @@ impl Desktop {
                     let _turn = writing.lock().unwrap_or_else(PoisonError::into_inner);
                     let choice = latest.lock().unwrap_or_else(PoisonError::into_inner).take();
                     if let Some((profiles, index)) = choice
-                        && profiles.select(&store, index).is_err()
+                        && profiles.save_selection(&store, index).is_err()
                     {
                         let _ = window.upgrade_in_event_loop(|ui| {
                             ui.set_notice(Notice::PreferencesSaveFailed);
@@ -684,6 +684,7 @@ impl Desktop {
                 protocol: protocol.into(),
             })
             .collect::<Vec<_>>();
+        self.set_profiles_revision(self.get_profiles_revision().wrapping_add(1));
         self.set_profiles(Rc::new(slint::VecModel::from(rows)).into());
         self.set_selected(index as i32);
     }

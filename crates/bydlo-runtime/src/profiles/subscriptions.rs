@@ -64,6 +64,17 @@ impl Profiles {
         client: Option<&mut Client<T>>,
         change: Change,
     ) -> Result<(Self, usize), Error> {
+        self.change_mapped(store, keys, client, change, &mut [])
+    }
+
+    fn change_mapped<T: Transport>(
+        &self,
+        store: &Store,
+        keys: impl KeyStore,
+        client: Option<&mut Client<T>>,
+        change: Change,
+        positions: &mut [Option<usize>],
+    ) -> Result<(Self, usize), Error> {
         let Loaded::Current(snapshot) = store.load().map_err(ProfileError::from)? else {
             return Err(ProfileError::Recovery.into());
         };
@@ -213,6 +224,11 @@ impl Profiles {
         store.save_locked(&state).map_err(ProfileError::from)?;
         #[cfg(target_os = "android")]
         crate::vpn::profiles_changed(successor);
+        // Compose only committed revisions. The user may still be choosing from
+        // the original list while subsequent feeds download.
+        for position in positions {
+            *position = position.and_then(successor);
+        }
         // The commit succeeded. Retry optional cleanup on the next change.
         let _ = vault.compact_feeds(&live);
         let shown = match active.or(selected) {
@@ -266,6 +282,8 @@ impl Schedule {
 pub struct Round {
     /// The new list and the profile to show, if anything was downloaded.
     pub updated: Option<(Profiles, usize)>,
+    /// Original row to final row. None means the server disappeared.
+    pub positions: Vec<Option<usize>>,
     pub success: bool,
 }
 
@@ -289,6 +307,7 @@ impl Profiles {
     ) -> Round {
         let mut round = Round {
             updated: None,
+            positions: (0..self.0.len()).map(Some).collect(),
             success: true,
         };
         let names: Vec<_> = self.subscription_names().map(str::to_owned).collect();
@@ -302,7 +321,7 @@ impl Profiles {
                 continue;
             };
             let change = Change::Scheduled(feed, active);
-            match current.change_with(store, keys(), Some(client), change) {
+            match current.change_mapped(store, keys(), Some(client), change, &mut round.positions) {
                 Ok((profiles, shown)) => {
                     active = active.map(|_| shown);
                     round.updated = Some((profiles, shown));
@@ -516,6 +535,9 @@ mod tests {
             .unwrap();
         assert_eq!(saved.selected(&store), None);
         saved.select(&store, 2).unwrap();
+        saved.save_selection(&store, None).unwrap();
+        assert_eq!(saved.selected(&store), None);
+        saved.select(&store, 2).unwrap();
         // The choice survives a restart and other saved settings.
         enable(&store);
         let Loaded::Current(mut state) = store.load().unwrap() else {
@@ -539,6 +561,7 @@ mod tests {
             "socks://example.net:1080#Two%205GB\nsocks://example.com:1080#Three",
         )));
         let round = loaded.refresh_with(&store, || &keys, &mut renamed, Some(2));
+        assert_eq!(round.positions, [Some(0), None, Some(1)]);
         let (updated, shown) = round.updated.unwrap();
         assert_eq!((shown, updated.selected(&store)), (1, Some(1)));
         assert_eq!(always_on(&store), updated.selected(&store));
