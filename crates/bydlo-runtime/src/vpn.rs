@@ -1060,22 +1060,30 @@ mod tests {
         let library = LIBRARY.with(Arc::clone);
         retrying(&tunnel, true);
         std::thread::scope(|scope| {
-            let worker = scope.spawn(|| {
-                tunnel.serve_proxy(|delay| assert_eq!(delay, engines::RECONNECT_DELAY));
+            // The fake library belongs to this thread, so the proxy runs here. The other thread
+            // always ends it, so a mistake fails the test instead of blocking it.
+            let user = scope.spawn(|| {
+                let started = |count| {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while library.starts.load(SeqCst) < count
+                        || !matches!(tunnel.status(), Status::Connected { .. })
+                    {
+                        if Instant::now() > deadline {
+                            return false;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    true
+                };
+                let reconnected = started(1) && {
+                    lock(&library.sink).as_ref().unwrap()("stopped");
+                    started(2)
+                };
+                tunnel.end(None);
+                reconnected
             });
-            let started = |count| {
-                while library.starts.load(SeqCst) < count
-                    || !matches!(tunnel.status(), Status::Connected { .. })
-                {
-                    assert!(!worker.is_finished());
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-            };
-            started(1);
-            lock(&library.sink).as_ref().unwrap()("stopped");
-            started(2);
-            tunnel.end(None);
-            worker.join().unwrap();
+            tunnel.serve_proxy(|delay| assert_eq!(delay, engines::RECONNECT_DELAY));
+            assert!(user.join().unwrap());
         });
         assert_eq!(library.starts.load(SeqCst), 2);
         assert!(!tunnel.lost());
