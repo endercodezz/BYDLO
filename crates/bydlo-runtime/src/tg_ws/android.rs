@@ -24,11 +24,14 @@ pub(super) fn certificates() -> Result<Vec<CertificateDer<'static>>> {
         .ok_or(Error::Certificate)
 }
 
-pub(super) fn connector(certificates: &[CertificateDer<'static>]) -> Connector {
+pub(super) fn connector(certificates: &[CertificateDer<'static>]) -> Result<Connector> {
     let mut roots = rustls::RootCertStore::empty();
     roots.add_parsable_certificates(certificates.iter().cloned());
-    let config = rustls::ClientConfig::builder()
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|_| Error::Tls)?
         .with_root_certificates(roots)
         .with_no_client_auth();
-    Connector::Rustls(Arc::new(config))
+    Ok(Connector::Rustls(Arc::new(config)))
 }

@@ -162,7 +162,7 @@ impl Router {
         let http = http.build().map_err(|_| Error::Upstream)?;
         Ok(Self {
             #[cfg(target_os = "android")]
-            tls: Some(super::android::connector(&certificates)),
+            tls: Some(super::android::connector(&certificates)?),
             #[cfg(not(target_os = "android"))]
             tls: None,
             cfg,
