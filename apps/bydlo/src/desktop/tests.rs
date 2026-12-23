@@ -473,6 +473,16 @@ fn mock_desktop_session() {
         place.x > 100. && place.x + size.width <= 380.,
         "{place:?} {size:?}"
     );
+    // Mock Mode disables the check, so its normal look needs its own shots.
+    ui.set_mock(false);
+    snapshot(&ui, 47, 380., 720.);
+    ui.set_update_version("0.9.1".into());
+    ui.set_update_state(super::generated::UpdateState::Available);
+    ui.set_theme(1);
+    snapshot(&ui, 48, 820., 580.);
+    ui.set_theme(2);
+    ui.set_update_state(super::generated::UpdateState::Idle);
+    ui.set_mock(true);
     // .bydlo transfer sheets (#700): export form and import preview.
     ui.set_transfer_step(1);
     snapshot(&ui, 40, 380., 720.);
