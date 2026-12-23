@@ -126,6 +126,10 @@ pub fn protocol_label(protocol: &Protocol) -> &'static str {
         Protocol::Tuic => "TUIC",
         Protocol::OpenVpn => "OpenVPN",
         Protocol::AmneziaWg => "AmneziaWG",
+        Protocol::Custom { engine } => match engine {
+            crate::engine::Engine::SingBox => "sing-box JSON",
+            crate::engine::Engine::Xray => "Xray JSON",
+        },
     }
 }
 
@@ -155,6 +159,7 @@ enum Wire {
     Tuic { uuid: String, password: String },
     OpenVpn(String),
     AmneziaWg(String),
+    Custom(String),
 }
 impl Drop for Entry {
     fn drop(&mut self) {
@@ -168,9 +173,11 @@ impl Drop for Entry {
                 uuid.zeroize();
                 password.zeroize();
             }
-            Wire::Uuid(s) | Wire::Password(s) | Wire::OpenVpn(s) | Wire::AmneziaWg(s) => {
-                s.zeroize()
-            }
+            Wire::Uuid(s)
+            | Wire::Password(s)
+            | Wire::OpenVpn(s)
+            | Wire::AmneziaWg(s)
+            | Wire::Custom(s) => s.zeroize(),
         }
         for (k, v) in &mut self.options {
             k.zeroize();
@@ -194,6 +201,7 @@ impl Entry {
             },
             Credentials::OpenVpn(s) => Wire::OpenVpn(s.expose().clone()),
             Credentials::AmneziaWg(s) => Wire::AmneziaWg(s.expose().clone()),
+            Credentials::Custom(s) => Wire::Custom(s.expose().clone()),
         };
         Self {
             profile: input.profile.clone(),
@@ -217,8 +225,14 @@ impl Entry {
                 crate::tunnel_import::wireguard(text).map_err(|_| Error::Damaged)?;
                 Credentials::AmneziaWg(Secret::new(text.clone()))
             }
-            (Protocol::OpenVpn | Protocol::AmneziaWg, _)
-            | (_, Wire::OpenVpn(_) | Wire::AmneziaWg(_)) => return Err(Error::Damaged),
+            (Protocol::Custom { engine }, Wire::Custom(text)) => {
+                crate::custom::check(*engine, text).map_err(|_| Error::Damaged)?;
+                Credentials::Custom(Secret::new(text.clone()))
+            }
+            (Protocol::OpenVpn | Protocol::AmneziaWg | Protocol::Custom { .. }, _)
+            | (_, Wire::OpenVpn(_) | Wire::AmneziaWg(_) | Wire::Custom(_)) => {
+                return Err(Error::Damaged);
+            }
             (_, Wire::Anonymous) => Credentials::Anonymous,
             (_, Wire::Login { username, password }) => Credentials::Login {
                 username: Secret::new(username.clone()),

@@ -88,6 +88,11 @@ export enum Notice {
     invalid-domains,
     invalid-apps,
     port-busy,
+    own-engine-missing,
+    own-engine-unsuitable,
+    elevated,
+    custom-rejected,
+    custom-desktop,
 }
 
 export struct AccentPreset {
@@ -297,13 +302,14 @@ component SessionSummary inherits HorizontalLayout {
 component RouteSummary inherits VerticalLayout {
     in property <bool> except-ru;
     in property <bool> own-list;
+    in property <bool> own-json;
     in property <bool> retry;
     in property <color> ink;
     in property <color> muted;
     HorizontalLayout {
         Text { text: @tr("Routing"); color: root.muted; font-size: 13px; }
         Text {
-            text: root.own-list ? (root.except-ru ? @tr("Except .ru, .su, .рф and my list") : @tr("Except my list"))
+            text: root.own-json ? @tr("From your JSON") : root.own-list ? (root.except-ru ? @tr("Except .ru, .su, .рф and my list") : @tr("Except my list"))
                 : root.except-ru ? @tr("Except .ru, .su, .рф") : @tr("All domains");
             color: root.ink; font-size: 13px; horizontal-alignment: right;
         }
@@ -378,7 +384,16 @@ export component Desktop inherits Window {
     // AmneziaWG and OpenVPN only run in device mode (Protocol::requires_device_mode).
     private property <bool> device-only: selected >= 0 && selected < profiles.length
         && (profiles[selected].protocol == "OpenVPN" || profiles[selected].protocol == "AmneziaWG");
-    out property <bool> device-active: system-vpn || device-only || (device-mode && device-mode-available);
+    // The user's own JSON runs only as a local proxy (ADR-0017).
+    private property <bool> own-json: selected >= 0 && selected < profiles.length && is-json(profiles[selected].protocol);
+    pure function is-json(protocol: string) -> bool {
+        return protocol == "sing-box JSON" || protocol == "Xray JSON";
+    }
+    out property <bool> device-active: system-vpn || device-only || (device-mode && device-mode-available && !own-json);
+    // Settings → Advanced: engine files chosen instead of the bundled ones (#784).
+    in-out property <string> own-sing-box;
+    in-out property <string> own-xray;
+    callback choose-engine(int);
     in property <bool> windows;
     /// The helper of an AppImage is installed from Settings (ADR-0004).
     in property <bool> appimage;
@@ -470,6 +485,7 @@ export component Desktop inherits Window {
         || notice == Notice.unsupported-options
         || notice == Notice.xray-plain-vless
         || notice == Notice.port-busy
+        || notice == Notice.own-engine-missing || notice == Notice.own-engine-unsuitable || notice == Notice.elevated
         || notice == Notice.version-mismatch;
     private property <bool> informational: notice == Notice.subscription-saved || notice == Notice.network-saved || notice == Notice.import-report || notice == Notice.entries-skipped
         || notice == Notice.report-copied || notice == Notice.link-copied || notice == Notice.telegram-saved || notice == Notice.telegram-changed
@@ -661,6 +677,11 @@ export component Desktop inherits Window {
         if notice == Notice.invalid-domains { return @tr("Check the domain list. Enter names such as example.org without https:// and paths."); }
         if notice == Notice.invalid-apps { return @tr("Check the program list. Enter file names without a path."); }
         if notice == Notice.port-busy { return @tr("The local port of {} is in use. Free it or choose another port in Settings → Advanced.", local-proxy); }
+        if notice == Notice.own-engine-missing { return @tr("The engine file you chose is missing. Choose it again or return to the bundled engine in Settings → Advanced."); }
+        if notice == Notice.own-engine-unsuitable { return @tr("The engine file you chose does not start or has another version. The version must match the one under Components in Settings."); }
+        if notice == Notice.elevated { return @tr("BYDLO runs as administrator. Your own engine files and JSON work only without these rights: restart BYDLO as a normal user."); }
+        if notice == Notice.custom-rejected { return @tr("This JSON is refused. BYDLO does not allow files, remote lists, TUN, an API, or ports open to the network."); }
+        if notice == Notice.custom-desktop { return @tr("Your own JSON works only in the desktop app."); }
         if notice == Notice.zapret-failed { return @tr("Zapret did not start. Install the helper and turn off device mode."); }
         if notice == Notice.autostart-failed { return @tr("Could not change the login entry."); }
         if notice == Notice.language-switch-failed { return @tr("Could not switch language."); }
@@ -752,9 +773,10 @@ export component Desktop inherits Window {
                             label: root.device-active ? @tr("Whole device") : @tr("Proxy");
                             ink: root.highlight; muted: root.muted;
                             accessible-label: root.device-only ? @tr("Mode: whole device (required by this protocol)")
+                                : root.own-json ? @tr("Mode: proxy (your own JSON never runs as whole device)")
                                 : !root.device-mode-available ? @tr("Mode: proxy (whole device is not available on this platform)")
                                 : root.device-active ? @tr("Mode: whole device. Switch to proxy") : @tr("Mode: proxy. Switch to whole device");
-                            enabled: root.phase == Phase.idle && !root.device-only && root.device-mode-available;
+                            enabled: root.phase == Phase.idle && !root.device-only && !root.own-json && root.device-mode-available;
                             activate => { root.device-mode = !root.device-mode; }
                         }
                     }
@@ -950,7 +972,7 @@ export component Desktop inherits Window {
                         if root.profiles.length > 0 || root.phase != Phase.idle : Rectangle { height: 1px; background: root.line; }
                         if root.wide && root.profiles.length > 0 : routes := RouteSummary {
                             spacing: 8px; padding-top: 4px; padding-bottom: 8px;
-                            except-ru: root.except-ru; own-list: root.own-list; retry: root.retry; ink: root.ink; muted: root.muted;
+                            except-ru: root.except-ru; own-list: root.own-list; own-json: root.own-json; retry: root.retry; ink: root.ink; muted: root.muted;
                         }
                         // Reserved in every phase so nothing above it moves.
                         if root.wide : Text {
@@ -967,7 +989,7 @@ export component Desktop inherits Window {
                                 opacity: root.phase == Phase.idle ? 1 : 0;
                                 RouteSummary {
                                     alignment: center; spacing: 6px;
-                                    except-ru: root.except-ru; own-list: root.own-list; retry: root.retry; ink: root.ink; muted: root.muted;
+                                    except-ru: root.except-ru; own-list: root.own-list; own-json: root.own-json; retry: root.retry; ink: root.ink; muted: root.muted;
                                 }
                             }
                             Text {
@@ -1383,6 +1405,42 @@ export component Desktop inherits Window {
                             activate => { root.save-network(); }
                         }
                     }
+                    if root.expanded && !root.android : VerticalLayout {
+                        spacing: 6px;
+                        Rectangle { height: 1px; background: root.line; }
+                        SectionLabel { text: @tr("Own engine files"); color: root.muted; }
+                        Text {
+                            text: @tr("BYDLO does not check files that you choose here: use only files you trust. They run only in Proxy mode. Whole device mode always uses the bundled engines. The version must match the one under Components.");
+                            color: root.muted; wrap: word-wrap; font-size: 12px;
+                        }
+                        for engine[i] in ["sing-box", "Xray"] : own := VerticalLayout {
+                            property <string> path: i == 0 ? root.own-sing-box : root.own-xray;
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Text {
+                                    text: engine + " · " + (own.path == "" ? @tr("bundled") : @tr("own, not verified"));
+                                    color: root.ink; vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+                                }
+                                Action {
+                                    horizontal-stretch: 0;
+                                    label: @tr("Choose file…"); ink: root.highlight;
+                                    accessible-label: @tr("Choose a file for {}", engine);
+                                    enabled: root.phase == Phase.idle;
+                                    activate => { root.choose-engine(i); }
+                                }
+                                if own.path != "" : Action {
+                                    horizontal-stretch: 0;
+                                    label: @tr("Use bundled"); ink: root.ink;
+                                    accessible-label: @tr("Use the bundled {}", engine);
+                                    enabled: root.phase == Phase.idle;
+                                    activate => {
+                                        if i == 0 { root.own-sing-box = ""; } else { root.own-xray = ""; }
+                                    }
+                                }
+                            }
+                            if own.path != "" : Text { text: own.path; color: root.muted; font-size: 12px; wrap: char-wrap; }
+                        }
+                    }
                     if root.components.length > 0 : Rectangle { height: 1px; background: root.line; }
                     if root.components.length > 0 : SectionLabel { text: @tr("Components"); color: root.muted; }
                     for component in root.components : VerticalLayout {
@@ -1640,7 +1698,8 @@ export component Desktop inherits Window {
                     color: root.muted; wrap: word-wrap;
                 }
                 if !root.confirm-delete && root.profiles[root.editing].protocol != "OpenVPN"
-                    && root.profiles[root.editing].protocol != "AmneziaWG" : Action {
+                    && root.profiles[root.editing].protocol != "AmneziaWG"
+                    && !root.is-json(root.profiles[root.editing].protocol) : Action {
                     label: @tr("Link or QR code…"); ink: root.highlight;
                     activate => {
                         root.share-picture = false;

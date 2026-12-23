@@ -35,6 +35,12 @@ pub enum Error {
     Integrity(Kind),
     #[error("incompatible engine version")]
     Version,
+    #[error("the engine file chosen by the user is missing")]
+    OwnMissing,
+    #[error("the engine file chosen by the user does not start or has another version")]
+    OwnUnsuitable,
+    #[error("the user's own engine and JSON never run with administrator rights")]
+    Elevated,
     #[error("unsupported profile or configuration")]
     Config(#[from] generate::Error),
     #[error("device mode requires the privileged helper")]
@@ -64,14 +70,35 @@ pub enum Error {
     #[error("engine shutdown timed out")]
     StopTimeout,
 }
-/// User choices for one connection. None selects an installed compatible engine.
+/// Files that the user chose instead of the bundled engines (ADR-0013). Never verified, so
+/// they run only as a local proxy without administrator rights.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Own<'a> {
+    pub sing_box: Option<&'a Path>,
+    pub xray: Option<&'a Path>,
+}
+#[cfg(not(target_os = "android"))]
+impl<'a> Own<'a> {
+    pub(super) fn get(self, kind: Kind) -> Option<&'a Path> {
+        match kind {
+            Kind::SingBox => self.sing_box,
+            Kind::Xray => self.xray,
+        }
+    }
+    pub(super) fn is_empty(self) -> bool {
+        self.sing_box.is_none() && self.xray.is_none()
+    }
+}
+
+/// User choices for one connection. Without `selection` any compatible engine is used.
 #[allow(missing_debug_implementations)]
 pub struct Connection<'a> {
     pub data: &'a Path,
     pub profile: &'a ImportedProfile,
     pub mode: Mode,
     pub routing: Routing<'a>,
-    pub selection: Option<(Kind, Option<&'a Path>)>,
+    pub selection: Option<Kind>,
+    pub own: Own<'a>,
 }
 
 pub trait Engine: Send {

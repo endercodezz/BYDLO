@@ -18,6 +18,7 @@ pub(super) fn bind(ui: &Desktop, policy: SafetyPolicy, state: Rc<RefCell<Vpn>>, 
     openvpn_actions(ui, policy, state.clone(), store.clone());
     helper_action(ui, policy);
     restore_action(ui, policy);
+    engine_files(ui);
     let weak = ui.as_weak();
     let source = state.clone();
     ui.on_preview_report(move || {
@@ -207,6 +208,9 @@ impl Vpn {
                 Ok(Err(Error::Config(ConfigError::PlainVless))) => Notice::XrayPlainVless,
                 Ok(Err(Error::PortUnavailable)) => Notice::PortBusy,
                 Ok(Err(Error::Version)) => Notice::VersionMismatch,
+                Ok(Err(Error::OwnMissing)) => Notice::OwnEngineMissing,
+                Ok(Err(Error::OwnUnsuitable)) => Notice::OwnEngineUnsuitable,
+                Ok(Err(Error::Elevated)) => Notice::Elevated,
                 _ => Notice::ConnectionFailed,
             };
             ui.set_notice(error);
@@ -238,6 +242,33 @@ impl Vpn {
             self.previous = Some(stats);
         }
     }
+}
+
+/// Settings → Advanced: the user's own sing-box or Xray (#784). The next connection checks it.
+fn engine_files(ui: &Desktop) {
+    let weak = ui.as_weak();
+    ui.on_choose_engine(move |engine| {
+        let weak = weak.clone();
+        // Let Slint finish the click before the native modal dialog opens.
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            let picker = rfd::FileDialog::new();
+            #[cfg(windows)]
+            let picker = picker.add_filter("exe", &["exe"]);
+            let (Some(path), Some(ui)) = (picker.pick_file(), weak.upgrade()) else {
+                return;
+            };
+            // The state file stores text, so a path in another encoding cannot be kept.
+            let Some(path) = path.to_str() else {
+                ui.set_notice(Notice::ReadFailed);
+                return;
+            };
+            if engine == 0 {
+                ui.set_own_sing_box(path.into());
+            } else {
+                ui.set_own_xray(path.into());
+            }
+        });
+    });
 }
 
 /// Login for an imported OpenVPN file and the consented DCO driver setup.

@@ -1,6 +1,6 @@
 #![no_main]
 use bydlo_core::{
-    config_import::custom_json,
+    custom,
     engine::Engine,
     generate::{Mode, Routing, generate},
     import::parse_link,
@@ -15,7 +15,7 @@ fuzz_target!(|text: &str| {
         if let Ok(doc) = generate(engine, &profile, Mode::Tun, Routing::EXCEPT_RUSSIAN)
             && doc.expose().len() <= 4 * 1024 * 1024
         {
-            assert!(custom_json(engine, doc.expose()).is_ok());
+            assert!(custom::detect(doc.expose()) == Some(engine));
         }
     }
 });

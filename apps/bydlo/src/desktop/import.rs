@@ -395,6 +395,8 @@ impl Import {
             Err(import::Error::AmneziaWg) => Err(Notice::AwgRejected),
             Err(import::Error::UnsupportedOptions) => Err(Notice::UnsupportedOptions),
             Err(import::Error::OpenVpn) => Err(Notice::OpenvpnRejected),
+            Err(import::Error::Custom(_)) => Err(Notice::CustomRejected),
+            Err(import::Error::CustomDesktop) => Err(Notice::CustomDesktop),
         }
     }
 
@@ -600,6 +602,26 @@ rules: []
             }
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn own_json_is_recognized_and_checked_before_it_is_saved() {
+        let sing = r#"{"outbounds":[{"type":"direct"}]}"#;
+        let xray = r#"{"remarks":"Office","outbounds":[{"protocol":"freedom"}]}"#;
+        for (text, name, protocol) in [
+            (sing, "JSON", "sing-box JSON"),
+            (xray, "Office", "Xray JSON"),
+        ] {
+            let source = Import::Clipboard(text.into());
+            let update = ProfileUpdate::prepare(Profiles::default(), None, source, None).unwrap();
+            let first = update.profiles.labels().next();
+            assert_eq!(first, Some((name.into(), protocol)));
+        }
+        let tun = r#"{"inbounds":[{"type":"tun"}],"outbounds":[{"type":"direct"}]}"#;
+        assert!(matches!(
+            Import::Clipboard(tun.into()).parse(),
+            Err(Notice::CustomRejected)
+        ));
     }
 
     #[test]

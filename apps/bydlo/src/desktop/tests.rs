@@ -142,6 +142,24 @@ fn mock_desktop_session() {
         ui.set_profiles(rows(protocol));
         assert!(ui.get_device_active(), "{protocol} is device-only");
     }
+    // The user's own JSON stays a local proxy, also when the default is "whole device".
+    ui.set_device_mode_available(true);
+    ui.set_device_mode(true);
+    for protocol in ["sing-box JSON", "Xray JSON"] {
+        ui.set_profiles(rows(protocol));
+        assert!(!ui.get_device_active(), "{protocol} is proxy-only");
+    }
+    ui.set_device_mode(false);
+    // #784: a chosen engine file is saved, and an empty one means the bundled engine.
+    ui.set_own_xray("/opt/xray".into());
+    let paths = ui.prefs().engine_paths;
+    assert_eq!(
+        (paths.sing_box, paths.xray),
+        (None, Some("/opt/xray".into()))
+    );
+    ui.show_settings(&Settings::default()).unwrap();
+    assert!(ui.get_own_xray().is_empty());
+    ui.show_settings(&imported).unwrap();
     ui.set_profiles(rows("VLESS"));
     ui.set_device_mode_available(false);
     ui.set_device_mode(true);

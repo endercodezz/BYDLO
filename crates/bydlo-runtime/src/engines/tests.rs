@@ -13,6 +13,7 @@ struct Fake {
     hang_start: bool,
     hang_stop: bool,
     crash: bool,
+    unsuitable: bool,
 }
 struct Child {
     stops: Arc<AtomicUsize>,
@@ -63,6 +64,9 @@ impl Runner for Fake {
     }
     async fn launch(&mut self, plan: Plan, _: broadcast::Sender<Event>) -> Result<Child, Error> {
         self.starts += 1;
+        if self.unsuitable {
+            return Err(Error::Version);
+        }
         assert!(plan.config.expose().contains("fake-secret"));
         if self.hang_start {
             std::future::pending::<()>().await
@@ -102,12 +106,15 @@ fn request<'a>(profile: &'a ImportedProfile, data: &'a Path) -> Connection<'a> {
         mode: Mode::Proxy(1080.try_into().unwrap()),
         routing: Routing::All,
         selection: None,
+        own: Own::default(),
     }
 }
 fn local<'a>(profile: &'a ImportedProfile, tmp: &'a tempfile::TempDir) -> Connection<'a> {
     let mut c = request(profile, tmp.path());
 
-    c.selection = Some((Kind::SingBox, Some(Path::new("Cargo.toml"))));
+    c.selection = Some(Kind::SingBox);
+    c.own.sing_box = Some(Path::new("Cargo.toml"));
+    c.own.xray = Some(Path::new("Cargo.toml"));
     c
 }
 #[tokio::test]
@@ -119,7 +126,7 @@ async fn restart_stops_tree_and_supports_both_engines() {
     let mut logs = s.logs();
     s.start(&c).await.unwrap();
     assert_eq!(s.start(&c).await, Err(Error::Busy));
-    c.selection = Some((Kind::Xray, Some(Path::new("Cargo.toml"))));
+    c.selection = Some(Kind::Xray);
     s.stop().await.unwrap();
     s.start(&c).await.unwrap();
     assert_eq!(*s.state().borrow(), State::Running);
@@ -136,6 +143,58 @@ async fn restart_stops_tree_and_supports_both_engines() {
     ] {
         assert_eq!(logs.try_recv().unwrap(), event)
     }
+}
+#[tokio::test]
+async fn own_engine_is_never_replaced_or_elevated() {
+    let p = profile();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = request(&p, tmp.path());
+    // The bundled engines are missing here too, but the error names the user's file.
+    c.own.sing_box = Some(Path::new("no-such-file"));
+    let mut s = Supervisor::new(SafetyPolicy::default(), Fake::default());
+    assert_eq!(s.start(&c).await, Err(Error::OwnMissing));
+    // The only own engine is used before the bundled sing-box.
+    c.own = Own {
+        xray: Some(Path::new("Cargo.toml")),
+        ..Own::default()
+    };
+    s.start(&c).await.unwrap();
+    s.stop().await.unwrap();
+    s.runner.unsuitable = true;
+    assert_eq!(s.start(&c).await, Err(Error::OwnUnsuitable));
+    let starts = s.runner.starts;
+    s.elevated = true;
+    assert_eq!(s.start(&c).await, Err(Error::Elevated));
+    assert_eq!(s.runner.starts, starts);
+}
+#[tokio::test]
+async fn own_json_runs_only_as_a_local_proxy_without_administrator_rights() {
+    let text = r#"{"outbounds":[{"type":"trojan","server":"example.org","server_port":443,"password":"fake-secret"}]}"#;
+    let p = bydlo_core::custom::profile(Kind::SingBox, text, None).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let mut c = local(&p, &tmp);
+    let mut s = Supervisor::new(SafetyPolicy::default(), Fake::default());
+    s.start(&c).await.unwrap();
+    s.stop().await.unwrap();
+    c.selection = Some(Kind::Xray);
+    assert!(matches!(s.start(&c).await, Err(Error::Config(_))));
+    c.selection = Some(Kind::SingBox);
+    s.elevated = true;
+    assert_eq!(s.start(&c).await, Err(Error::Elevated));
+    s.elevated = false;
+    // Device mode has a bundled engine and still never reaches the helper.
+    c.own = Own::default();
+    c.mode = Mode::Tun;
+    let component = Component::current(Kind::SingBox).unwrap();
+    let root = tmp
+        .path()
+        .join("components/sing-box")
+        .join(component.package().sha256());
+    std::fs::create_dir_all(&root).unwrap();
+    let name = format!("sing-box{}", std::env::consts::EXE_SUFFIX);
+    std::fs::write(root.join(name), b"fake").unwrap();
+    assert!(matches!(s.start(&c).await, Err(Error::Config(_))));
+    assert_eq!((s.runner.starts, s.runner.tun), (1, None));
 }
 #[tokio::test]
 async fn timeout_and_unexpected_exit_are_observable() {
@@ -201,6 +260,7 @@ async fn tun_requires_managed_component_and_never_uses_local_runner() {
     let mut s = Supervisor::new(SafetyPolicy::default(), Fake::default());
     assert_eq!(s.start(&c).await, Err(Error::CustomTun));
     c.selection = None;
+    c.own = Own::default();
     for (kind, name) in [(Kind::Xray, "xray"), (Kind::SingBox, "sing-box")] {
         let component = Component::current(kind).unwrap();
         let root = tmp

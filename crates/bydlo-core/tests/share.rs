@@ -15,8 +15,12 @@ fn sorted(input: &ImportedProfile) -> Vec<(String, String)> {
 }
 
 fn assert_round_trip(input: &ImportedProfile) {
-    let text = link(input).expect("a link");
-    let parsed = parse_link(text.expose()).unwrap();
+    let Some(text) = link(input) else {
+        panic!("no link")
+    };
+    let Ok(parsed) = parse_link(text.expose()) else {
+        panic!("the link does not parse")
+    };
     assert!(parsed.profile == input.profile);
     assert!(parsed.credentials == input.credentials);
     assert!(sorted(&parsed) == sorted(input));

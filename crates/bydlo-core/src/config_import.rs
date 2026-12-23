@@ -1,6 +1,5 @@
-//! Clash proxy lists and opaque, engine-specific JSON. Never run imported data.
+//! Clash proxy lists. Never run imported data.
 use crate::{
-    engine::Engine,
     import::host,
     profile::{Credentials, ImportedProfile, Profile, Protocol, Secret, UserId},
 };
@@ -11,8 +10,6 @@ use thiserror::Error;
 pub enum ConfigError {
     #[error("invalid or oversized proxy list")]
     List,
-    #[error("expected a non-empty outbounds array for the selected engine")]
-    Outbounds,
     #[error("no supported proxies in the list")]
     NoProfiles,
 }
@@ -189,26 +186,4 @@ fn proxy(p: &Value) -> Option<(ImportedProfile, bool)> {
         },
         !fields.is_empty(),
     ))
-}
-
-/// Structural validation only. An opaque config is not authorization to start an engine.
-pub fn custom_json(engine: Engine, input: &str) -> Result<Secret<String>, ConfigError> {
-    let key = match engine {
-        Engine::SingBox => "type",
-        Engine::Xray => "protocol",
-    };
-    if input.len() > crate::limits::CONFIG_BYTES {
-        return Err(ConfigError::Outbounds);
-    }
-    let doc: Value = serde_json::from_str(input).map_err(|_| ConfigError::Outbounds)?;
-    let entries = doc["outbounds"].as_array().ok_or(ConfigError::Outbounds)?;
-    if entries.is_empty()
-        || entries
-            .iter()
-            .any(|e| e[key].as_str().is_none_or(|s| s.trim().is_empty()))
-        || doc.get("inbounds").is_some_and(|v| !v.is_array())
-    {
-        return Err(ConfigError::Outbounds);
-    }
-    Ok(Secret::new(input.to_owned()))
 }

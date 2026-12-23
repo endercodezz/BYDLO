@@ -1,6 +1,5 @@
 use bydlo_core::{
-    config_import::{Warning, clash, custom_json},
-    engine::Engine,
+    config_import::{Warning, clash},
     profile::Credentials,
     tunnel_import::wireguard,
 };
@@ -62,27 +61,6 @@ proxies:
     assert_eq!(result.profiles[3].profile.transport.as_deref(), Some("tcp"));
 }
 
-#[test]
-fn opaque_json_is_unchanged() {
-    for (engine, other, s) in [
-        (
-            Engine::SingBox,
-            Engine::Xray,
-            r#"  {"outbounds":[{"type":"direct","tag":"direct"}]} "#,
-        ),
-        (
-            Engine::Xray,
-            Engine::SingBox,
-            r#"{"outbounds":[{"protocol":"freedom","settings":{}}]}"#,
-        ),
-    ] {
-        assert_eq!(custom_json(engine, s).unwrap().expose(), s);
-        assert!(custom_json(other, s).is_err());
-    }
-    for s in ["null", "{}", "not json", r#"{"outbounds":[]}"#] {
-        assert!(custom_json(Engine::Xray, s).is_err())
-    }
-}
 #[test]
 fn parses_wg_and_awg() {
     let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";

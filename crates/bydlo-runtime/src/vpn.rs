@@ -93,6 +93,10 @@ fn plan(
         }
         return wireguard(profile);
     }
+    // Desktop only (ADR-0017). Such a profile can still arrive in a transfer file.
+    if matches!(protocol, Protocol::Custom { .. }) {
+        return Err(generate::Error::Protocol.into());
+    }
     let proxy = options.proxy && !protocol.requires_device_mode();
     let mode = if proxy {
         let port = crate::storage::local_proxy(options.proxy_port, true).port();

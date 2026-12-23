@@ -365,7 +365,8 @@ async fn device_case(
             profile,
             mode: Mode::Tun,
             routing: Routing::All,
-            selection: Some((client, None)),
+            selection: Some(client),
+            own: engines::Own::default(),
         })
         .await
         .map_err(|e| format!("client start: {e}"))?;
@@ -627,7 +628,8 @@ async fn run_case(
             profile: &profile,
             mode: Mode::Proxy(NonZeroU16::new(proxy).ok_or("port")?),
             routing: Routing::All,
-            selection: Some((case.client, None)),
+            selection: Some(case.client),
+            own: engines::Own::default(),
         })
         .await
         .map_err(|e| format!("client start: {e}"))?;

@@ -98,6 +98,8 @@ impl Dial for Simulated {
 
 fn tcp_port(profile: &Profile) -> Option<u16> {
     let udp = match &profile.protocol {
+        // The servers of the user's own JSON are part of its secret.
+        Protocol::Custom { .. } => return None,
         Protocol::Hysteria2 | Protocol::Tuic | Protocol::AmneziaWg | Protocol::OpenVpn => true,
         Protocol::Vless | Protocol::Vmess { .. } | Protocol::Trojan => matches!(
             profile.transport.as_deref(),
@@ -207,11 +209,10 @@ mod tests {
             send.send(progress).unwrap()
         }));
         let mut rows = Vec::new();
-        loop {
-            match receive.recv_timeout(Duration::from_secs(20)).unwrap() {
-                Progress::Row(row, latency) => rows.push((row, latency)),
-                Progress::Finished => break,
-            }
+        while let Progress::Row(row, latency) =
+            receive.recv_timeout(Duration::from_secs(20)).unwrap()
+        {
+            rows.push((row, latency));
         }
         rows.sort_by_key(|(row, _)| *row);
         rows

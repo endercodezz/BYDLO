@@ -4,10 +4,7 @@ use crate::{
     storage::{Loaded, Store, StoreError, writer_lock},
     vault::{Vault, VaultError},
 };
-use bydlo_core::{
-    import::Subscription,
-    profile::{ImportedProfile, Protocol},
-};
+use bydlo_core::{import::Subscription, profile::ImportedProfile};
 use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
@@ -141,6 +138,7 @@ pub(crate) fn clone_profile(p: &ImportedProfile) -> ImportedProfile {
             },
             Credentials::OpenVpn(v) => Credentials::OpenVpn(s(v)),
             Credentials::AmneziaWg(v) => Credentials::AmneziaWg(s(v)),
+            Credentials::Custom(v) => Credentials::Custom(s(v)),
         },
         options: Secret::new(p.options.expose().clone()),
     }
@@ -395,19 +393,10 @@ impl Profiles {
             } else {
                 name
             };
-            let protocol = match profile.protocol {
-                Protocol::Socks => "SOCKS",
-                Protocol::Http => "HTTP",
-                Protocol::Vless => "VLESS",
-                Protocol::Vmess { .. } => "VMess",
-                Protocol::Trojan => "Trojan",
-                Protocol::Shadowsocks { .. } => "Shadowsocks",
-                Protocol::Hysteria2 => "Hysteria 2",
-                Protocol::Tuic => "TUIC",
-                Protocol::OpenVpn => "OpenVPN",
-                Protocol::AmneziaWg => "AmneziaWG",
-            };
-            (name, protocol)
+            (
+                name,
+                bydlo_core::transfer::protocol_label(&profile.protocol),
+            )
         })
     }
     pub fn append(&mut self, data: Subscription) -> Result<usize, ProfileError> {

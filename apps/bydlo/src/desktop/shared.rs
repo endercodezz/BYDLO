@@ -9,8 +9,8 @@ use bydlo_runtime::{
     safety::SafetyPolicy,
     share,
     storage::{
-        Accent, Language as AppLanguage, Loaded, Network, NetworkError, Settings, Store,
-        StoreError, Theme, local_proxy,
+        Accent, EnginePaths, Language as AppLanguage, Loaded, Network, NetworkError, Settings,
+        Store, StoreError, Theme, local_proxy,
     },
     transfer::Secret,
 };
@@ -189,6 +189,10 @@ impl Desktop {
             device_mode: self.get_device_mode(),
             connect_at_start: self.get_connect_at_start(),
             auto_update_subscriptions: self.get_auto_update(),
+            engine_paths: EnginePaths {
+                sing_box: filled(self.get_own_sing_box()),
+                xray: filled(self.get_own_xray()),
+            },
             android: self
                 .get_android()
                 .then(|| bydlo_runtime::storage::AndroidOptions {
@@ -260,6 +264,9 @@ impl Desktop {
         self.set_connect_at_start(p.connect_at_start);
         self.set_auto_update(p.auto_update_subscriptions);
         self.set_system_proxy(p.system_proxy);
+        let path = |path: &Option<String>| path.as_deref().unwrap_or_default().into();
+        self.set_own_sing_box(path(&p.engine_paths.sing_box));
+        self.set_own_xray(path(&p.engine_paths.xray));
         let weak = self.as_weak();
         self.on_save_network(move || {
             if let Some(ui) = weak.upgrade() {
@@ -575,6 +582,10 @@ impl Desktop {
         self.set_profiles(Rc::new(slint::VecModel::from(rows)).into());
         self.set_selected(index as i32);
     }
+}
+
+fn filled(text: slint::SharedString) -> Option<String> {
+    (!text.is_empty()).then(|| text.into())
 }
 
 fn slint_color(Rgb(r, g, b): Rgb) -> slint::Color {

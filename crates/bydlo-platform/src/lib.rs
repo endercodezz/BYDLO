@@ -45,6 +45,23 @@ pub fn is_linux_root() -> bool {
     }
 }
 
+/// Whether this process has administrator rights. The user's own engine files and documents
+/// must not run with them (ADR-0013, ADR-0017).
+#[cfg(not(target_os = "android"))]
+pub fn is_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        #[allow(unsafe_code)]
+        // SAFETY: the function has no arguments and only reads the token of this process.
+        let admin = unsafe { windows_sys::Win32::UI::Shell::IsUserAnAdmin() };
+        admin != 0
+    }
+    #[cfg(unix)]
+    {
+        rustix::process::geteuid().is_root()
+    }
+}
+
 #[cfg(not(target_os = "android"))]
 pub fn data_directory() -> Option<PathBuf> {
     resolve_data(std::env::var_os("BYDLO_DATA_DIR"), || {

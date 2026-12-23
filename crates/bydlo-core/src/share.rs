@@ -27,7 +27,7 @@ fn enc(text: &str) -> String {
 /// exactly. The result is parsed again here, so a link never loses an option silently.
 pub fn link(input: &ImportedProfile) -> Option<Secret<String>> {
     let text = Secret::new(match &input.profile.protocol {
-        Protocol::OpenVpn | Protocol::AmneziaWg => return None,
+        Protocol::OpenVpn | Protocol::AmneziaWg | Protocol::Custom { .. } => return None,
         Protocol::Vmess { alter_id, cipher } => vmess(input, *alter_id, cipher.as_deref())?,
         _ => url(input)?,
     });

@@ -512,6 +512,7 @@ mod tests {
             mode: Mode::Tun,
             routing: generate::Routing::All,
             selection: None,
+            own: Own::default(),
         };
         if Package::current(Id::OpenVpn).is_err() && !cfg!(target_os = "linux") {
             return;

@@ -83,7 +83,7 @@ use bydlo_core::{
     generate::{Mode, Routing},
     profile::Protocol,
 };
-use std::{num::NonZeroU16, time::Duration};
+use std::{num::NonZeroU16, path::Path, time::Duration};
 use tokio::sync::{oneshot, watch};
 
 const RECONNECT_ATTEMPTS: u8 = 3;
@@ -114,6 +114,15 @@ impl Profiles {
         let rules = prefs.rules(options.tun);
         let port = crate::storage::local_proxy(prefs.network.proxy_port, false).port();
         let task = tokio::spawn(async move {
+            // The helper gets only bundled engines.
+            let own = if options.tun {
+                engines::Own::default()
+            } else {
+                engines::Own {
+                    sing_box: prefs.engine_paths.sing_box.as_deref().map(Path::new),
+                    xray: prefs.engine_paths.xray.as_deref().map(Path::new),
+                }
+            };
             let connection = Connection {
                 data: &data,
                 profile: &profile,
@@ -123,7 +132,8 @@ impl Profiles {
                     Mode::Proxy(NonZeroU16::new(port).ok_or(engines::Error::PortUnavailable)?)
                 },
                 routing: Routing::Custom(&rules),
-                selection: options.engine.map(|kind| (kind, None)),
+                selection: options.engine,
+                own,
             };
             engines::run_tracked(
                 engine,
@@ -161,6 +171,16 @@ pub struct Options {
 }
 impl Options {
     pub fn new(protocol: &Protocol, prefs: &Settings, system_proxy_available: bool) -> Self {
+        // The user's own JSON names its engine and never gets administrator rights (ADR-0017).
+        if let Protocol::Custom { engine } = protocol {
+            return Self {
+                tun: false,
+                system_proxy: system_proxy_available
+                    && prefs.system_proxy
+                    && *engine == Kind::SingBox,
+                engine: Some(*engine),
+            };
+        }
         let tun = protocol.requires_device_mode() || (prefs.device_mode && DEVICE_MODE);
         let system_proxy = !tun && system_proxy_available && prefs.system_proxy;
         // Only sing-box can tell programs apart.
@@ -270,6 +290,17 @@ mod tests {
         assert_eq!(device.system_proxy, !DEVICE_MODE);
         if DEVICE_MODE {
             assert_eq!(device.engine, None);
+        }
+        // The user's own JSON stays a local proxy whatever the preferences say.
+        for engine in Kind::ALL {
+            assert_eq!(
+                Options::new(&Protocol::Custom { engine }, &prefs(true, true), true),
+                Options {
+                    tun: false,
+                    system_proxy: engine == Kind::SingBox,
+                    engine: Some(engine),
+                }
+            );
         }
         // Excluded programs need sing-box, and only device mode knows programs.
         let mut apps = prefs(true, false);

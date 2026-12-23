@@ -171,6 +171,17 @@ pub fn generate(
     mode: Mode,
     routing: Routing<'_>,
 ) -> Result<Secret<String>> {
+    if let (Protocol::Custom { engine: own }, Credentials::Custom(text)) =
+        (&input.profile.protocol, &input.credentials)
+    {
+        // The document has its own routing, so the user's rules do not apply (ADR-0017).
+        return match mode {
+            Mode::Proxy(port) if *own == engine => {
+                crate::custom::config(engine, text.expose(), port).map_err(|_| Error::Option)
+            }
+            _ => Err(Error::Protocol),
+        };
+    }
     let mut doc = base(engine, mode, routing)?;
     let (kind, mut auth) = credentials(engine, input)?;
     let stream = stream_settings(engine, input, kind, &mut auth)?;
@@ -203,7 +214,9 @@ fn credentials(engine: Engine, input: &ImportedProfile) -> Result<(Kind, Value)>
     let sing = engine == Engine::SingBox;
     Ok(match (&p.protocol, &input.credentials) {
         // OpenVPN is a separate engine and never becomes a proxy outbound.
-        (Protocol::OpenVpn | Protocol::AmneziaWg, _) => return Err(Error::Protocol),
+        (Protocol::OpenVpn | Protocol::AmneziaWg | Protocol::Custom { .. }, _) => {
+            return Err(Error::Protocol);
+        }
         (Protocol::Socks | Protocol::Http, credentials) => {
             let kind = if matches!(p.protocol, Protocol::Socks) {
                 Kind::Socks

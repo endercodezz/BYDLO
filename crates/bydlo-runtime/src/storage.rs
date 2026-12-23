@@ -98,6 +98,9 @@ pub struct Settings {
     /// Settings → Advanced. Absent while everything has its default value.
     #[serde(default, skip_serializing_if = "Network::is_default")]
     pub network: Network,
+    /// Settings → Advanced: engine files that the user chose instead of the bundled ones.
+    #[serde(default, skip_serializing_if = "EnginePaths::is_default")]
+    pub engine_paths: EnginePaths,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telegram_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -118,6 +121,21 @@ pub struct AndroidOptions {
     pub excluded_apps: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy_port: Option<NonZeroU16>,
+}
+
+/// Desktop only (ADR-0013). Text, because the state file cannot hold other paths.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EnginePaths {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sing_box: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xray: Option<String>,
+}
+impl EnginePaths {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// User choices for the local proxy, DNS and exclusions (#773, #785).

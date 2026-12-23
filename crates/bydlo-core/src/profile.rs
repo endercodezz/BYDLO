@@ -34,6 +34,10 @@ pub enum Protocol {
     /// Device-mode tunnel. Host and port name the first remote; the rest is in the credentials.
     OpenVpn,
     AmneziaWg,
+    /// The user's own JSON for one engine, local proxy only (ADR-0017).
+    Custom {
+        engine: crate::engine::Engine,
+    },
 }
 
 impl Protocol {
@@ -119,6 +123,8 @@ pub enum Credentials {
     OpenVpn(Secret<String>),
     /// Canonical `.conf` including private and preshared keys.
     AmneziaWg(Secret<String>),
+    /// The whole document of [`crate::custom`].
+    Custom(Secret<String>),
 }
 
 #[allow(missing_debug_implementations)] // ADR-0005

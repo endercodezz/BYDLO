@@ -170,6 +170,8 @@ fn parse(opened: Opened) -> Result<Parsed, Notice> {
         Error::Links => Notice::InvalidSubscription,
         Error::AmneziaWg => Notice::AwgRejected,
         Error::OpenVpn => Notice::OpenvpnRejected,
+        Error::Custom(_) => Notice::CustomRejected,
+        Error::CustomDesktop => Notice::CustomDesktop,
     })
 }
 

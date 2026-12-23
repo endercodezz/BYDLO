@@ -11,6 +11,7 @@ pub const VERSION: &str = match option_env!("BYDLO_RELEASE_VERSION") {
 
 pub mod color;
 pub mod config_import;
+pub mod custom;
 mod domain;
 pub use domain::valid_domain;
 pub mod engine;

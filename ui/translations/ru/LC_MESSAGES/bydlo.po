@@ -1366,3 +1366,63 @@ msgstr "Показать QR-код"
 msgctxt "Desktop"
 msgid "Copy link"
 msgstr "Скопировать ссылку"
+
+msgctxt "Desktop"
+msgid "The engine file you chose is missing. Choose it again or return to the bundled engine in Settings → Advanced."
+msgstr "Выбранный файл движка не найден. Выберите его снова или верните встроенный в «Настройки → Дополнительно»."
+
+msgctxt "Desktop"
+msgid "The engine file you chose does not start or has another version. The version must match the one under Components in Settings."
+msgstr "Выбранный файл движка не запускается или имеет другую версию. Версия должна совпадать с указанной в разделе «Компоненты» в настройках."
+
+msgctxt "Desktop"
+msgid "BYDLO runs as administrator. Your own engine files and JSON work only without these rights: restart BYDLO as a normal user."
+msgstr "BYDLO запущен от имени администратора. Свои движки и JSON работают только без этих прав: перезапустите BYDLO как обычный пользователь."
+
+msgctxt "Desktop"
+msgid "This JSON is refused. BYDLO does not allow files, remote lists, TUN, an API, or ports open to the network."
+msgstr "JSON отклонён. BYDLO не допускает файлы, удалённые списки, TUN, API и порты, открытые в сеть."
+
+msgctxt "Desktop"
+msgid "Your own JSON works only in the desktop app."
+msgstr "Свой JSON работает только в приложении для компьютера."
+
+msgctxt "Desktop"
+msgid "Mode: proxy (your own JSON never runs as whole device)"
+msgstr "Режим: прокси (свой JSON не запускается для всего устройства)"
+
+msgctxt "RouteSummary"
+msgid "From your JSON"
+msgstr "Из вашего JSON"
+
+msgctxt "Desktop"
+msgid "Own engine files"
+msgstr "Свои файлы движков"
+
+msgctxt "Desktop"
+msgid "BYDLO does not check files that you choose here: use only files you trust. They run only in Proxy mode. Whole device mode always uses the bundled engines. The version must match the one under Components."
+msgstr "BYDLO не проверяет выбранные здесь файлы: используйте только те, которым доверяете. Они работают лишь в режиме «Прокси». «Всё устройство» всегда использует встроенные движки. Версия должна совпадать с указанной в разделе «Компоненты»."
+
+msgctxt "Desktop"
+msgid "bundled"
+msgstr "встроенный"
+
+msgctxt "Desktop"
+msgid "own, not verified"
+msgstr "свой, не проверен"
+
+msgctxt "Desktop"
+msgid "Choose file…"
+msgstr "Выбрать файл…"
+
+msgctxt "Desktop"
+msgid "Choose a file for {}"
+msgstr "Выбрать файл для {}"
+
+msgctxt "Desktop"
+msgid "Use bundled"
+msgstr "Вернуть встроенный"
+
+msgctxt "Desktop"
+msgid "Use the bundled {}"
+msgstr "Вернуть встроенный {}"

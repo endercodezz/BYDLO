@@ -1,6 +1,6 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bydlo_core::{
-    config_import::custom_json,
+    custom,
     engine::Engine,
     generate::{Error, Mode, Routing, generate, wireguard},
     import::{parse_link, parse_qr_image},
@@ -39,7 +39,9 @@ fn configurations() {
                 continue;
             }
             let output = result.unwrap();
-            custom_json(engine, output.expose()).unwrap();
+            // Our own proxy documents stay inside the limits of ADR-0017.
+            assert_eq!(custom::detect(output.expose()), Some(engine));
+            custom::profile(engine, output.expose(), None).unwrap();
             assert_eq!(
                 output.expose(),
                 generate(engine, &input, proxy, Routing::All)
