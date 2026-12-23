@@ -15,8 +15,8 @@ use bydlo_runtime::{
     safety::{GuardedAction, SafetyPolicy, ensure_process_allows},
 };
 use netlink_packet_core::{
-    NLM_F_ACK, NLM_F_CREATE, NLM_F_DUMP, NLM_F_EXCL, NLM_F_REQUEST, NetlinkHeader, NetlinkMessage,
-    NetlinkPayload,
+    Emitable, NLM_F_ACK, NLM_F_CREATE, NLM_F_DUMP, NLM_F_EXCL, NLM_F_REQUEST, NetlinkHeader,
+    NetlinkMessage, NetlinkPayload,
 };
 use netlink_packet_route::{
     AddressFamily, RouteNetlinkMessage,
@@ -704,10 +704,9 @@ impl Netlink {
         let mut header = NetlinkHeader::default();
         header.flags = NLM_F_REQUEST | flags;
         header.sequence_number = sequence;
-        let mut packet = NetlinkMessage::new(header, NetlinkPayload::InnerMessage(message));
-        packet.finalize();
-        let mut buffer = vec![0; packet.buffer_len()];
-        packet.serialize(&mut buffer);
+        let packet = NetlinkMessage::new(header, NetlinkPayload::InnerMessage(message));
+        let mut buffer = Vec::new();
+        packet.emit(&mut buffer).map_err(io::Error::other)?;
         self.socket.send(&buffer, 0)?;
         let mut replies = Vec::new();
         loop {
@@ -728,8 +727,8 @@ impl Netlink {
                     NetlinkPayload::Done(_) => return Ok(replies),
                     NetlinkPayload::Error(error) => {
                         return match error.code {
-                            None => Ok(replies),
-                            Some(_) => Err(error.to_io()),
+                            0 => Ok(replies), // A plain acknowledgement.
+                            _ => Err(error.to_io()),
                         };
                     }
                     NetlinkPayload::InnerMessage(inner) => replies.push(inner),

@@ -795,7 +795,7 @@ dependencies = [
  "bydlo-runtime",
  "getrandom 0.4.4",
  "libc",
- "netlink-packet-core 1.0.0",
+ "netlink-packet-core",
  "netlink-packet-route",
  "netlink-sys",
  "process-wrap",
@@ -3932,26 +3932,20 @@ dependencies = [
 
 [[package]]
 name = "netlink-packet-core"
-version = "0.9.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2d6e2daf9a8c2e21302714706860a0e6be02e03d17294ecc66b354ea7d4059dd"
-
-[[package]]
-name = "netlink-packet-core"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed43a416493213560edf1239143c2c03aa61cb9e0dcbeacd5675057a37b69093"
 
 [[package]]
 name = "netlink-packet-route"
-version = "0.34.0"
+version = "1.0.0-rc3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d3c407d8e95c0128ee5729728482a369f3ba9a0d9ba8335c20949a8d8989cf6b"
+checksum = "bfb68adc1191cd560117cf07b67d7abbf54b4ec04b5b311c1750b6eea7941ff4"
 dependencies = [
  "bitflags 2.13.2",
  "libc",
  "log",
- "netlink-packet-core 0.9.0",
+ "netlink-packet-core",
  "zerocopy",
 ]
 
