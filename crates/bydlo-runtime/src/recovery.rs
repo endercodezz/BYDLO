@@ -22,6 +22,7 @@ pub enum Resource {
 
 #[derive(Default, Debug)]
 pub struct Report {
+    pub helper_busy: bool,
     pub restored: Vec<Resource>,
     pub skipped: Vec<Resource>,
     pub retry: Vec<Resource>,
@@ -250,50 +251,152 @@ impl Proxy {
     }
 }
 
-/// The desktop is recorded so a rollback writes the store that was changed,
-/// even from a different session.
 #[cfg(target_os = "linux")]
-#[derive(Serialize, Deserialize, PartialEq, Eq)]
+use bydlo_platform::desktop_proxy::{self, Desktop};
+
+/// The full loopback template validates the destination, but a change owns
+/// just one key. Older journals contained one change for the whole desktop.
+#[cfg(target_os = "linux")]
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct Proxy {
     desktop: String,
     values: Vec<String>,
+    #[serde(default)]
+    key: Option<usize>,
 }
-#[cfg(target_os = "linux")]
-use bydlo_platform::desktop_proxy::{self, Desktop};
 #[cfg(target_os = "linux")]
 impl Proxy {
     fn desktop(&self) -> io::Result<Desktop> {
         Desktop::parse(&self.desktop).ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
-    fn loopback(port: std::num::NonZeroU16) -> Result<Self, Error> {
-        let desktop = Desktop::detect().ok_or(Error::Unavailable)?;
-        Ok(Self {
+    fn keys(&self) -> impl Iterator<Item = usize> + use<> {
+        // Mode last on enable, first on rollback.
+        (1..self.values.len()).chain([0])
+    }
+    fn targets(desktop: Desktop, port: std::num::NonZeroU16) -> Vec<Self> {
+        let target = Self {
             desktop: desktop.as_str().into(),
             values: desktop_proxy::loopback(desktop, port),
-        })
-    }
-    fn is_loopback(&self) -> bool {
-        self.desktop()
-            .is_ok_and(|desktop| desktop_proxy::is_loopback(desktop, &self.values))
+            key: None,
+        };
+        target
+            .keys()
+            .map(|key| Self {
+                key: Some(key),
+                ..target.clone()
+            })
+            .collect()
     }
 }
 
+#[cfg(target_os = "linux")]
+struct LinuxUser<T> {
+    tool: std::cell::RefCell<T>,
+    notify: bool,
+}
+
+#[cfg(target_os = "linux")]
+type User = LinuxUser<desktop_proxy::System>;
+
+#[cfg(target_os = "linux")]
+impl<T: desktop_proxy::Tool> Backend for LinuxUser<T> {
+    type Snapshot = Proxy;
+    fn resource(_: &Proxy) -> Resource {
+        Resource::Proxy
+    }
+    fn capture(&self, target: &Proxy) -> io::Result<Proxy> {
+        let desktop = target.desktop()?;
+        let index = target.key.ok_or(io::ErrorKind::InvalidData)?;
+        let mut current = target.clone();
+        *current
+            .values
+            .get_mut(index)
+            .ok_or(io::ErrorKind::InvalidData)? =
+            desktop_proxy::read_key(&mut *self.tool.borrow_mut(), desktop, index)?;
+        desktop_proxy::validate(desktop, &current.values)?;
+        Ok(current)
+    }
+    fn replace(&mut self, expected: &Proxy, desired: &Proxy) -> io::Result<bool> {
+        let desktop = expected.desktop()?;
+        let index = expected.key.ok_or(io::ErrorKind::InvalidData)?;
+        let tool = self.tool.get_mut();
+        let current = desktop_proxy::read_key(tool, desktop, index)?;
+        if expected.values.get(index) != Some(&current) {
+            return Ok(false);
+        }
+        self.notify |= desktop == Desktop::Kde;
+        desktop_proxy::write_key(tool, desktop, &desired.values, index)?;
+        Ok(true)
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl<T: desktop_proxy::Tool> Lease<LinuxUser<T>> {
+    fn validate_proxy_journal(&mut self) -> Result<(), Error> {
+        let changes = &mut self.journal.changes;
+        let Some(first) = changes.first() else {
+            return Ok(());
+        };
+        let target = &first.applied;
+        let desktop = target.desktop().map_err(|_| Error::Invalid)?;
+        if !desktop_proxy::is_loopback(desktop, &target.values) {
+            return Err(Error::Invalid);
+        }
+        let mut keys = target.keys();
+        for change in changes.iter() {
+            if change.before.desktop != target.desktop
+                || change.applied.desktop != target.desktop
+                || change.applied.values != target.values
+                || change.before.key != change.applied.key
+                || desktop_proxy::validate(desktop, &change.before.values).is_err()
+                || match change.applied.key {
+                    Some(key) => !keys.any(|k| k == key),
+                    None => changes.len() != 1,
+                }
+            {
+                return Err(Error::Invalid);
+            }
+        }
+        // Migrate in memory. Even a crash before the first checkpoint can
+        // replay the old record, because each key is compared independently.
+        if first.applied.key.is_none() {
+            let expanded = target
+                .keys()
+                .filter(|&key| first.before.values[key] != target.values[key])
+                .map(|key| Change {
+                    before: Proxy {
+                        key: Some(key),
+                        ..first.before.clone()
+                    },
+                    applied: Proxy {
+                        key: Some(key),
+                        ..target.clone()
+                    },
+                })
+                .collect();
+            *changes = expanded;
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    fn notify(&mut self) {
+        if std::mem::take(&mut self.backend.notify) {
+            desktop_proxy::notify_kde(self.backend.tool.get_mut());
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
 struct User;
+#[cfg(not(target_os = "linux"))]
 impl User {
     #[cfg(windows)]
     fn current(_: &Proxy) -> io::Result<Proxy> {
         let (flags, server) = bydlo_platform::user_proxy::read()?;
         bydlo_platform::user_proxy::validate(flags, &server)?;
         Ok(Proxy { flags, server })
-    }
-    #[cfg(target_os = "linux")]
-    fn current(target: &Proxy) -> io::Result<Proxy> {
-        let desktop = target.desktop()?;
-        Ok(Proxy {
-            desktop: target.desktop.clone(),
-            values: desktop_proxy::read(desktop)?,
-        })
     }
     #[cfg(not(any(windows, target_os = "linux")))]
     fn current(_: &Proxy) -> io::Result<Proxy> {
@@ -303,15 +406,12 @@ impl User {
     fn write(desired: &Proxy) -> io::Result<()> {
         bydlo_platform::user_proxy::write(desired.flags, &desired.server)
     }
-    #[cfg(target_os = "linux")]
-    fn write(desired: &Proxy) -> io::Result<()> {
-        desktop_proxy::write(desired.desktop()?, &desired.values)
-    }
     #[cfg(not(any(windows, target_os = "linux")))]
     fn write(_: &Proxy) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }
+#[cfg(not(target_os = "linux"))]
 impl Backend for User {
     type Snapshot = Proxy;
     fn resource(_: &Proxy) -> Resource {
@@ -337,7 +437,22 @@ impl ProxyLease {
             .ensure_allowed(GuardedAction::PrivilegedOperation)
             .map_err(|_| Error::Unavailable)?;
         let store = Store::local().map_err(|_| Error::Storage)?;
-        let lease = Lease::open(&store.directory().join("user-network"), User)?;
+        let dir = store.directory().join("user-network");
+        #[cfg(target_os = "linux")]
+        let lease = {
+            let mut lease = Lease::open(
+                &dir,
+                User {
+                    tool: Default::default(),
+                    notify: false,
+                },
+            )?;
+            lease.validate_proxy_journal()?;
+            lease
+        };
+        #[cfg(not(target_os = "linux"))]
+        let lease = Lease::open(&dir, User)?;
+        #[cfg(not(target_os = "linux"))]
         if lease.journal.changes.len() > 1
             || lease
                 .journal
@@ -350,9 +465,30 @@ impl ProxyLease {
         Ok(Self(lease))
     }
     pub(crate) fn enable(&mut self, port: std::num::NonZeroU16) -> Result<(), Error> {
+        #[cfg(target_os = "linux")]
+        {
+            let desktop = Desktop::detect().ok_or(Error::Unavailable)?;
+            *self.0.backend.tool.get_mut() = desktop_proxy::System::default();
+            let result = self.0.apply(Proxy::targets(desktop, port));
+            self.0.notify();
+            result
+        }
+        #[cfg(not(target_os = "linux"))]
         self.0.apply(vec![Proxy::loopback(port)?])
     }
     pub(crate) fn restore(&mut self) -> Result<Report, Error> {
+        #[cfg(target_os = "linux")]
+        {
+            *self.0.backend.tool.get_mut() = desktop_proxy::System::default();
+            let result = self.0.restore();
+            self.0.notify();
+            let mut report = result?;
+            report.restored.dedup();
+            report.skipped.dedup();
+            report.retry.dedup();
+            Ok(report)
+        }
+        #[cfg(not(target_os = "linux"))]
         self.0.restore()
     }
 }
@@ -369,28 +505,37 @@ pub fn system_proxy_available() -> bool {
     }
 }
 
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+fn merge_helper(
+    report: &mut Report,
+    resource: Resource,
+    result: Option<Result<bool, crate::engines::Error>>,
+) {
+    match result {
+        Some(Ok(true)) => report.restored.push(resource),
+        Some(Ok(false)) => (),
+        Some(Err(crate::engines::Error::Busy)) => report.helper_busy = true,
+        _ => report.retry.push(resource),
+    }
+}
+
 /// Settings → Restore network. Never stop an active engine or reset the OS.
 pub fn restore_network(policy: SafetyPolicy) -> Result<Report, Error> {
     let report = ProxyLease::open(policy)?.restore()?;
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     {
-        use crate::engines::{Error as EngineError, helper};
+        use crate::engines::helper;
         let mut report = report;
         let resource = if cfg!(target_os = "macos") {
             Resource::Proxy
         } else {
             Resource::Tun
         };
-        match std::thread::Builder::new()
+        let result = std::thread::Builder::new()
             .spawn(helper::restore)
             .ok()
-            .and_then(|task| task.join().ok())
-        {
-            Some(Ok(true)) => report.restored.push(resource),
-            Some(Ok(false)) => (),
-            Some(Err(EngineError::Busy)) => return Err(Error::Active),
-            _ => report.retry.push(resource),
-        }
+            .and_then(|task| task.join().ok());
+        merge_helper(&mut report, resource, result);
         Ok(report)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -400,6 +545,20 @@ pub fn restore_network(policy: SafetyPolicy) -> Result<Report, Error> {
 #[cfg(test)]
 mod tests {
     use super::{Resource::*, *};
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn busy_helper_keeps_the_partial_user_report() {
+        let mut report = Report {
+            restored: vec![Proxy],
+            retry: vec![Dns],
+            ..Report::default()
+        };
+        merge_helper(&mut report, Tun, Some(Err(crate::engines::Error::Busy)));
+        assert!(report.helper_busy);
+        assert_eq!(report.restored, [Proxy]);
+        assert_eq!(report.retry, [Dns]);
+    }
+
     type Value = (Resource, u8);
     struct Fake {
         values: [u8; 4],
@@ -597,5 +756,162 @@ mod tests {
             restore_network(SafetyPolicy::from_sources(|_| None, ["--mock"])),
             Err(Error::Unavailable)
         ));
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_proxy_tests {
+    use super::*;
+    use std::{cell::RefCell, num::NonZeroU16, rc::Rc};
+
+    #[derive(Clone)]
+    struct Tools {
+        values: Rc<RefCell<Vec<String>>>,
+        remaining: Option<usize>,
+    }
+
+    impl desktop_proxy::Tool for Tools {
+        fn run(&mut self, program: &str, args: &[&str]) -> io::Result<String> {
+            if self.remaining == Some(0) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let (index, value) = if program == "gsettings" {
+                let index = match (args[1], args[2]) {
+                    (_, "mode") => 0,
+                    ("org.gnome.system.proxy.http", "host") => 1,
+                    ("org.gnome.system.proxy.http", "port") => 2,
+                    ("org.gnome.system.proxy.https", "host") => 3,
+                    ("org.gnome.system.proxy.https", "port") => 4,
+                    _ => unreachable!(),
+                };
+                (index, args.get(3))
+            } else if program == "dbus-send" {
+                return Err(io::ErrorKind::TimedOut.into());
+            } else {
+                let index = match args[5] {
+                    "ProxyType" => 0,
+                    "httpProxy" => 1,
+                    "httpsProxy" => 2,
+                    _ => unreachable!(),
+                };
+                (index, args.get(6))
+            };
+            if let Some(value) = value {
+                self.values.borrow_mut()[index] = (*value).to_owned();
+                if let Some(left) = &mut self.remaining {
+                    *left -= 1;
+                    if *left == 0 {
+                        // The command committed but never returned its acknowledgement.
+                        return Err(io::ErrorKind::TimedOut.into());
+                    }
+                }
+            }
+            Ok(self.values.borrow()[index].clone())
+        }
+    }
+
+    fn open(
+        path: &Path,
+        values: &Rc<RefCell<Vec<String>>>,
+        remaining: Option<usize>,
+    ) -> Lease<LinuxUser<Tools>> {
+        let tool = RefCell::new(Tools {
+            values: values.clone(),
+            remaining,
+        });
+        let mut lease = Lease::open(
+            path,
+            LinuxUser {
+                tool,
+                notify: false,
+            },
+        )
+        .unwrap();
+        lease.validate_proxy_journal().unwrap();
+        lease
+    }
+
+    #[test]
+    fn restart_recovers_each_interrupted_key_without_overwriting_user_changes() {
+        for desktop in [Desktop::Gnome, Desktop::Kde] {
+            for manual in [false, true] {
+                let mut original = desktop_proxy::loopback(desktop, NonZeroU16::new(8080).unwrap());
+                for value in &mut original {
+                    *value = value.replace("127.0.0.1", "proxy.lan");
+                }
+                if !manual {
+                    original[0] = if desktop == Desktop::Gnome {
+                        "'none'"
+                    } else {
+                        "0"
+                    }
+                    .into();
+                }
+                let writes = original.len() - usize::from(manual);
+                for interrupted in 1..=writes {
+                    for rollback in [false, true] {
+                        let dir = tempfile::tempdir().unwrap();
+                        let values = Rc::new(RefCell::new(original.clone()));
+                        let targets = Proxy::targets(desktop, NonZeroU16::new(2080).unwrap());
+                        {
+                            let mut lease =
+                                open(dir.path(), &values, (!rollback).then_some(interrupted));
+                            if rollback {
+                                lease.apply(targets).unwrap();
+                                lease.notify();
+                                lease.backend.tool.get_mut().remaining = Some(interrupted);
+                                assert!(!lease.restore().unwrap().retry.is_empty());
+                            } else {
+                                assert!(lease.apply(targets).is_err());
+                            }
+                        }
+                        let mut reopened = open(dir.path(), &values, None);
+                        assert!(reopened.restore().unwrap().retry.is_empty());
+                        assert_eq!(*values.borrow(), original);
+                        assert!(reopened.journal.changes.is_empty());
+                    }
+                }
+                let dir = tempfile::tempdir().unwrap();
+                let values = Rc::new(RefCell::new(original.clone()));
+                let mut lease = open(dir.path(), &values, None);
+                lease
+                    .apply(Proxy::targets(desktop, NonZeroU16::new(2080).unwrap()))
+                    .unwrap();
+                original[1] = original[1].replace("proxy.lan", "other.lan");
+                values.borrow_mut()[1].clone_from(&original[1]);
+                assert_eq!(lease.restore().unwrap().skipped, [Resource::Proxy]);
+                assert_eq!(*values.borrow(), original);
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_partial_write_is_split_before_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let desktop = Desktop::Kde;
+        let mut applied = Proxy::targets(desktop, NonZeroU16::new(2080).unwrap()).remove(0);
+        applied.key = None;
+        let before = Proxy {
+            values: vec![
+                "1".into(),
+                "http://one 1111".into(),
+                "http://two 2222".into(),
+            ],
+            ..applied.clone()
+        };
+        let values = Rc::new(RefCell::new(before.values.clone()));
+        values.borrow_mut()[1].clone_from(&applied.values[1]);
+        let mut lease = open(dir.path(), &values, None);
+        lease.journal.changes.push(Change {
+            before: before.clone(),
+            applied,
+        });
+        lease.save().unwrap();
+        drop(lease);
+        let mut restarted = open(dir.path(), &values, Some(0));
+        assert_eq!(restarted.restore().unwrap().retry.len(), 2);
+        drop(restarted);
+        open(dir.path(), &values, None).restore().unwrap();
+        assert_eq!(*values.borrow(), before.values);
     }
 }

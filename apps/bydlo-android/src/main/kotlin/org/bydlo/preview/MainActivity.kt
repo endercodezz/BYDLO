@@ -15,13 +15,21 @@ import android.os.PersistableBundle
 import android.provider.OpenableColumns
 import android.system.Os
 import java.io.InputStream
-import java.util.concurrent.ConcurrentLinkedQueue
+import android.content.ContentResolver
+import android.widget.Toast
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class MainActivity : NativeActivity() {
     // Results of document requests, read by Rust through takeTransfer (bydlo-platform,
     // documents.rs). First byte: 1 opened (see opened()), 2 saved, 3 save failed,
     // 4 read failed, 5 cancelled.
-    private val results = ConcurrentLinkedQueue<ByteArray>()
+    private val results = DocumentInbox()
+    private val saved = AtomicReference<ByteArray?>()
+    @Volatile private var awaitingSave = false
     @Volatile private var saving: ByteArray? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,7 +44,19 @@ class MainActivity : NativeActivity() {
 
     override fun onResume() {
         super.onResume()
+        Native.windowVisible(true)
         if (!BuildConfig.MOCK) TunnelService.refreshIfRunning()
+    }
+
+    override fun onPause() {
+        Native.windowVisible(false)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        results.close()
+        saving = null
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -89,7 +109,7 @@ class MainActivity : NativeActivity() {
         runOnUiThread {
             val clip = getSystemService(ClipboardManager::class.java).primaryClip
             val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text else null
-            results.add(if (text == null) byteArrayOf(4) else opened(CONFIG, false, "", text.toString().toByteArray()))
+            acceptText(text, false)
         }
         return ByteArray(0)
     }
@@ -113,6 +133,7 @@ class MainActivity : NativeActivity() {
 
     private fun saveDocument(file: ByteArray, mime: String, title: String): ByteArray {
         // Rust clears its array after the call; keep a copy until the user picks a place.
+        awaitingSave = true
         saving = file.copyOf()
         val create = Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
@@ -124,18 +145,25 @@ class MainActivity : NativeActivity() {
 
     @Suppress("unused")
     fun shareTransfer(file: ByteArray): ByteArray {
-        TransferProvider.write(this, file)
+        val shared = TransferProvider.write(this, file)
         val send = Intent(Intent.ACTION_SEND)
             .setType(MIME)
-            .putExtra(Intent.EXTRA_STREAM, TransferProvider.URI)
+            .putExtra(Intent.EXTRA_STREAM, shared)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         runOnUiThread { startActivity(Intent.createChooser(send, null)) }
         return ByteArray(0)
     }
 
     @Suppress("unused")
-    fun takeTransfer(@Suppress("UNUSED_PARAMETER") input: ByteArray): ByteArray =
-        results.poll() ?: ByteArray(0)
+    fun takeTransfer(@Suppress("UNUSED_PARAMETER") input: ByteArray): ByteArray {
+        // Never let an incoming document consume the acknowledgement of a save.
+        if (awaitingSave) {
+            val reply = saved.getAndSet(null) ?: return ByteArray(0)
+            awaitingSave = false
+            return reply
+        }
+        return results.take()
+    }
 
     @Suppress("unused")
     fun openVpnSettings(@Suppress("UNUSED_PARAMETER") input: ByteArray): ByteArray {
@@ -227,8 +255,10 @@ class MainActivity : NativeActivity() {
             @Suppress("DEPRECATION")
             startActivityForResult(intent, request)
         } catch (e: ActivityNotFoundException) {
-            if (request == SAVE) saving = null
-            results.add(byteArrayOf(if (request == SAVE) 3 else 4))
+            if (request == SAVE) {
+                saving = null
+                saved.set(byteArrayOf(3))
+            } else if (!results.offer(byteArrayOf(4))) busy()
         }
     }
 
@@ -242,23 +272,23 @@ class MainActivity : NativeActivity() {
             OPEN + CONFIG, OPEN + IMAGE, OPEN + TRANSFER, OPEN + THEME ->
                 if (resultCode == RESULT_OK && uri != null) {
                     read(uri, requestCode - OPEN, false)
-                } else {
-                    results.add(byteArrayOf(5))
-                }
+                } else if (!results.offer(byteArrayOf(5))) busy()
             SAVE -> {
                 val file = saving
                 saving = null
                 if (resultCode != RESULT_OK || uri == null || file == null) {
-                    results.add(byteArrayOf(5))
+                    saved.set(byteArrayOf(5))
                     return
                 }
+                val resolver = applicationContext.contentResolver
+                val reply = saved
                 Thread {
                     val ok = try {
-                        contentResolver.openOutputStream(uri, "wt")?.use { it.write(file) } != null
+                        resolver.openOutputStream(uri, "wt")?.use { it.write(file) } != null
                     } catch (e: Exception) {
                         false
                     }
-                    results.add(byteArrayOf(if (ok) 2 else 3))
+                    reply.set(byteArrayOf(if (ok) 2 else 3))
                 }.start()
             }
         }
@@ -284,42 +314,27 @@ class MainActivity : NativeActivity() {
             read(uri, if (intent.type?.startsWith("image/") == true) IMAGE else CONFIG, true)
         } else if (intent.action == Intent.ACTION_SEND) {
             val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT) ?: return
-            results.add(opened(CONFIG, true, "", text.toString().toByteArray()))
+            acceptText(text, true)
         }
+    }
+
+    private fun busy() {
+        Toast.makeText(applicationContext, R.string.document_busy, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun acceptText(text: CharSequence?, shared: Boolean) {
+        val bytes = if (text == null || text.length > LIMIT) null else text.toString().toByteArray()
+        val result = if (bytes == null || bytes.size > LIMIT) byteArrayOf(4) else opened(CONFIG, shared, "", bytes)
+        if (!results.offer(result)) busy()
     }
 
     private fun read(uri: Uri, kind: Int, shared: Boolean) {
-        Thread {
-            val bytes = try {
-                contentResolver.openInputStream(uri)?.use { bounded(it, if (kind == THEME) 4096 else LIMIT) }
-            } catch (e: Exception) {
-                null
-            }
-            results.add(if (bytes == null) byteArrayOf(4) else opened(kind, shared, name(uri), bytes))
-        }.start()
-    }
-
-    private fun name(uri: Uri): String = try {
-        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }
-    } catch (e: Exception) {
-        null
-    }.orEmpty().replace("\u0000", "")
-
-    private fun opened(kind: Int, shared: Boolean, name: String, content: ByteArray): ByteArray =
-        byteArrayOf(1, kind.toByte(), if (shared) 1 else 0) + name.toByteArray() + 0 + content
-
-    // At most limit + 1 bytes: Rust rejects anything longer than the limit as too large.
-    private fun bounded(input: InputStream, limit: Int): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(64 * 1024)
-        while (out.size() <= limit) {
-            val n = input.read(buffer, 0, minOf(buffer.size, limit + 1 - out.size()))
-            if (n < 0) break
-            out.write(buffer, 0, n)
-        }
-        return out.toByteArray()
+        // The worker holds no Activity reference, even if a provider stops responding.
+        val resolver = applicationContext.contentResolver
+        if (!results.read {
+            val bytes = resolver.openInputStream(uri)?.use { bounded(it, if (kind == THEME) 4096 else LIMIT) }
+            if (bytes == null) byteArrayOf(4) else opened(kind, shared, name(resolver, uri), bytes)
+        }) busy()
     }
 
     private companion object {
@@ -338,5 +353,85 @@ class MainActivity : NativeActivity() {
         const val MIME = "application/octet-stream"
         // IMPORT_BYTES in bydlo-core.
         const val LIMIT = 8 * 1024 * 1024
+    }
+}
+
+private fun name(contentResolver: ContentResolver, uri: Uri): String = try {
+    contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+        if (it.moveToFirst()) it.getString(0) else null
+    }
+} catch (e: Exception) {
+    null
+}.orEmpty().take(256).replace("\u0000", "")
+
+private fun opened(kind: Int, shared: Boolean, name: String, content: ByteArray): ByteArray =
+    byteArrayOf(1, kind.toByte(), if (shared) 1 else 0) + name.toByteArray() + 0 + content
+
+// At most limit + 1 bytes: Rust rejects anything longer than the limit as too large.
+private fun bounded(input: InputStream, limit: Int): ByteArray {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(64 * 1024)
+    while (out.size() <= limit) {
+        val n = input.read(buffer, 0, minOf(buffer.size, limit + 1 - out.size()))
+        if (n < 0) break
+        out.write(buffer, 0, n)
+    }
+    return out.toByteArray()
+}
+
+
+// One provider read per process, one pending result per live window. No queued
+// work behind blocked providers and no strong reference back to the Activity.
+private class DocumentInbox {
+    private var closed = false
+    private var reading = false
+    private var pending: ByteArray? = null
+
+    @Synchronized
+    fun offer(bytes: ByteArray): Boolean {
+        if (closed || reading || pending != null) return false
+        pending = bytes
+        return true
+    }
+
+    @Synchronized
+    fun read(load: () -> ByteArray): Boolean {
+        if (closed || reading || pending != null) return false
+        reading = true
+        try {
+            reader.execute {
+                val reply = try {
+                    load()
+                } catch (e: Exception) {
+                    byteArrayOf(4)
+                }
+                synchronized(this) {
+                    reading = false
+                    if (closed) reply.fill(0) else pending = reply
+                }
+            }
+        } catch (e: RejectedExecutionException) {
+            reading = false
+            return false
+        }
+        return true
+    }
+
+    @Synchronized
+    fun take(): ByteArray {
+        val result = pending ?: return ByteArray(0)
+        pending = null
+        return result
+    }
+
+    @Synchronized
+    fun close() {
+        closed = true
+        pending?.fill(0)
+        pending = null
+    }
+
+    private companion object {
+        val reader = ThreadPoolExecutor(0, 1, 5, TimeUnit.SECONDS, SynchronousQueue<Runnable>())
     }
 }

@@ -81,7 +81,7 @@ impl Connection {
         if std::mem::take(&mut self.owns_proxy) {
             let _ = services.stop_proxy();
         }
-        // A failed cleanup stays visible as Activity::Zapret; RestoreNetwork retries it.
+        // A failed cleanup is reported as Recovering, so RestoreNetwork can retry it.
         if std::mem::take(&mut self.owns_zapret) {
             let _ = services.stop_zapret();
         }

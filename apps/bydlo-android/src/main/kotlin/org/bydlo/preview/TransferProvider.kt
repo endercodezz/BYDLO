@@ -10,29 +10,39 @@ import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
 import java.io.File
 import java.io.FileNotFoundException
+import java.util.UUID
 
-/**
- * Serves the one `.bydlo` file being shared, read-only, to the app the user picks in the share
- * sheet (ADR-0014). The file is already encrypted with the user's password; it lives in the
- * cache directory and the next share replaces it. Not exported: access is granted per Intent.
- */
+/** Read-only, time-limited grants. A delayed reader can never open a later export. */
 class TransferProvider : ContentProvider() {
     companion object {
         const val NAME = "profiles.bydlo"
         const val AUTHORITY = BuildConfig.APPLICATION_ID + ".transfer"
-        val URI: Uri = Uri.parse("content://$AUTHORITY/$NAME")
+        private const val LIFETIME_MS = 60L * 60L * 1000L
+        private const val MAX_FILES = 8
+        private val token = Regex("[a-f0-9-]{36}[.]bydlo")
 
-        private fun file(context: Context) = File(File(context.cacheDir, "transfer"), NAME)
+        private fun directory(context: Context) = File(context.cacheDir, "transfer")
+        private fun shareUri(name: String) = Uri.parse("content://" + AUTHORITY + "/" + name)
+        private fun fresh(file: File) = System.currentTimeMillis() - file.lastModified() in 0L until LIFETIME_MS
 
-        fun write(context: Context, bytes: ByteArray) {
-            val target = file(context)
-            target.parentFile?.mkdirs()
-            val temporary = File(target.parentFile, "$NAME.tmp")
-            temporary.writeBytes(bytes)
-            if (!temporary.renameTo(target)) {
+        @Synchronized
+        fun write(context: Context, bytes: ByteArray): Uri {
+            val dir = directory(context)
+            dir.mkdirs()
+            val target = File(dir, UUID.randomUUID().toString() + ".bydlo")
+            val temporary = File.createTempFile("share", ".tmp", dir)
+            try {
+                temporary.writeBytes(bytes)
+                if (!temporary.renameTo(target)) throw FileNotFoundException(NAME)
+            } finally {
                 temporary.delete()
-                throw FileNotFoundException(NAME)
             }
+            dir.listFiles()?.filter { it != target && it.isFile }
+                ?.sortedByDescending { it.lastModified() }
+                ?.forEachIndexed { index, file ->
+                    if (index >= MAX_FILES - 1 || !fresh(file) || !token.matches(file.name)) file.delete()
+                }
+            return shareUri(target.name)
         }
     }
 
@@ -40,8 +50,14 @@ class TransferProvider : ContentProvider() {
 
     private fun shared(uri: Uri): File {
         val context = context ?: throw FileNotFoundException(NAME)
-        if (uri != URI) throw FileNotFoundException(NAME)
-        return file(context)
+        val name = uri.lastPathSegment ?: throw FileNotFoundException(NAME)
+        if (!token.matches(name) || uri != shareUri(name)) throw FileNotFoundException(NAME)
+        val file = File(directory(context), name)
+        if (!fresh(file)) {
+            file.delete()
+            throw FileNotFoundException(NAME)
+        }
+        return file
     }
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {

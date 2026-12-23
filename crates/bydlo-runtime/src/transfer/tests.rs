@@ -9,9 +9,10 @@ use bydlo_platform::KeyringUnavailable;
 use std::cell::RefCell;
 
 #[derive(Default)]
-struct Keys(RefCell<Option<Vec<u8>>>);
+struct Keys(RefCell<Option<Vec<u8>>>, std::cell::Cell<usize>);
 impl KeyStore for &Keys {
     fn load(&self) -> Result<Option<Vec<u8>>, KeyringUnavailable> {
+        self.1.set(self.1.get() + 1);
         Ok(self.0.borrow().clone())
     }
     fn save(&self, key: &[u8]) -> Result<(), KeyringUnavailable> {
@@ -346,4 +347,88 @@ fn exclusions_are_added_to_the_lists_of_the_platform() {
         export_with(&store, &keys, &file, &password(PASSWORD), false),
         Err(Error::Packages)
     ));
+}
+
+#[test]
+fn merging_and_exporting_many_feeds_reads_one_vault_snapshot() {
+    let (dir, store, keys, mut profiles) = device("");
+    let batch = |start| Contents {
+        feeds: (start..start + 130)
+            .map(|i| {
+                feed(
+                    &format!("Provider {i}"),
+                    &format!("https://example.org/feed/{i}"),
+                    "socks://example.org:1080",
+                )
+            })
+            .collect(),
+        ..Contents::default()
+    };
+    for start in [0, 130] {
+        let applied = apply_with(&store, &keys, &profiles, batch(start), None).unwrap();
+        assert_eq!(applied.added, 130);
+        profiles = applied.profiles;
+    }
+    keys.1.set(0);
+    let again = apply_with(&store, &keys, &profiles, batch(0), None).unwrap();
+    assert_eq!(again.added, 0);
+    assert_eq!(keys.1.get(), 1);
+    keys.1.set(0);
+    let file = dir.path().join("all.bydlo");
+    assert_eq!(
+        export_with(&store, &keys, &file, &password(PASSWORD), false).unwrap(),
+        260
+    );
+    assert_eq!(keys.1.get(), 1);
+    let reopened = open(&file, &password(PASSWORD)).unwrap();
+    assert_eq!((reopened.feeds.len(), reopened.count()), (260, 260));
+    let previous = std::fs::read(&file).unwrap();
+    drop(keys.0.take());
+    assert!(export_with(&store, &keys, &file, &password(PASSWORD), false).is_err());
+    assert_eq!(std::fs::read(file).unwrap(), previous);
+}
+
+#[test]
+fn android_preview_excludes_desktop_profiles_from_loose_and_subscribed_servers() {
+    let desktop = || {
+        bydlo_core::custom::profile(
+            bydlo_core::engine::Engine::SingBox,
+            r#"{"outbounds":[{"type":"direct"}]}"#,
+            None,
+        )
+        .unwrap()
+    };
+    let mut mixed = feed(
+        "Mixed",
+        "https://example.org/list",
+        "socks://example.net:1080",
+    );
+    mixed.profiles.push(desktop());
+    let mut only = feed(
+        "Desktop",
+        "https://example.org/other",
+        "socks://example.net:1080",
+    );
+    only.profiles = vec![desktop()];
+    let mut contents = Contents {
+        profiles: vec![
+            desktop(),
+            bydlo_core::import::parse_link("socks://example.org:1080").unwrap(),
+        ],
+        feeds: vec![mixed, only],
+        ..Contents::default()
+    };
+    assert_eq!(contents.remove_desktop_profiles(), 3);
+    assert_eq!(contents.preview().feeds, [("Mixed".to_owned(), 1)]);
+    assert_eq!(contents.count(), 2);
+    assert_eq!(contents.remove_desktop_profiles(), 0);
+    let (_dir, store, keys, current) = device("");
+    let applied = apply_with(&store, &keys, &current, contents, None).unwrap();
+    assert_eq!(applied.added, 2);
+    assert!(
+        Profiles::load_with(&store, &keys)
+            .unwrap()
+            .labels()
+            .all(|(_, kind)| kind == "SOCKS")
+    );
 }
