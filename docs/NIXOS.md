@@ -1,10 +1,7 @@
 # BYDLO на NixOS
 
-Flake в корне репозитория собирает приложение 0.9 и helper из ветки `main`, а также содержит модуль NixOS.
-Пакеты 0.4 по-прежнему находятся в ветке `legacy/0.4`, а модуль использует то же имя `programs.bydlo`.
-
-Поддерживаются `x86_64-linux` и `aarch64-linux`. Компилятор берётся из `rust-toolchain.toml` через
-[rust-overlay](https://github.com/oxalica/rust-overlay), так что версия nixpkgs на него не влияет.
+Flake в корне репозитория собирает BYDLO 0.9 и helper для `x86_64-linux` и `aarch64-linux` и содержит модуль NixOS.
+Пакет 0.4 — в ветке `legacy/0.4`, его модуль называется так же: `programs.bydlo`.
 
 ## Запуск без установки
 
@@ -12,7 +9,7 @@ Flake в корне репозитория собирает приложение
 nix run github:endercodezz/BYDLO
 ```
 
-Работает режим «Прокси». Режиму «Всё устройство» нужен helper, а его ставит только модуль (см. ниже).
+Так работает режим «Прокси». Для режима «Всё устройство» нужен helper, его ставит модуль.
 
 ## Модуль NixOS
 
@@ -46,57 +43,43 @@ nix run github:endercodezz/BYDLO
 | `programs.bydlo.helper.enable` | `false` | Служба `bydlo-helper.service` от root ([ADR-0004](adr/0004-privileges.md)) |
 | `programs.bydlo.helper.owner` | — | Имя пользователя из `users.users`, не `root` |
 
-Модуль объявляет ту же службу, что на других дистрибутивах создаёт `bydlo-helper install`: `/etc` на NixOS
-собирается из конфигурации, поэтому записать туда unit во время работы нельзя. Команды `install` и `uninstall`
-на NixOS не нужны: helper находит `/etc/NIXOS`, ничего не меняет и подсказывает включить
-`programs.bydlo.helper.enable`. Чтобы удалить helper, выключите `helper.enable` и выполните `nixos-rebuild switch`.
+Запускайте BYDLO от имени владельца helper, без `sudo`. Если его UID не задан в `users.users.<имя>.uid`, служба
+определит его при старте.
 
-UID владельца берётся из `users.users.<имя>.uid`. Если он не задан, UID определяется при старте службы.
-Интерфейс BYDLO запускайте от этого пользователя, без `sudo`.
+Команды `bydlo-helper install` и `uninstall` в NixOS ничего не меняют: `/etc` собирается из конфигурации. Чтобы удалить
+службу, выключите `helper.enable` и выполните `nixos-rebuild switch`.
 
 ## Что внутри пакета
 
-- `bin/bydlo` — ссылка на приложение в `libexec/bydlo/`. В этом же каталоге лежит `bydlo-helper`.
-- `libexec/bydlo/components/` — общий комплект архивов для приложения и helper, включая sing-box, Xray
-  и zapret2. Версии и SHA-256 закреплены в `components/components.lock.json`.
-- Ярлык `bydlo.desktop` и иконки в `share/icons/hicolor`.
+- `bin/bydlo` — ссылка на приложение в `libexec/bydlo/`, там же лежит `bydlo-helper`.
+- `libexec/bydlo/components/` — архивы движков для приложения и helper.
+- Ярлык `bydlo.desktop` и иконки.
 
-Helper проверяет, что его бинарник и все каталоги выше принадлежат root и закрыты для записи. `/nix/store`
-доступен на запись группе `nixbld`, но у него есть sticky-бит: никто, кроме root, не может переименовать
-или удалить принадлежащие root пути внутри. Такой каталог helper считает доверенным.
+Helper запускается, только если его файл и все каталоги над ним принадлежат root и закрыты для записи. Для `/nix/store`,
+куда может писать группа `nixbld`, сделано исключение: sticky-бит не даёт ей менять чужие файлы.
 
 ## DNS в режиме «Всё устройство»
 
-Helper меняет DNS одним из двух способов ([COMPATIBILITY](COMPATIBILITY.md)): через systemd-resolved для своего
-интерфейса или заменой обычного файла `/etc/resolv.conf`. Если `/etc/resolv.conf` — ссылка на другой
-менеджер, DNS не трогается.
+**Включите systemd-resolved:** `services.resolved.enable = true`. Тогда helper задаёт DNS только своему интерфейсу
+и ничего не пишет в `/etc`.
 
-- **`services.resolved.enable = true`** — рекомендуемый вариант. Helper задаёт DNS только интерфейсу BYDLO через
-  D-Bus, ничего в `/etc` не пишет, а остановка службы снимает настройку вместе с интерфейсом.
-- **resolvconf (по умолчанию в NixOS).** `/etc/resolv.conf` — обычный файл, который генерирует openresolv.
-  Helper заменит его на время сеанса и вернёт прежнее содержимое. Но NetworkManager, dhcpcd и другие клиенты
-  при продлении аренды или смене сети вызывают `resolvconf -u` и перезаписывают файл. До конца сеанса DNS
-  может снова идти мимо туннеля, а при откате вернётся содержимое на момент подключения. Для режима
-  «Всё устройство» включите systemd-resolved.
+По умолчанию в NixOS `/etc/resolv.conf` создаёт openresolv. Helper заменит файл на время сеанса и потом вернёт прежний.
+Но при смене сети или продлении аренды NetworkManager и dhcpcd перезапишут его, и запросы DNS могут пойти мимо VPN.
+Если `/etc/resolv.conf` — ссылка на другой менеджер, helper его не меняет, а BYDLO предупреждает об этом.
 
 ## Компоненты и данные
 
-При первом использовании движка приложение проверяет SHA-256 архива и распаковывает его в каталог данных
-пользователя (`$XDG_DATA_HOME/bydlo`, обычно `~/.local/share/bydlo`, переопределяется `BYDLO_DATA_DIR`).
-Helper проверяет архивы отдельно и распаковывает их в `/var/lib/bydlo-helper`. Запись в `/nix/store` не нужна.
+Приложение проверяет архивы движков и распаковывает их в [каталог данных](IMPORT-AND-DATA.md#локальные-файлы), helper —
+в `/var/lib/bydlo-helper`. В `/nix/store` ничего не пишется.
 
 ## Обновление
 
-В сборке Nix раздел «Настройки → О программе» показывает инструкцию без запроса в сеть.
-Приложение не обновляет себя. Если вход flake называется `bydlo`, выполните
-`nix flake update bydlo` в конфигурации системы и `nixos-rebuild switch`. Для `nix run` укажите ревизию или
-добавьте `--refresh`.
+Если вход flake называется `bydlo`, выполните в каталоге конфигурации системы `nix flake update bydlo`, затем
+`nixos-rebuild switch`. Для `nix run` укажите ревизию или добавьте `--refresh`.
 
 ## Ограничения
 
-- Автозапуск записывает в XDG autostart путь к бинарнику в `/nix/store`. После обновления и сборки мусора
-  этот путь пропадает, поэтому автозапуск нужно выключить и включить снова.
-- Трею нужен StatusNotifierItem, как и на других дистрибутивах ([COMPATIBILITY](COMPATIBILITY.md)).
-- Zapret ищет `nft` по фиксированным путям, на NixOS это `/run/current-system/sw/bin/nft`. Добавьте
-  `pkgs.nftables` в `environment.systemPackages`. На Linux Zapret входит в 0.9.0 только после ручной проверки.
-- В CI flake только собирается (`nix flake check`). Ни helper, ни движки там не запускаются.
+- Автозапуск хранит путь в `/nix/store`. После обновления и сборки мусора выключите его и включите снова.
+- Для Zapret добавьте `pkgs.nftables` в `environment.systemPackages`.
+- CI только собирает flake. Helper и движки на NixOS ещё не проверены вручную.
+- Остальные требования — в [матрице совместимости](COMPATIBILITY.md#требования-linux).

@@ -7,7 +7,7 @@ body:
       value: |
         **English welcome.** Describe what happened, what you expected and how to reproduce it.
         Include your OS, architecture, BYDLO version or commit and, for connections, the protocol, engine and mode.
-        The desktop diagnostic report is optional. Review it first. Never share credentials, server or subscription links.
+        The diagnostic report is optional. Review it first. Never share credentials, server or subscription links.
 
         Спасибо за сообщение! **Не публикуйте** ссылки на свои серверы, ключи, пароли и подписки — ни в тексте, ни в логах.
   - type: textarea
@@ -63,8 +63,8 @@ body:
   - type: textarea
     id: logs
     attributes:
-      label: Диагностический отчёт (необязательно, только на ПК)
+      label: Диагностический отчёт (необязательно)
       description: |
-        На Android пропустите это поле. На ПК откройте «Настройки» → «Диагностический отчёт» после воспроизведения ошибки.
+        После ошибки откройте «Настройки» → «Диагностический отчёт».
         Проверьте текст и нажмите «Скопировать отчёт». Не добавляйте ссылки, ключи или файлы конфигурации.
       render: text

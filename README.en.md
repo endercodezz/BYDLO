@@ -11,11 +11,10 @@
 <p align="center"><b>B</b>ypass <b>Y</b>our <b>D</b>igital <b>L</b>imitations <b>O</b>nline<br>
 <i>One app. Every protocol.</i></p>
 
-BYDLO is a free, open-source graphical client for VPNs, proxies and tools that help people
-access the open internet. It brings established engines (sing-box, Xray-core, AmneziaWG and OpenVPN)
-together in one interface with [Zapret](https://github.com/Flowseal/zapret-discord-youtube), a tool
-for bypassing deep packet inspection (DPI), and [tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy),
-a proxy that carries Telegram traffic over WebSockets.
+BYDLO is a free, open-source client for VPNs, proxies and tools that get around internet blocks. One window controls established
+engines (sing-box, Xray-core, AmneziaWG and OpenVPN), the DPI bypass tool
+[Zapret](https://github.com/Flowseal/zapret-discord-youtube) and
+[tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy), which carries Telegram traffic over WebSockets.
 
 <p align="center">
   <img src="docs/images/en/desktop-6.png" width="265" alt="VPN tab in the dark theme with an active simulated connection and two fictional profiles">
@@ -27,80 +26,73 @@ a proxy that carries Telegram traffic over WebSockets.
 
 ## Project status
 
-> **BYDLO 0.9 is under development in Rust on `main`. It is not ready to use.**
-> The current working release is **0.4.4**. [Download it](https://github.com/endercodezz/BYDLO/releases)
-> or browse the source and documentation on [`legacy/0.4`](https://github.com/endercodezz/BYDLO/tree/legacy/0.4) (in Russian).
+> **BYDLO 0.9, a new version in Rust, is being developed on `main`. It is not ready to use.**
+> The working release is **0.4.4**. [Download it](https://github.com/endercodezz/BYDLO/releases)
+> or browse its source and documentation on [`legacy/0.4`](https://github.com/endercodezz/BYDLO/tree/legacy/0.4) (in Russian).
 
-We built 0.9 from scratch and deliberately narrowed its scope.
+Version 0.9 is written from scratch and deliberately does less:
 
-- **Minimal interface** with three tabs (VPN, Tools and Settings).
-- **Privacy by design, local first.** No telemetry or background requests. BYDLO logs all external
-  requests and encrypts secrets with a key from the system key store.
-- **All engines included.** Each platform gets one archive. BYDLO verifies each engine’s SHA-256
-  checksum before its first launch and downloads nothing from GitHub ([ADR-0013](docs/adr/0013-bundled-engines.md) (in Russian)).
-- **Windows, Linux, macOS and Android** ([ADR-0012](docs/adr/0012-android.md) (in Russian)).
+- **Three tabs:** VPN, Tools and Settings.
+- **Privacy:** no telemetry, no background requests by default, a log of every external request, and encrypted keys
+  and passwords.
+- **Engines included:** BYDLO downloads nothing extra and checks each engine’s SHA-256 before its first launch
+  ([ADR-0013](docs/adr/0013-bundled-engines.md), in Russian).
+- **Windows, Linux, macOS and Android** ([what works where](docs/COMPATIBILITY.md), in Russian).
 
-[ADR-0006](docs/adr/0006-scope-0.9.md) (in Russian) explains the scope of 0.9.
-The [architecture decision records](docs/adr/README.md) (in Russian) document the decisions.
-See the [roadmap](docs/ROADMAP.md) (in Russian) and [the 0.9.0 milestone](https://github.com/endercodezz/BYDLO/milestone/10) (in Russian) for development tasks.
-We plan to release a public `0.9.0-beta`, followed by stable `0.9.0` after a week of testing without critical issues.
+The planned features are in place and manual testing remains. A public `0.9.0-beta` comes next, then `0.9.0` after a week
+without critical issues. See the [roadmap](docs/ROADMAP.md) (in Russian).
 
 ### For 0.4 users
 
-- Until 0.9.0 ships, 0.4.x will receive critical fixes only.
-- Get installers, `.deb` packages, AppImages, Arch packages and the NixOS flake from
-  [releases](https://github.com/endercodezz/BYDLO/releases) or the `legacy/0.4` branch
-  (Nix users can run `nix run "github:endercodezz/BYDLO?ref=legacy/0.4"`).
+Until 0.9.0 ships, 0.4.x receives critical fixes only. Installers, `.deb` packages, AppImages and Arch packages are on the
+[releases page](https://github.com/endercodezz/BYDLO/releases). With Nix, run
+`nix run "github:endercodezz/BYDLO?ref=legacy/0.4"`.
 
 ## Installation
 
-There are no 0.9 release builds yet. Each platform will have an archive for manual extraction and
-installation options listed below. Replace `<версия>` with the release version.
+There are no 0.9 builds yet. A release will contain these files, plus archives for manual extraction on desktop.
 
 | System | File |
 |---|---|
-| Windows x64 | `bydlo-<версия>-windows-x86_64-setup.exe`, includes the helper service |
-| Debian 13, Ubuntu 24.04 and later | `bydlo-<версия>-linux-x86_64.deb` |
-| Fedora, openSUSE | `bydlo-<версия>-linux-x86_64.rpm` |
-| Arch Linux | `bydlo-<версия>-linux-x86_64.pkg.tar.zst` |
-| Other Linux distributions | `bydlo-<версия>-linux-x86_64.AppImage`, install the helper service from Settings |
-| NixOS | `nix run github:endercodezz/BYDLO` · [flake](docs/NIXOS.md) (in Russian) |
-| macOS, Apple Silicon | `bydlo-<версия>-macos-aarch64.pkg`, includes the helper service |
+| Windows x64 | `bydlo-<version>-windows-x86_64-setup.exe` |
+| Debian 13, Ubuntu 24.04 and later | `bydlo-<version>-linux-x86_64.deb` |
+| Fedora, openSUSE | `bydlo-<version>-linux-x86_64.rpm` |
+| Arch Linux | `bydlo-<version>-linux-x86_64.pkg.tar.zst` |
+| Other Linux distributions | `bydlo-<version>-linux-x86_64.AppImage` |
+| NixOS | `nix run github:endercodezz/BYDLO` · [module](docs/NIXOS.md) (in Russian) |
+| macOS, Apple Silicon | `bydlo-<version>-macos-aarch64.pkg` |
+| Android 8.0 and later, arm64 | `bydlo-<version>-android-arm64-v8a.apk` |
 
-On Linux, [enable the helper service with one command](docs/DESKTOP.md#установка-helper-на-linux) (in Russian)
-for whole-device mode. The builds lack developer signatures, so Windows and macOS will warn you about
-an unknown publisher. See [docs/VERIFY.md](docs/VERIFY.md) (in Russian) to verify the build attestation
-and `SHA256SUMS` and open the app.
+Sending the whole computer’s traffic through the VPN requires the BYDLO Helper service. The Windows and macOS installers
+set it up, Linux packages need [one command](docs/DESKTOP.md#установка-helper-на-linux) (in Russian), and the AppImage has
+a button in Settings.
+
+The Windows and macOS builds have no developer signature, so the system will warn you about an unknown publisher.
+[VERIFY.md](docs/VERIFY.md) (in Russian) explains how to check a file and open the app.
 
 ## Building from source
 
 ```bash
 source scripts/env.sh   # PowerShell: . ./scripts/env.ps1
-./scripts/check.sh      # fmt, clippy and tests without starting engines
+./scripts/check.sh      # formatting, clippy and tests; engines are not started
 ```
 
-See [docs/BUILD.md](docs/BUILD.md) (in Russian) for details.
+See [BUILD.md](docs/BUILD.md) (in Russian) for details.
 
 ## Documentation
 
-- [Scope of 0.9](docs/adr/0006-scope-0.9.md) (in Russian)
-- [Architecture decision records (ADRs)](docs/adr/README.md) (in Russian)
-- [Roadmap](docs/ROADMAP.md) (in Russian)
-- [Building](docs/BUILD.md) (in Russian) · [Testing](docs/TESTING.md) (in Russian) · [Compatibility](docs/COMPATIBILITY.md) (in Russian)
-- [Git and review](docs/GIT-WORKFLOW.md) (in Russian) · [Contributing](CONTRIBUTING.en.md)
-- [Release history](https://github.com/endercodezz/BYDLO/releases)
-- [Third-party components and licenses](THIRD_PARTY_NOTICES.md) (in Russian)
-- [Instructions for AI agents](AGENTS.md)
+All documents are in Russian unless noted.
 
-## Contributing
-
-Issues and pull requests in English are welcome.
-Start with [CONTRIBUTING.en.md](CONTRIBUTING.en.md) for build instructions, network safety rules
-and the issue → branch → pull request workflow. See [the 0.9.0 milestone](https://github.com/endercodezz/BYDLO/milestone/10) (in Russian) for 0.9 tasks.
+- [Interface and settings](docs/DESKTOP.md) · [Import and data storage](docs/IMPORT-AND-DATA.md)
+- [Compatibility](docs/COMPATIBILITY.md) · [Verifying files](docs/VERIFY.md) · [NixOS](docs/NIXOS.md)
+- [Building](docs/BUILD.md) · [Testing](docs/TESTING.md) · [Engines](docs/COMPONENTS.md)
+- [Roadmap](docs/ROADMAP.md) · [Scope of 0.9](docs/adr/0006-scope-0.9.md) · [Architecture decisions](docs/adr/README.md)
+- [Contributing](CONTRIBUTING.en.md) (in English) · [Branches and review](docs/GIT-WORKFLOW.md) · [Rules for AI agents](AGENTS.md) (in English)
+- [Release history](https://github.com/endercodezz/BYDLO/releases) · [Third-party components and licenses](THIRD_PARTY_NOTICES.md)
 
 ## Support the project
 
-To support BYDLO development, send **Tether (USDT)** on the **TRON (TRC-20)** network to either address below.
+You can support BYDLO by sending **Tether (USDT)** on the **TRON (TRC-20)** network to either address:
 
 - `TJQ3sBdoZFnT1Zvsgb4DwtibqU2uuHZSdh`
 - `THJR1m7gu37LWtz5VqrSjU4jd9xFZ9mCgF`
@@ -118,12 +110,12 @@ BYDLO builds on the work of
 [OpenVPN](https://github.com/OpenVPN/openvpn)
 and the other projects listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (in Russian). Thank you all.
 
-Special thanks to [@yawaflua](https://github.com/yawaflua) for hosting our repository, issues and CI
-on his Gitea instance and runners when GitHub temporarily suspended the project account.
+Special thanks to [@yawaflua](https://github.com/yawaflua) for the Gitea server and runners that hosted our repository,
+issues and CI while GitHub had the project account temporarily suspended.
 
 ## Contributors
 
-Thank you to everyone who helps develop BYDLO ❤️
+Thank you to everyone who helps the project ❤️
 
 [![Contributors](https://contrib.rocks/image?repo=endercodezz/BYDLO&max=100&columns=12)](https://github.com/endercodezz/BYDLO/graphs/contributors)
 
@@ -133,6 +125,6 @@ BYDLO — Bypass Your Digital Limitations Online<br>
 Copyright (C) 2026 endercodezz and BYDLO contributors
 
 BYDLO is available under the [GNU General Public License v3.0 or later](LICENSE).
-Third-party components retain their own licenses. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) (in Russian).
+Third-party components have [their own licenses](THIRD_PARTY_NOTICES.md) (in Russian).
 
-Follow the laws of your country and use BYDLO only with networks and servers you are authorized to access.
+Follow the laws of your country and connect only to networks and servers you are authorized to use.

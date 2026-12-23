@@ -11,10 +11,10 @@
 <p align="center"><b>B</b>ypass <b>Y</b>our <b>D</b>igital <b>L</b>imitations <b>O</b>nline<br>
 <i>Одно приложение. Все протоколы.</i></p>
 
-BYDLO — бесплатный open-source клиент с графическим интерфейсом для VPN, прокси и инструментов свободного доступа
-к интернету. Он не изобретает протоколы заново, а управляет проверенными движками (sing-box, Xray-core, AmneziaWG,
-OpenVPN), [Zapret](https://github.com/Flowseal/zapret-discord-youtube) и
-[tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) через один простой интерфейс.
+BYDLO — бесплатный клиент с открытым исходным кодом для VPN, прокси и обхода блокировок. В одном окне он управляет
+готовыми движками — sing-box, Xray-core, AmneziaWG и OpenVPN, — а также
+[Zapret](https://github.com/Flowseal/zapret-discord-youtube) и
+[tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy).
 
 <p align="center">
   <img src="docs/images/desktop-6.png" width="265" alt="Вкладка VPN в тёмной теме: имитация подключения активна, в списке два вымышленных профиля">
@@ -22,86 +22,81 @@ OpenVPN), [Zapret](https://github.com/Flowseal/zapret-discord-youtube) и
   <img src="docs/images/desktop-8.png" width="265" alt="Вкладка «Настройки» в светлой теме: язык, тема и акцент">
 </p>
 
-<p align="center"><sub>BYDLO 0.9, версия в разработке. Снимки сделаны в Mock-режиме: подключения имитируются, профили вымышлены.</sub></p>
+<p align="center"><sub>BYDLO 0.9 в разработке. Снимки сделаны в Mock-режиме: подключение имитируется, профили вымышлены.</sub></p>
 
 ## Состояние проекта
 
-> **В `main` идёт разработка BYDLO 0.9 — новой версии на Rust.** Пользоваться ей пока нельзя.
-> Текущая рабочая версия — **0.4.4**: [скачать](https://github.com/endercodezz/BYDLO/releases),
-> исходники и документация — в ветке [`legacy/0.4`](https://github.com/endercodezz/BYDLO/tree/legacy/0.4).
+> **BYDLO 0.9 — новая версия на Rust — разрабатывается в `main`. Пользоваться ею пока нельзя.**
+> Рабочая версия — **0.4.4**: [скачать](https://github.com/endercodezz/BYDLO/releases).
+> Её исходники и документация — в ветке [`legacy/0.4`](https://github.com/endercodezz/BYDLO/tree/legacy/0.4).
 
-0.9 — это не перенос старого кода, а новая кодовая база с намеренно меньшим набором функций:
+Версия 0.9 написана заново, функций в ней намеренно меньше:
 
-- **Минималистичный интерфейс** из трёх вкладок: VPN, Инструменты, Настройки.
-- **Privacy by Design и Local First:** никакой телеметрии и фоновых запросов, журнал всех внешних запросов,
-  секреты зашифрованы ключом из системного хранилища.
-- **Все движки в комплекте:** один архив на платформу, каждый движок проверяется по SHA-256 перед первым запуском,
-  ничего не скачивается с GitHub ([ADR-0013](docs/adr/0013-bundled-engines.md)).
-- **Windows, Linux, macOS и Android** ([ADR-0012](docs/adr/0012-android.md)).
+- **Три вкладки:** VPN, «Инструменты» и «Настройки».
+- **Приватность:** нет телеметрии и фоновых запросов по умолчанию, все внешние запросы видны в журнале, а ключи
+  и пароли зашифрованы.
+- **Движки в комплекте:** BYDLO ничего не докачивает и сверяет SHA-256 каждого движка перед первым запуском
+  ([ADR-0013](docs/adr/0013-bundled-engines.md)).
+- **Windows, Linux, macOS и Android** ([что где работает](docs/COMPATIBILITY.md)).
 
-[ADR-0006](docs/adr/0006-scope-0.9.md) определяет состав версии. Критерии выпуска и
-задачи — в [дорожной карте](docs/ROADMAP.md) и [milestone 0.9.0](https://github.com/endercodezz/BYDLO/milestone/10).
-Выпуск: публичная `0.9.0-beta`, затем стабильная `0.9.0` после недели тестирования без критических проблем.
+Запланированные функции готовы, осталась ручная проверка. Затем выйдет публичная `0.9.0-beta`, а после недели без
+критических ошибок — `0.9.0`. Подробнее — в [дорожной карте](docs/ROADMAP.md).
 
 ### Пользователям 0.4
 
-- 0.4.x получает только критические исправления до выхода 0.9.0.
-- Установщики, `.deb`, AppImage, пакеты Arch и flake для NixOS берите из [релизов](https://github.com/endercodezz/BYDLO/releases)
-  или из ветки `legacy/0.4` (Nix: `nix run "github:endercodezz/BYDLO?ref=legacy/0.4"`).
+До выхода 0.9.0 версия 0.4.x получает только критические исправления. Установщики, `.deb`, AppImage и пакеты Arch —
+на [странице релизов](https://github.com/endercodezz/BYDLO/releases), для Nix:
+`nix run "github:endercodezz/BYDLO?ref=legacy/0.4"`.
 
 ## Установка
 
-Сборок 0.9 ещё нет. Релиз будет содержать для каждой платформы архив для распаковки вручную и установщики:
+Сборок 0.9 ещё нет. В релизе будут такие файлы, а для десктопа — ещё и архивы для ручной распаковки:
 
 | Система | Файл |
 |---|---|
-| Windows x64 | `bydlo-<версия>-windows-x86_64-setup.exe`, вместе со службой helper |
+| Windows x64 | `bydlo-<версия>-windows-x86_64-setup.exe` |
 | Debian 13, Ubuntu 24.04 и новее | `bydlo-<версия>-linux-x86_64.deb` |
 | Fedora, openSUSE | `bydlo-<версия>-linux-x86_64.rpm` |
 | Arch Linux | `bydlo-<версия>-linux-x86_64.pkg.tar.zst` |
-| Другие Linux | `bydlo-<версия>-linux-x86_64.AppImage`, служба helper ставится из настроек |
-| NixOS | `nix run github:endercodezz/BYDLO` · [flake](docs/NIXOS.md) |
-| macOS, Apple Silicon | `bydlo-<версия>-macos-aarch64.pkg`, вместе со службой helper |
+| Другие дистрибутивы Linux | `bydlo-<версия>-linux-x86_64.AppImage` |
+| NixOS | `nix run github:endercodezz/BYDLO` · [модуль](docs/NIXOS.md) |
+| macOS, Apple Silicon | `bydlo-<версия>-macos-aarch64.pkg` |
+| Android 8.0 и новее, arm64 | `bydlo-<версия>-android-arm64-v8a.apk` |
 
-В Linux службу helper для режима «Всё устройство» [включают одной командой](docs/DESKTOP.md#установка-helper-на-linux).
-Сборки не подписаны сертификатами разработчика, поэтому Windows и macOS предупредят о неизвестном издателе. Как проверить файл (аттестация сборки и `SHA256SUMS`) и открыть
-приложение — в [docs/VERIFY.md](docs/VERIFY.md).
+Чтобы направить в VPN трафик всего компьютера, нужна служба BYDLO Helper. В Windows и macOS её ставит установщик,
+в Linux — [одна команда](docs/DESKTOP.md#установка-helper-на-linux), в AppImage — кнопка в настройках.
+
+У сборок для Windows и macOS нет подписи разработчика, поэтому система предупредит о неизвестном издателе.
+Как проверить файл и открыть приложение — в [VERIFY.md](docs/VERIFY.md).
 
 ## Сборка из исходников
 
 ```bash
 source scripts/env.sh   # PowerShell: . ./scripts/env.ps1
-./scripts/check.sh      # fmt, clippy, тесты; движки не запускаются
+./scripts/check.sh      # форматирование, clippy и тесты; движки не запускаются
 ```
 
-Подробнее — [docs/BUILD.md](docs/BUILD.md).
+Подробнее — в [BUILD.md](docs/BUILD.md).
 
 ## Документация
 
-- [Состав версии 0.9](docs/adr/0006-scope-0.9.md)
-- [Архитектурные решения (ADR)](docs/adr/README.md)
-- [Дорожная карта](docs/ROADMAP.md)
-- [Сборка](docs/BUILD.md) · [Тестирование](docs/TESTING.md) · [Совместимость](docs/COMPATIBILITY.md)
-- [Git и ревью](docs/GIT-WORKFLOW.md) · [Как помочь проекту](CONTRIBUTING.md)
-- [История выпусков](https://github.com/endercodezz/BYDLO/releases)
-- [Сторонние компоненты и лицензии](THIRD_PARTY_NOTICES.md)
-- [Правила для ИИ-агентов](AGENTS.md) (на английском)
-
-## Как помочь
-
-Начните с [CONTRIBUTING.md](CONTRIBUTING.md): сборка, правила сетевой безопасности и процесс issue → ветка → PR.
-Задачи 0.9 собраны в [milestone 0.9.0](https://github.com/endercodezz/BYDLO/milestone/10).
+- [Интерфейс и настройки](docs/DESKTOP.md) · [Импорт и хранение данных](docs/IMPORT-AND-DATA.md)
+- [Совместимость](docs/COMPATIBILITY.md) · [Проверка файлов](docs/VERIFY.md) · [NixOS](docs/NIXOS.md)
+- [Сборка](docs/BUILD.md) · [Тестирование](docs/TESTING.md) · [Движки](docs/COMPONENTS.md)
+- [Дорожная карта](docs/ROADMAP.md) · [Состав 0.9](docs/adr/0006-scope-0.9.md) · [Архитектурные решения](docs/adr/README.md)
+- [Как помочь проекту](CONTRIBUTING.md) · [Ветки и ревью](docs/GIT-WORKFLOW.md) · [Правила для ИИ-агентов](AGENTS.md) (на английском)
+- [История выпусков](https://github.com/endercodezz/BYDLO/releases) · [Сторонние компоненты и лицензии](THIRD_PARTY_NOTICES.md)
 
 ## Поддержать нас
 
-Поддержать разработку BYDLO можно переводом **Tether (USDT)** в сети **TRON (TRC-20)** на любой из адресов:
+Разработку BYDLO можно поддержать переводом **Tether (USDT)** в сети **TRON (TRC-20)** на любой из адресов:
 
 - `TJQ3sBdoZFnT1Zvsgb4DwtibqU2uuHZSdh`
 - `THJR1m7gu37LWtz5VqrSjU4jd9xFZ9mCgF`
 
 ## Благодарности
 
-BYDLO построен на работе этих проектов:
+BYDLO использует работу этих проектов:
 [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube),
 [bol-van/zapret](https://github.com/bol-van/zapret),
 [Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy),
@@ -110,14 +105,14 @@ BYDLO построен на работе этих проектов:
 [WireGuard](https://www.wireguard.com),
 [AmneziaWG](https://github.com/amnezia-vpn),
 [OpenVPN](https://github.com/OpenVPN/openvpn)
-и других, перечисленных в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Спасибо им.
+и других, перечисленных в [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Спасибо их авторам.
 
-Отдельное спасибо [@yawaflua](https://github.com/yawaflua): когда аккаунт проекта на GitHub временно заблокировали,
-его Gitea и раннеры приютили BYDLO — репозиторий, issues и CI.
+Отдельное спасибо [@yawaflua](https://github.com/yawaflua) за сервер Gitea и раннеры: там работали репозиторий, issues
+и CI, пока GitHub временно блокировал аккаунт проекта.
 
 ## Контрибьюторы
 
-Спасибо всем, кто помогает развивать проект ❤️
+Спасибо всем, кто помогает проекту ❤️
 
 [![Контрибьюторы](https://contrib.rocks/image?repo=endercodezz/BYDLO&max=100&columns=12)](https://github.com/endercodezz/BYDLO/graphs/contributors)
 
@@ -126,7 +121,7 @@ BYDLO построен на работе этих проектов:
 BYDLO — Bypass Your Digital Limitations Online<br>
 Copyright (C) 2026 endercodezz и участники проекта BYDLO
 
-BYDLO распространяется по [GNU General Public License v3.0 или более поздней](LICENSE).
-Сторонние компоненты сохраняют свои лицензии — см. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+BYDLO распространяется по лицензии [GNU GPL версии 3.0 или более поздней](LICENSE).
+У сторонних компонентов [свои лицензии](THIRD_PARTY_NOTICES.md).
 
-Используйте BYDLO в соответствии с законодательством вашей страны. Это клиент для сетей и серверов, которыми вы вправе пользоваться.
+Соблюдайте законы своей страны и подключайтесь только к тем сетям и серверам, которыми вы вправе пользоваться.
