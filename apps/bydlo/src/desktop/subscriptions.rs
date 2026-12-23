@@ -16,9 +16,58 @@ use slint::ComponentHandle;
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::Instant,
 };
+
+/// Android can replace the activity during a download. The worker owns the
+/// reservation, so neither the deadline nor the in-flight flag belongs to the UI.
+#[derive(Default)]
+struct Scheduler {
+    schedule: Schedule,
+    busy: bool,
+    revision: u64,
+}
+
+type SharedSchedule = Arc<Mutex<Scheduler>>;
+
+fn scheduler() -> SharedSchedule {
+    #[cfg(target_os = "android")]
+    {
+        static SCHEDULE: std::sync::OnceLock<SharedSchedule> = std::sync::OnceLock::new();
+        SCHEDULE.get_or_init(SharedSchedule::default).clone()
+    }
+    #[cfg(not(target_os = "android"))]
+    SharedSchedule::default()
+}
+
+struct Reservation(SharedSchedule);
+
+impl Reservation {
+    fn claim(shared: &SharedSchedule, now: Instant) -> Option<Self> {
+        let mut state = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.busy || !state.schedule.due_enabled(true, now) {
+            return None;
+        }
+        state.busy = true;
+        Some(Self(shared.clone()))
+    }
+
+    fn finish(self, success: bool, changed: bool, now: Instant) -> u64 {
+        let mut state = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        state.schedule.finished(success, now);
+        if changed {
+            state.revision = state.revision.wrapping_add(1);
+        }
+        state.revision
+    }
+}
+
+impl Drop for Reservation {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).busy = false;
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct Subscriptions {
@@ -91,7 +140,13 @@ impl Subscriptions {
     /// Refresh subscriptions on the opt-in schedule (#777). Returns the step for the UI timer.
     /// The window stays usable: a change made meanwhile wins, and the next round tries again.
     pub(super) fn scheduled(self) -> impl FnMut(&Desktop) {
-        let schedule = Rc::new(RefCell::new(Schedule::default()));
+        let schedule = scheduler();
+        let seen = Rc::new(Cell::new(
+            schedule
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .revision,
+        ));
         let running = Rc::new(Cell::new(false));
         let finished: Rc<RefCell<Option<Finished>>> = Rc::default();
         move |ui| {
@@ -109,7 +164,6 @@ impl Subscriptions {
             }
             if running.get()
                 || self.client.is_none()
-                || !schedule.borrow_mut().due(&ui.prefs(), Instant::now())
                 || ui.get_mock()
                 || ui.get_safe()
                 || !ui.get_can_drop_file()
@@ -117,6 +171,25 @@ impl Subscriptions {
                 || ui.get_storage_state() != StorageState::Ready
             {
                 return;
+            }
+            let now = Instant::now();
+            {
+                let mut state = schedule.lock().unwrap_or_else(PoisonError::into_inner);
+                if seen.replace(state.revision) != state.revision {
+                    // A download from an earlier window has committed. Read the current disk state.
+                    running.set(true);
+                    finished.replace(Some(Finished {
+                        profiles: Profiles::default(),
+                        shown: 0,
+                        revision: ui.get_profiles_revision(),
+                        selection: None,
+                        stale: true,
+                    }));
+                    return;
+                }
+                if state.busy || !state.schedule.due_enabled(ui.get_auto_update(), now) {
+                    return;
+                }
             }
             let profiles = (self.current)();
             let Some(mut client) = self.client.clone() else {
@@ -126,22 +199,37 @@ impl Subscriptions {
                 return;
             }
             let active = active(ui);
+            let original = ui.get_choice_revision();
+            let revision = ui.get_profiles_revision();
             let store = self.store.clone();
-            let (schedule, waiting, finished) =
-                (schedule.clone(), running.clone(), finished.clone());
+            let Some(reservation) = Reservation::claim(&schedule, now) else {
+                return;
+            };
+            let (seen, waiting, finished) = (seen.clone(), running.clone(), finished.clone());
             running.set(true);
             let started = background(
                 ui,
-                move || profiles.refresh_scheduled(&store, &mut client, active),
-                move |ui, round: Option<Round>| {
-                    let success = round.as_ref().is_some_and(|round| round.success);
-                    schedule.borrow_mut().finished(success, Instant::now());
-                    match round.and_then(|round| round.updated) {
+                move || {
+                    let round = profiles.refresh_scheduled(&store, &mut client, active);
+                    let generation =
+                        reservation.finish(round.success, round.updated.is_some(), Instant::now());
+                    (round, generation)
+                },
+                move |ui, result: Option<(Round, u64)>| {
+                    let round = result.map(|(round, generation)| {
+                        seen.set(generation);
+                        round
+                    });
+                    match round
+                        .and_then(|round| round.updated.map(|update| (update, round.positions)))
+                    {
                         // The next step of the timer shows it.
-                        Some((profiles, shown)) => {
+                        Some(((profiles, shown), positions)) => {
                             finished.replace(Some(Finished {
                                 profiles,
                                 shown,
+                                revision,
+                                selection: Some((original, positions)),
                                 stale: ui.get_loading() || ui.get_transfer_busy(),
                             }));
                         }
@@ -162,22 +250,21 @@ impl Subscriptions {
         finished: &Rc<RefCell<Option<Finished>>>,
         running: &Rc<Cell<bool>>,
     ) {
-        if done.stale {
+        // A complete import or edit may have started and finished between ticks.
+        let revision = ui.get_profiles_revision();
+        if done.stale || done.revision != revision {
             let (store, slot, waiting) = (self.store.clone(), finished.clone(), running.clone());
+            let displayed = (self.current)();
             let started = background(
                 ui,
                 move || {
                     let profiles = Profiles::load(&store).ok()?;
-                    let shown = profiles.selected(&store).unwrap_or(0);
-                    Some((profiles, shown))
+                    done.reloaded(revision, &displayed, profiles, |list| list.selected(&store))
                 },
                 move |ui, loaded| match loaded.flatten() {
-                    Some((profiles, shown)) => {
-                        slot.replace(Some(Finished {
-                            profiles,
-                            shown,
-                            stale: ui.get_loading() || ui.get_transfer_busy(),
-                        }));
+                    Some(mut result) => {
+                        result.stale = ui.get_loading() || ui.get_transfer_busy();
+                        slot.replace(Some(result));
                     }
                     None => waiting.set(false),
                 },
@@ -188,7 +275,22 @@ impl Subscriptions {
             return;
         }
         running.set(false);
+        let choice = done.selection.and_then(|(original, positions)| {
+            changed_choice(
+                original,
+                ui.get_choice_revision(),
+                ui.get_selected(),
+                &positions,
+            )
+        });
         ui.show_profiles(&done.profiles, done.shown);
+        if let Some(index) = choice.filter(|_| !ui.get_system_vpn()) {
+            ui.set_selected(index);
+            (self.replace)(done.profiles);
+            // Persist against the new list. A write using the old one can be rejected.
+            ui.invoke_profile_selected(index);
+            return;
+        }
         // Connected meanwhile to a server that this round removed.
         if ui.get_phase() != Phase::Idle && done.profiles.selected(&self.store).is_none() {
             ui.set_selected(-1);
@@ -201,7 +303,50 @@ impl Subscriptions {
 struct Finished {
     profiles: Profiles,
     shown: usize,
+    revision: i32,
+    selection: Option<(i32, Vec<Option<usize>>)>,
     stale: bool,
+}
+
+impl Finished {
+    fn reloaded(
+        self,
+        revision: i32,
+        displayed: &Profiles,
+        profiles: Profiles,
+        selected: impl FnOnce(&Profiles) -> Option<usize>,
+    ) -> Option<Self> {
+        // An intervening import may already have published the latest list.
+        // Never replay a choice read from disk over that window.
+        if &profiles == displayed {
+            return None;
+        }
+        if self.revision == revision && profiles == self.profiles {
+            return Some(self);
+        }
+        let shown = selected(&profiles).unwrap_or(0);
+        Some(Self {
+            profiles,
+            shown,
+            revision,
+            selection: None,
+            stale: false,
+        })
+    }
+}
+
+fn changed_choice(
+    original: i32,
+    revision: i32,
+    current: i32,
+    positions: &[Option<usize>],
+) -> Option<i32> {
+    let index = usize::try_from(current).ok()?;
+    match positions.get(index)? {
+        None => Some(-1),
+        Some(next) if original != revision => Some(*next as i32),
+        Some(_) => None,
+    }
 }
 
 fn active(ui: &Desktop) -> Option<usize> {
@@ -235,4 +380,48 @@ fn background<T: Send + 'static>(
         }
     })
     .is_ok()
+}
+
+#[test]
+fn late_selection_follows_the_server_instead_of_the_row() {
+    let positions = [Some(0), None, Some(1)];
+    assert_eq!(changed_choice(0, 1, 2, &positions), Some(1));
+    assert_eq!(changed_choice(0, 1, 1, &positions), Some(-1));
+    assert_eq!(changed_choice(0, 0, 0, &positions), None);
+    assert_eq!(changed_choice(1, 1, 1, &positions), Some(-1));
+    // A -> B -> A is still a new choice, even when A stayed at row zero.
+    assert_eq!(changed_choice(0, 2, 0, &positions), Some(0));
+}
+
+#[test]
+fn a_completed_import_keeps_its_live_choice_after_a_reload() {
+    let done = Finished {
+        profiles: Profiles::default(),
+        shown: 1,
+        revision: 1,
+        selection: Some((0, vec![Some(1)])),
+        stale: true,
+    };
+    let current = Profiles::default();
+    let result = done.reloaded(2, &current, current.clone(), |_| panic!("stale choice"));
+    assert!(result.is_none());
+}
+
+#[test]
+fn reopening_a_window_does_not_restart_a_download_or_its_deadline() {
+    let schedule = SharedSchedule::default();
+    let reopened = schedule.clone();
+    let now = Instant::now();
+    assert!(Reservation::claim(&schedule, now).is_none());
+    let due = now + std::time::Duration::from_secs(60);
+    let Some(worker) = Reservation::claim(&schedule, due) else {
+        panic!("not due")
+    };
+    drop(schedule);
+    assert!(Reservation::claim(&reopened, due).is_none());
+    assert_eq!(worker.finish(true, true, due), 1);
+    assert!(Reservation::claim(&reopened, due + std::time::Duration::from_secs(60)).is_none());
+    assert!(
+        Reservation::claim(&reopened, due + std::time::Duration::from_secs(12 * 3600)).is_some()
+    );
 }

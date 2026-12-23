@@ -48,18 +48,43 @@ impl Cancel {
     }
 }
 
+/// Owned only by the window callback. Workers hold a token, never the owner.
+#[derive(Debug, Default)]
+pub struct WindowCheck(std::cell::RefCell<Cancel>);
+
+impl WindowCheck {
+    pub fn cancel(&self) {
+        self.0.borrow().cancel();
+    }
+
+    pub fn begin(&self) -> Cancel {
+        let next = Cancel::default();
+        self.0.replace(next.clone()).cancel();
+        next
+    }
+}
+
+impl Drop for WindowCheck {
+    fn drop(&mut self) {
+        self.0.get_mut().cancel();
+    }
+}
+
 trait Dial: Send + Sync + 'static {
     /// Time of the connection alone, without the name lookup.
     fn dial(&self, host: &str, port: u16) -> Option<Duration>;
 }
 
-struct Tcp(RequestLog);
+struct Tcp(RequestLog, Cancel);
 impl Dial for Tcp {
     fn dial(&self, host: &str, port: u16) -> Option<Duration> {
         self.0.record(Purpose::Latency, host);
         let deadline = Instant::now() + LIMIT;
         let addresses = lookup(host.to_owned(), port)?;
         for (i, address) in addresses.iter().enumerate() {
+            if self.1.cancelled() {
+                return None;
+            }
             // An unreachable IPv6 address must leave time for the IPv4 one.
             let left = deadline.saturating_duration_since(Instant::now());
             let share = left / (addresses.len() - i) as u32;
@@ -75,17 +100,33 @@ impl Dial for Tcp {
     }
 }
 
-/// The system resolver has no time limit, so a stuck lookup is left behind.
+// Keep the permit until the resolver returns, including after the caller times out.
 fn lookup(host: String, port: u16) -> Option<Vec<SocketAddr>> {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(WORKERS);
+    bounded_lookup(&SLOTS, LIMIT, move || {
+        (host.as_str(), port)
+            .to_socket_addrs()
+            .map(|list| list.take(4).collect())
+            .unwrap_or_default()
+    })
+}
+
+fn bounded_lookup(
+    slots: &'static tokio::sync::Semaphore,
+    limit: Duration,
+    resolve: impl FnOnce() -> Vec<SocketAddr> + Send + 'static,
+) -> Option<Vec<SocketAddr>> {
+    let permit = slots.try_acquire().ok()?;
     let (send, receive) = mpsc::channel();
     std::thread::Builder::new()
         .name("latency-lookup".into())
         .spawn(move || {
-            let found = (host.as_str(), port).to_socket_addrs();
-            let _ = send.send(found.map(|list| list.take(4).collect()).unwrap_or_default());
+            let found = resolve();
+            drop(permit);
+            let _ = send.send(found);
         })
         .ok()?;
-    receive.recv_timeout(LIMIT).ok()
+    receive.recv_timeout(limit).ok()
 }
 
 /// Mock Mode opens no connections.
@@ -126,7 +167,7 @@ impl Profiles {
         } else if policy.is_safe_dev() {
             false
         } else {
-            self.measure(Tcp(log), cancel, report)
+            self.measure(Tcp(log, cancel.clone()), cancel, report)
         }
     }
 
@@ -176,6 +217,36 @@ impl Profiles {
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn closing_the_window_cancels_the_last_round() {
+        let owner = WindowCheck::default();
+        let first = owner.begin();
+        let second = owner.begin();
+        assert!(first.cancelled());
+        assert!(!second.cancelled());
+        drop(owner);
+        assert!(second.cancelled());
+    }
+
+    #[test]
+    fn a_timed_out_lookup_still_occupies_its_slot() {
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let (release, wait) = mpsc::channel();
+        let (done, finished) = mpsc::channel();
+        assert!(
+            bounded_lookup(&SLOTS, Duration::ZERO, move || {
+                let _ = wait.recv();
+                let _ = done.send(());
+                Vec::new()
+            })
+            .is_none()
+        );
+        assert_eq!(SLOTS.available_permits(), 0);
+        assert!(bounded_lookup(&SLOTS, LIMIT, Vec::new).is_none());
+        release.send(()).unwrap();
+        finished.recv_timeout(LIMIT).unwrap();
+    }
 
     /// Never opens a connection.
     #[derive(Default)]

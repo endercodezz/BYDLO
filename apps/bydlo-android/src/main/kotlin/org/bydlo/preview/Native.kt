@@ -23,18 +23,22 @@ object Native {
     /** Restores only the last successful device profile, on the service worker. */
     external fun restore(service: TunnelService): Boolean
     external fun managed(enabled: Boolean)
+    external fun windowVisible(visible: Boolean)
 
     /** Starts the engine on the interface. Rust duplicates the descriptor. */
-    external fun run(tun: Int): Boolean
+    external fun run(session: Long, tun: Int): Boolean
 
     /** Returns when the engine no longer runs, for any reason. */
-    external fun watch()
+    external fun watch(session: Long)
+    external fun session(): Long
+    external fun managedRetryMs(previous: Long, connected: Long): Long
+    external fun cancelStart()
 
     /** After watch(): milliseconds before the next attempt, or -1 when the connection has ended. */
-    external fun retry(): Long
+    external fun retry(session: Long): Long
 
     /** True once for a connection that worked and then failed for good. */
-    external fun lost(): Boolean
+    external fun lost(session: Long): Boolean
 
     external fun end(reason: Int)
 

@@ -8,4 +8,5 @@
     <string name="vpn_lost">Соединение с VPN потеряно.</string>
     <string name="proxy_running">Локальный прокси для Telegram работает</string>
     <string name="proxy_stop">Остановить</string>
+    <string name="document_busy">Уже идёт импорт документа. Повторите попытку позже.</string>
 </resources>

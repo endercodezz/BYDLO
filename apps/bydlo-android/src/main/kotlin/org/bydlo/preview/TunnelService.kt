@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
@@ -31,7 +32,7 @@ class TunnelService : VpnService() {
     private var managed = false
     private val timer = Handler(Looper.getMainLooper())
     @Volatile private var revoked = false
-    private var retryDelay = 5_000L
+    private var retryDelay = 0L
     private var generation = 0
     // A connection from the window waits for its next attempt without an interface.
     private var waiting = false
@@ -114,6 +115,7 @@ class TunnelService : VpnService() {
     // The user or another VPN app took the VPN away.
     override fun onRevoke() {
         revoked = true
+        if (!BuildConfig.MOCK) Native.cancelStart()
         timer.removeCallbacksAndMessages(null)
         worker.execute {
             reportManaged(false)
@@ -140,10 +142,10 @@ class TunnelService : VpnService() {
     }
 
     // A connection from the window: Rust counts the attempts, as on the desktop.
-    private fun reconnectOrFinish(startId: Int) {
-        val delay = Native.retry()
+    private fun reconnectOrFinish(startId: Int, session: Long) {
+        val delay = Native.retry(session)
         if (delay < 0) {
-            if (Native.lost()) showLost(this)
+            if (Native.lost(session)) showLost(this)
             return finish(startId)
         }
         start = startId
@@ -155,6 +157,7 @@ class TunnelService : VpnService() {
             worker.execute {
                 if (ticket != generation || revoked || tunnel != null) return@execute
                 waiting = false
+                if (Native.session() != session) return@execute finish(startId)
                 // Never ask for the permission again in the background.
                 if (VpnService.prepare(this) != null) {
                     Native.end(Native.PERMISSION)
@@ -168,9 +171,10 @@ class TunnelService : VpnService() {
 
     // Only retry engine failures. A missing profile, revoked permission or a bad
     // exclusion needs a user action, never a fallback profile or a consent dialog.
-    private fun retryOrFinish(startId: Int) {
-        if (revoked) return finish(startId)
-        if (!managed) return reconnectOrFinish(startId)
+    private fun retryOrFinish(startId: Int, session: Long, connected: Long = 0L) {
+        if (revoked || Native.session() != session) return finish(startId)
+        if (!managed) return reconnectOrFinish(startId, session)
+        retryDelay = Native.managedRetryMs(retryDelay, connected)
         start = startId
         val ticket = generation
         getSystemService(NotificationManager::class.java)
@@ -178,18 +182,18 @@ class TunnelService : VpnService() {
         timer.postDelayed({
             worker.execute {
                 if (ticket != generation || revoked || tunnel != null) return@execute
-                if (!restoreProfile()) {
+                if (Native.session() != session || !restoreProfile()) {
                     finish(startId)
                 } else {
                     connect(startId)
                 }
             }
         }, retryDelay)
-        retryDelay = minOf(60_000L, retryDelay * 2)
     }
 
     private fun connect(startId: Int) {
         // The engine of an older interface has already stopped, otherwise begin() returns null.
+        val session = Native.session()
         val settings = Native.begin() ?: return finish(startId)
         close()
         val tun = try {
@@ -214,20 +218,21 @@ class TunnelService : VpnService() {
             return finish(startId)
         }
         reportManaged(always)
-        if (!Native.run(tun.fd)) {
+        if (!Native.run(session, tun.fd)) {
             close()
-            return retryOrFinish(startId)
+            return retryOrFinish(startId, session)
         }
-        retryDelay = 5_000L
+        val connectedAt = SystemClock.elapsedRealtime()
         start = startId
         getSystemService(NotificationManager::class.java).cancel(LOST)
         showConnected()
         Thread({
-            Native.watch()
+            Native.watch(session)
+            val connected = SystemClock.elapsedRealtime() - connectedAt
             worker.execute {
                 if (tunnel === tun) {
                     close()
-                    retryOrFinish(start)
+                    retryOrFinish(start, session, connected)
                 }
             }
         }, "bydlo-watch").start()

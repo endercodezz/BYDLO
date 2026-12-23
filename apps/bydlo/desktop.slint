@@ -455,6 +455,8 @@ export component Desktop inherits Window {
     callback edit-profile(int, string, bool);
     /// The user chose this profile. It is remembered (#772).
     callback profile-selected(int);
+    in-out property <int> choice-revision;
+    in-out property <int> profiles-revision;
     in-out property <bool> connect-at-start;
     in-out property <bool> auto-update;
     changed loading => { if root.loading { root.editing = -1; root.sharing = -1; } }
@@ -479,6 +481,7 @@ export component Desktop inherits Window {
     private property <bool> expanded;
     private property <bool> tools-expanded;
     private property <bool> show-journal;
+    out property <bool> journal-visible: page == 2 && show-journal;
     in property <[ComponentRow]> components;
     private property <bool> switching;
     changed page => { switching = !root.reduce-motion; }
@@ -584,6 +587,7 @@ export component Desktop inherits Window {
     in property <bool> transfer-has-appearance;
     /// Profiles in the file, those of subscriptions included.
     in property <int> transfer-count;
+    in property <int> transfer-desktop-skipped;
     in property <bool> transfer-has-exclusions;
     out property <string> transfer-exclusion: @tr("outside the VPN");
     private property <bool> transfer-blocked: transfer-step == 3 && transfer-has-exclusions && phase != Phase.idle;
@@ -660,6 +664,7 @@ export component Desktop inherits Window {
     out property <string> status: phase == Phase.connecting ? @tr("Connecting…") :
         phase == Phase.connected ? (device-active ? @tr("Connected · whole device") : @tr("Connected")) :
         phase == Phase.stopping ? @tr("Stopping…") : @tr("Disconnected");
+    out property <bool> offer-paste: profiles.length == 0 && phase == Phase.idle;
     out property <bool> can-toggle: !subscriptions-open && phase != Phase.stopping && (phase != Phase.idle || (!loading && selected >= 0 && selected < profiles.length));
     background: canvas;
     animate background { duration: 160ms * Metrics.motion-scale; }
@@ -857,8 +862,8 @@ export component Desktop inherits Window {
                             root.phase == Phase.connected ? @tr("Connected") : root.status;
                         ink: root.status-color;
                         canvas: root.canvas;
-                        empty: root.profiles.length == 0;
-                        enabled: root.can-toggle || (self.empty && !root.loading && !root.waiting && root.phase == Phase.idle);
+                        empty: root.offer-paste;
+                        enabled: root.can-toggle || (self.empty && !root.loading && !root.waiting && (!root.android || root.transfer-available));
                         label: root.system-vpn ? @tr("Android VPN settings") :
                             root.loading && self.empty ? @tr("Profiles…") :
                             root.failed ? @tr("Retry") :
@@ -1428,7 +1433,6 @@ export component Desktop inherits Window {
                         Action {
                             label: @tr("Android VPN settings");
                             ink: root.highlight; outlined: true;
-                            enabled: root.transfer-available;
                             activate => { root.vpn-settings(); }
                         }
                     }
@@ -1643,7 +1647,7 @@ export component Desktop inherits Window {
                     if root.recovery-state != RecoveryState.none && root.recovery-state != RecoveryState.running : VerticalLayout {
                         spacing: 2px;
                         if root.recovery-state == RecoveryState.nothing : Text { text: @tr("Nothing to restore."); color: root.ink; wrap: word-wrap; }
-                        if root.recovery-state == RecoveryState.active : Text { text: @tr("A BYDLO session is active. Nothing was changed."); color: root.ink; wrap: word-wrap; }
+                        if root.recovery-state == RecoveryState.active : Text { text: @tr("BYDLO is busy. Retry recovery later."); color: root.ink; wrap: word-wrap; }
                         if root.recovery-state == RecoveryState.failed : Text { text: @tr("Recovery failed. Nothing was lost: try again."); color: root.danger; wrap: word-wrap; }
                         if root.recovery-state == RecoveryState.invalid : Text { text: @tr("The recovery journal is damaged or from another version. It was kept unchanged."); color: root.danger; wrap: word-wrap; }
                         if root.recovery-state == RecoveryState.disabled : Text { text: @tr("Recovery is disabled in this mode."); color: root.muted; wrap: word-wrap; }
@@ -2121,7 +2125,8 @@ export component Desktop inherits Window {
                     color: root.danger; wrap: word-wrap; font-size: 13px;
                 }
                 if root.transfer-step == 3 : Text {
-                    text: root.transfer-preview.length == 0 ? @tr("The file has no profiles.")
+                    text: root.transfer-desktop-skipped > 0 ? @tr("Android will skip {} desktop JSON profiles. Import the remaining items?", root.transfer-desktop-skipped)
+                        : root.transfer-preview.length == 0 ? @tr("The file has no profiles.")
                         : @tr("Profiles in the file: {}. Existing profiles, subscriptions and exclusions are kept; identical ones are skipped.", root.transfer-count);
                     color: root.muted; wrap: word-wrap; font-size: 13px;
                 }

@@ -71,7 +71,19 @@ pub(crate) fn active(ui: &Desktop) -> Option<usize> {
 }
 
 /// Show what an import contains and wait for the user's answer.
-pub(crate) fn preview(ui: &Desktop, pending: &RefCell<Pending>, contents: Contents) {
+pub(crate) fn preview(ui: &Desktop, pending: &RefCell<Pending>, mut contents: Contents) {
+    let skipped = contents.remove_desktop_profiles();
+    ui.set_transfer_desktop_skipped(skipped as i32);
+    if skipped > 0
+        && contents.count() == 0
+        && transfer::usable(&contents.exclusions, true).is_empty()
+    {
+        pending.borrow_mut().contents = None;
+        ui.set_transfer_preview(Default::default());
+        ui.set_transfer_step(0);
+        ui.set_notice(Notice::CustomDesktop);
+        return;
+    }
     ui.show_transfer(&contents);
     pending.borrow_mut().contents = Some(contents);
     ui.set_transfer_step(3);
@@ -320,10 +332,23 @@ pub(crate) fn bind(
     let timer = slint::Timer::default();
     timer.start(
         slint::TimerMode::Repeated,
-        Duration::from_millis(250),
+        Duration::from_millis(500),
         move || {
+            if !super::window_visible() {
+                return;
+            }
             let Some(ui) = weak.upgrade() else { return };
-            while let Some(event) = documents.take() {
+            // Poll one document at a time. A save acknowledgement must still
+            // reach the sheet while the export is marked busy.
+            if pending.borrow().exporting.is_none()
+                && (ui.get_loading()
+                    || ui.get_transfer_busy()
+                    || ui.get_transfer_step() != 0
+                    || ui.get_login_open())
+            {
+                return;
+            }
+            if let Some(event) = documents.take() {
                 handle(&ui, &pending, &importer, event);
             }
         },
@@ -495,9 +520,13 @@ pub(crate) mod tests {
         fake.events
             .borrow_mut()
             .push(opened(Kind::Config, true, None, MAGIC));
-        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(300));
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(550));
         slint::platform::update_timers_and_animations();
         assert_eq!(ui.get_transfer_step(), 2);
+        fake.events.borrow_mut().push(Event::ReadFailed);
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(550));
+        slint::platform::update_timers_and_animations();
+        assert_eq!(fake.events.borrow().len(), 1);
         ui.invoke_cancel_transfer();
         ui.set_transfer_step(0);
     }

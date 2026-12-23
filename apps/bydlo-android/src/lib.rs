@@ -21,6 +21,33 @@ mod generated {
 }
 use generated::{Desktop, Metrics, Notice, Phase, ProfileRow};
 
+// Only UI polling depends on visibility. Services and pending settings writes
+// must keep their own lifecycle.
+#[cfg(target_os = "android")]
+static VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "android")]
+#[allow(unsafe_code, non_snake_case)]
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_bydlo_preview_Native_windowVisible<'l>(
+    _env: jni::EnvUnowned<'l>,
+    _this: jni::objects::JObject<'l>,
+    visible: jni::sys::jboolean,
+) {
+    VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn window_visible() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        true
+    }
+}
+
 mod import;
 #[cfg(target_os = "android")]
 mod proxy;
@@ -98,7 +125,7 @@ fn storage(
     let schedule = slint::Timer::default();
     schedule.start(
         slint::TimerMode::Repeated,
-        std::time::Duration::from_millis(500),
+        std::time::Duration::from_secs(1),
         move || {
             if let Some(ui) = weak.upgrade() {
                 refresh(&ui);
@@ -173,7 +200,8 @@ fn simulate(ui: &Desktop) {
 #[unsafe(no_mangle)]
 fn android_main(app: slint::android::AndroidApp) {
     // Storage and the secret store report their own errors when opened.
-    let ready = bydlo_runtime::init_android(&app).is_ok();
+    let activity = bydlo_runtime::init_android(&app).ok();
+    let ready = activity.is_some();
     if slint::android::init(app).is_err() {
         return;
     }
@@ -195,18 +223,22 @@ fn android_main(app: slint::android::AndroidApp) {
             .map(|store| proxy::bind(&ui, policy, store.clone(), client.clone()));
         let documents = std::rc::Rc::new(transfer::Activity);
         let saved = store.and_then(|store| storage(&ui, store, client.clone(), documents));
-        let _timer = match &saved {
-            Some((profiles, _)) if !ui.get_mock() => Some(vpn::bind(&ui, profiles.clone())),
-            _ => None,
-        };
+        // The service may outlive the window, even if reopening the vault failed.
+        let _timer = (!ui.get_mock()).then(|| {
+            let profiles = saved.as_ref().map(|(profiles, _)| profiles.clone());
+            vpn::bind(&ui, profiles)
+        });
         let mut refresh = updates::bind(&ui, client);
         let weak = ui.as_weak();
         let journal = slint::Timer::default();
         journal.start(
             slint::TimerMode::Repeated,
-            std::time::Duration::from_millis(500),
+            std::time::Duration::from_secs(1),
             move || {
-                if let Some(ui) = weak.upgrade() {
+                if window_visible()
+                    && let Some(ui) = weak.upgrade()
+                    && ui.get_journal_visible()
+                {
                     refresh(&ui);
                 }
             },
@@ -249,6 +281,13 @@ mod tests {
         assert!(!ui.get_mock() && !ui.get_can_toggle());
         ui.invoke_toggle();
         assert_eq!(ui.get_phase(), Phase::Idle);
+        assert!(ui.get_offer_paste());
+        ui.set_notice(Notice::ProfileStorageFailed);
+        for phase in [Phase::Connecting, Phase::Connected] {
+            ui.set_phase(phase);
+            assert!(ui.get_can_toggle());
+            assert!(!ui.get_offer_paste());
+        }
         let ui = window(SafetyPolicy::from_sources(|_| None, ["--mock"])).unwrap();
         ui.window().set_size(slint::LogicalSize::new(390., 780.));
         ui.show().unwrap();

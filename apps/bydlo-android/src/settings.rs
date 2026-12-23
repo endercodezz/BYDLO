@@ -1,15 +1,15 @@
 //! Saved settings. Slint has no change event for all of them, so a timer compares.
 use super::{
     generated::{Desktop, Notice},
-    transfer::background,
+    shared::Preferences,
 };
-use bydlo_runtime::storage::{Settings, Store};
+use bydlo_runtime::storage::Store;
 use slint::ComponentHandle;
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 pub(crate) struct Saver {
-    store: Arc<Store>,
-    _timer: slint::Timer,
+    writer: Rc<RefCell<Preferences>>,
+    timer: slint::Timer,
 }
 
 /// Show the saved settings and keep later changes.
@@ -23,50 +23,30 @@ pub(crate) fn bind(ui: &Desktop, store: Arc<Store>) -> Saver {
         }
         None => None,
     };
-    let last = RefCell::new(shown);
-    let busy = Rc::new(std::cell::Cell::new(false));
+    let writer = Rc::new(RefCell::new(Preferences::new(store, shown)));
+    let save = writer.clone();
     let timer = slint::Timer::default();
     let weak = ui.as_weak();
-    let data = store.clone();
+    let visible = std::cell::Cell::new(true);
     timer.start(
         slint::TimerMode::Repeated,
-        Duration::from_millis(500),
+        Duration::from_secs(1),
         move || {
-            let Some(ui) = weak.upgrade() else { return };
-            let current = ui.prefs();
-            if busy.get()
-                || ui.get_storage_state() != super::generated::StorageState::Ready
-                || last.borrow().as_ref() == Some(&current)
+            let shown = super::window_visible();
+            if (visible.replace(shown) || shown || save.borrow().pending())
+                && let Some(ui) = weak.upgrade()
             {
-                return;
+                save.borrow_mut().poll(&ui);
             }
-            *last.borrow_mut() = Some(current.clone());
-            busy.set(true);
-            let (store, busy) = (data.clone(), busy.clone());
-            background(
-                &ui,
-                move || store.save_desktop(current),
-                move |ui, result| {
-                    busy.set(false);
-                    if result.is_err() {
-                        ui.set_notice(Notice::PreferencesSaveFailed);
-                    }
-                },
-            );
         },
     );
-    Saver {
-        store,
-        _timer: timer,
-    }
+    Saver { writer, timer }
 }
 
 impl Saver {
-    /// Write the last changes before the window closes. An equal file is not written again.
     pub(crate) fn finish(self, ui: &Desktop) {
-        if ui.get_storage_state() == super::generated::StorageState::Ready {
-            let _ = self.store.save_desktop(ui.prefs());
-        }
+        self.timer.stop();
+        let _ = self.writer.borrow_mut().finish(ui);
     }
 }
 
@@ -74,7 +54,7 @@ impl Saver {
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
     use super::*;
-    use bydlo_runtime::storage::{Language, Theme};
+    use bydlo_runtime::storage::{Language, Settings, Theme};
 
     // Called from the crate's only Slint test.
     pub(crate) fn changes_are_saved_and_restored() {
@@ -90,7 +70,16 @@ pub(crate) mod tests {
         ui.set_theme(2);
         ui.set_except_ru(true);
         ui.invoke_select_language(super::super::generated::Language::En);
+        let previous = store.clone();
+        let completed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = completed.clone();
+        saver.writer.borrow_mut().task = Some(std::thread::spawn(move || {
+            let saved = previous.save_desktop(Settings::default()).is_ok();
+            flag.store(true, std::sync::atomic::Ordering::Release);
+            saved.then(Settings::default)
+        }));
         saver.finish(&ui);
+        assert!(completed.load(std::sync::atomic::Ordering::Acquire));
         let saved = store.settings().unwrap();
         assert!(saved.bypass && !saved.device_mode);
         assert_eq!(
