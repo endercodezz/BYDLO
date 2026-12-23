@@ -27,7 +27,10 @@ impl Rules {
     pub(super) fn valid(&self) -> bool {
         // The Russian preset does not count against the user's own list.
         self.domains.len() <= MAX_DOMAINS + RUSSIAN.len()
-            && self.domains.iter().all(|d| crate::valid_domain(d))
+            // The parser writes lower case only.
+            && self.domains.iter().all(|d| {
+                crate::valid_domain(d) && !d.bytes().any(|b| b.is_ascii_uppercase())
+            })
             && self.apps.len() <= MAX_APPS
             && self.apps.iter().all(|a| valid_app(a))
             && self.dns.is_none_or(valid_dns)

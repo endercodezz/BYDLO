@@ -368,6 +368,11 @@ impl Profiles {
         self.0.iter().map(Arc::as_ref)
     }
 
+    /// The link of one profile, access key included. The caller warns the user first.
+    pub fn share_link(&self, index: usize) -> Option<bydlo_core::profile::Secret<String>> {
+        bydlo_core::share::link(self.0.get(index)?)
+    }
+
     /// Keep credentials and free-form transport settings out of UI labels.
     pub fn labels(&self) -> impl ExactSizeIterator<Item = (String, &'static str)> + '_ {
         self.0.iter().map(|entry| {

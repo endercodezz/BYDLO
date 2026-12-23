@@ -174,6 +174,10 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
     let mut refresh_subscriptions =
         import::scheduled_subscriptions(vpn.clone(), store.clone(), client);
     vpn.borrow_mut().log = log.clone();
+    let measured = vpn.clone();
+    ui.bind_latency(policy, log.clone(), move || {
+        measured.borrow().profiles.clone()
+    });
     let tg = tools::telegram(&ui, policy, store.clone(), log);
     let zap = tools::zapret(&ui);
     vpn::bind(&ui, policy, vpn.clone(), store.clone());

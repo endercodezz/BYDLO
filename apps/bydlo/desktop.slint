@@ -33,6 +33,9 @@ export enum Notice {
     report-copied,
     report-copy-failed,
     link-copied,
+    link-copy-failed,
+    link-unavailable,
+    link-too-long,
     proxy-recovery-required,
     proxy-unsupported,
     profile-limit,
@@ -405,7 +408,25 @@ export component Desktop inherits Window {
     callback profile-selected(int);
     in-out property <bool> connect-at-start;
     in-out property <bool> auto-update;
-    changed loading => { if root.loading { root.editing = -1; } }
+    changed loading => { if root.loading { root.editing = -1; root.sharing = -1; } }
+    // An open sheet refers to a row of the previous list.
+    changed profiles => { root.editing = -1; root.sharing = -1; }
+    /// Row whose link the user wants to share (#778). The sheet warns before it shows anything.
+    in-out property <int> sharing: -1;
+    in-out property <bool> share-picture;
+    in property <image> share-image;
+    callback share-link(int, bool);
+    callback share-closed();
+    changed sharing => { if root.sharing < 0 { root.share-closed(); } }
+    /// Results by row (#770): 0 none, milliseconds, -1 no answer, -2 not supported.
+    in property <[int]> latency;
+    in property <bool> latency-available;
+    in property <bool> checking;
+    in property <int> latency-round;
+    callback check-latency();
+    pure function latency-text(value: int) -> string {
+        return value > 0 ? @tr("{} ms", value) : value == -1 ? @tr("no answer") : value == -2 ? @tr("not supported") : "";
+    }
     private property <bool> expanded;
     private property <bool> tools-expanded;
     private property <bool> show-journal;
@@ -498,7 +519,7 @@ export component Desktop inherits Window {
     in property <int> skipped-count;
     out property <string> migration-summary: @tr("Copied: {}. Already present: {}. Skipped: {}.", migrated-count, existing-count, skipped-count);
     callback migrate-profiles();
-    out property <bool> can-drop-file: editing < 0 && !loading && !subscriptions-open && !login-open && !consent-open
+    out property <bool> can-drop-file: editing < 0 && sharing < 0 && !loading && !subscriptions-open && !login-open && !consent-open
         && helper-step == 0 && transfer-step == 0 && migration-step == MigrationStep.closed && !transfer-busy;
     in property <bool> share-available;
     callback share-transfer(string, bool);
@@ -593,6 +614,9 @@ export component Desktop inherits Window {
         if notice == Notice.report-copied { return @tr("Report copied."); }
         if notice == Notice.report-copy-failed { return @tr("Could not copy the report."); }
         if notice == Notice.link-copied { return @tr("Link copied."); }
+        if notice == Notice.link-copy-failed { return @tr("Could not copy the link."); }
+        if notice == Notice.link-unavailable { return @tr("This profile has settings that a link cannot carry. Use Settings → Transfer."); }
+        if notice == Notice.link-too-long { return @tr("The link is too long for a QR code. Copy it instead."); }
         if notice == Notice.proxy-recovery-required { return @tr("Network recovery required. Open Settings → Restore network."); }
         if notice == Notice.proxy-unsupported { return @tr("macOS uses PAC, automatic proxy discovery or proxy authentication. Turn off the system proxy in BYDLO to keep these settings."); }
         if notice == Notice.profile-limit { return @tr("Profile limit reached."); }
@@ -789,6 +813,13 @@ export component Desktop inherits Window {
                                 text: root.loading ? "…" : root.profiles.length; color: root.muted; font-size: 13px;
                                 vertical-alignment: center; horizontal-stretch: 1;
                             }
+                            if root.profiles.length > 0 && root.latency-available : Action {
+                                horizontal-stretch: 0;
+                                label: root.checking ? @tr("Stop") : @tr("TCP latency");
+                                ink: root.highlight;
+                                enabled: root.phase == Phase.idle && !root.loading;
+                                activate => { root.check-latency(); }
+                            }
                             add := Command {
                                 width: max(32px, Metrics.target); height: self.width;
                                 label: @tr("Import profiles");
@@ -849,6 +880,10 @@ export component Desktop inherits Window {
                             color: root.muted; wrap: word-wrap; vertical-stretch: 1; vertical-alignment: center;
                         }
                         if root.loading && root.profiles.length == 0 : Rectangle { vertical-stretch: 1; }
+                        if root.latency.length > 0 : Text {
+                            text: @tr("Time of a TCP connection to the server. It does not prove that the VPN works. Hysteria 2, TUIC and other UDP protocols cannot be checked.");
+                            color: root.muted; wrap: word-wrap; font-size: 12px;
+                        }
                         if root.profiles.length > 0 : ListView {
                             private property <int> current: root.selected;
                             init => { self.ensure-row-visible(self.current, ScrollBehavior.instant); }
@@ -862,7 +897,8 @@ export component Desktop inherits Window {
                                     enabled: root.phase == Phase.idle && !root.loading && root.editing < 0;
                                     background: root.selected == i ? root.ink.with-alpha(0.07) :
                                         self.hovered ? root.ink.with-alpha(0.05) : transparent;
-                                    label: profile.name + ", " + profile.protocol;
+                                    label: profile.name + ", " + profile.protocol
+                                        + (i < root.latency.length && root.latency[i] != 0 ? ", " + root.latency-text(root.latency[i]) : "");
                                     accessible-item-selectable: root.phase == Phase.idle;
                                     accessible-item-selected: root.selected == i;
                                     activate => { root.selected = i; root.profile-selected(i); }
@@ -872,6 +908,11 @@ export component Desktop inherits Window {
                                             text: profile.name; font-size: 16px; overflow: elide;
                                             font-weight: root.selected == i ? 600 : 400;
                                             color: root.ink; horizontal-stretch: 1; vertical-alignment: center;
+                                        }
+                                        if i < root.latency.length && root.latency[i] != 0 : Text {
+                                            text: root.latency-text(root.latency[i]);
+                                            color: root.latency[i] > 0 ? root.highlight : root.muted;
+                                            font-size: 13px; vertical-alignment: center;
                                         }
                                         Text {
                                             text: profile.protocol; color: root.muted; font-size: 13px;
@@ -1598,6 +1639,15 @@ export component Desktop inherits Window {
                     text: @tr("Disconnect before deleting this profile.");
                     color: root.muted; wrap: word-wrap;
                 }
+                if !root.confirm-delete && root.profiles[root.editing].protocol != "OpenVPN"
+                    && root.profiles[root.editing].protocol != "AmneziaWG" : Action {
+                    label: @tr("Link or QR code…"); ink: root.highlight;
+                    activate => {
+                        root.share-picture = false;
+                        root.sharing = root.editing;
+                        root.editing = -1;
+                    }
+                }
                 if !root.confirm-delete : Action {
                     label: @tr("Delete…"); ink: root.danger;
                     enabled: !root.editing-active;
@@ -1617,6 +1667,52 @@ export component Desktop inherits Window {
                             root.edit-profile(root.editing, root.draft-name, root.confirm-delete);
                             root.editing = -1;
                         }
+                    }
+                }
+            }
+        }
+    }
+    if root.sharing >= 0 && root.sharing < root.profiles.length : Rectangle {
+        x: 0px; y: 0px; width: root.width; height: root.height;
+        background: #000000.with-alpha(0.45);
+        TouchArea { }
+        Rectangle {
+            width: min(root.width - 32px, 400px);
+            height: share-sheet.preferred-height;
+            background: root.dark ? root.canvas.brighter(0.45) : #ffffff;
+            border-color: root.line; border-width: 1px; border-radius: 8px;
+            share-sheet := VerticalLayout {
+                padding: 18px; spacing: 12px;
+                Text {
+                    text: @tr("Share “{}”", root.profiles[root.sharing].name);
+                    color: root.ink; font-size: 16px; font-weight: 600; wrap: word-wrap;
+                }
+                Text {
+                    text: @tr("The link and the QR code contain the access key of this server. Anyone who gets them can use it. Other apps can read the clipboard.");
+                    color: root.danger; wrap: word-wrap; font-size: 13px;
+                }
+                if root.share-picture : Rectangle {
+                    height: 260px;
+                    Image {
+                        width: 260px; height: 260px;
+                        source: root.share-image; image-rendering: pixelated;
+                        accessible-role: image;
+                        accessible-label: @tr("QR code of the profile");
+                    }
+                }
+                if !root.share-picture : Action {
+                    label: @tr("Show QR code"); ink: root.highlight; outlined: true;
+                    activate => { root.share-link(root.sharing, true); }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Action {
+                        label: @tr("Close"); ink: root.ink;
+                        activate => { root.sharing = -1; }
+                    }
+                    Action {
+                        label: @tr("Copy link"); ink: root.highlight; outlined: true;
+                        activate => { root.share-link(root.sharing, false); }
                     }
                 }
             }

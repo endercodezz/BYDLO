@@ -3,13 +3,18 @@
 use super::generated::{AccentPreset, Desktop, Language, Notice, Phase, ProfileRow, StorageState};
 use bydlo_runtime::{
     color::{self, Rgb},
+    latency::{Cancel, Latency, Progress},
+    network::RequestLog,
     profiles::{ProfileEdit, ProfileError, Profiles},
+    safety::SafetyPolicy,
+    share,
     storage::{
         Accent, Language as AppLanguage, Loaded, Network, NetworkError, Settings, Store,
         StoreError, Theme, local_proxy,
     },
+    transfer::Secret,
 };
-use slint::ComponentHandle;
+use slint::{ComponentHandle, Model};
 use std::{
     rc::Rc,
     sync::{Arc, Mutex, PoisonError},
@@ -432,7 +437,129 @@ impl Desktop {
         });
     }
 
+    /// "TCP latency" (#770): only after a click, and the results belong to the list on screen.
+    pub(super) fn bind_latency(
+        &self,
+        policy: SafetyPolicy,
+        log: RequestLog,
+        current: impl Fn() -> Profiles + 'static,
+    ) {
+        self.set_latency_available(self.get_mock() || !self.get_safe());
+        let weak = self.as_weak();
+        let running = std::cell::RefCell::new(Cancel::default());
+        self.on_check_latency(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            running.borrow().cancel();
+            if ui.get_checking() {
+                ui.set_checking(false);
+                return;
+            }
+            if ui.get_phase() != Phase::Idle || ui.get_loading() {
+                return;
+            }
+            let profiles = current();
+            ui.clear_latency();
+            let rows = vec![0; profiles.labels().len()];
+            ui.set_latency(Rc::new(slint::VecModel::from(rows)).into());
+            ui.set_checking(true);
+            let round = ui.get_latency_round();
+            let cancel = Cancel::default();
+            running.replace(cancel.clone());
+            let (window, stop) = (ui.as_weak(), cancel.clone());
+            let started = profiles.check_latency(policy, log.clone(), cancel, move |progress| {
+                let stop = stop.clone();
+                let _ = window.upgrade_in_event_loop(move |ui| {
+                    // Another list, another check, or a connection that would distort the time.
+                    if ui.get_latency_round() != round || !ui.get_checking() {
+                        stop.cancel();
+                    } else if ui.get_phase() != Phase::Idle {
+                        stop.cancel();
+                        ui.set_checking(false);
+                    } else {
+                        ui.show_latency(progress);
+                    }
+                });
+            });
+            if !started {
+                ui.clear_latency();
+            }
+        });
+    }
+
+    fn clear_latency(&self) {
+        self.set_checking(false);
+        self.set_latency_round(self.get_latency_round().wrapping_add(1));
+        self.set_latency(Default::default());
+    }
+
+    fn forget_shared_image(&self) {
+        self.set_share_picture(false);
+        self.set_share_image(Default::default());
+    }
+
+    pub(super) fn show_latency(&self, progress: Progress) {
+        match progress {
+            Progress::Row(row, latency) => self.get_latency().set_row_data(
+                row,
+                match latency {
+                    Latency::Millis(ms) => ms as i32,
+                    Latency::NoAnswer => -1,
+                    Latency::Unsupported => -2,
+                },
+            ),
+            Progress::Finished => self.set_checking(false),
+        }
+    }
+
+    /// The dialog has warned the user about the access key (#778). `copy` returns false when
+    /// the clipboard is unavailable.
+    pub(super) fn bind_share(
+        &self,
+        current: impl Fn() -> Profiles + 'static,
+        copy: impl Fn(&Secret<String>) -> bool + 'static,
+    ) {
+        let weak = self.as_weak();
+        self.on_share_closed(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.forget_shared_image();
+            }
+        });
+        let weak = self.as_weak();
+        self.on_share_link(move |row, picture| {
+            let Some(ui) = weak.upgrade() else { return };
+            let link = usize::try_from(row)
+                .ok()
+                .and_then(|row| current().share_link(row));
+            let Some(link) = link else {
+                ui.set_sharing(-1);
+                ui.set_notice(Notice::LinkUnavailable);
+                return;
+            };
+            if picture {
+                match share::qr(&link) {
+                    Some(code) => {
+                        ui.set_share_image(qr_image(&code));
+                        ui.set_share_picture(true);
+                    }
+                    None => {
+                        ui.set_sharing(-1);
+                        ui.set_notice(Notice::LinkTooLong);
+                    }
+                }
+            } else {
+                ui.set_sharing(-1);
+                ui.set_notice(if copy(&link) {
+                    Notice::LinkCopied
+                } else {
+                    Notice::LinkCopyFailed
+                });
+            }
+        });
+    }
+
     pub(super) fn show_profiles(&self, profiles: &Profiles, index: usize) {
+        self.clear_latency();
+        self.forget_shared_image();
         let names = profiles
             .subscription_names()
             .map(slint::SharedString::from)
@@ -467,4 +594,23 @@ pub(super) fn profile_error(error: ProfileError) -> Notice {
         ProfileError::Recovery => Notice::ProfileRecoveryRequired,
         ProfileError::Store(_) => Notice::ProfileStorageFailed,
     }
+}
+
+/// One pixel per module with the light border that scanners need. The window scales it.
+fn qr_image(code: &share::Qr) -> slint::Image {
+    const QUIET: usize = 4;
+    let side = code.width + 2 * QUIET;
+    let mut pixels = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::new(side as u32, side as u32);
+    for (i, pixel) in pixels.make_mut_slice().iter_mut().enumerate() {
+        let (x, y) = ((i % side).checked_sub(QUIET), (i / side).checked_sub(QUIET));
+        let dark = match (x, y) {
+            (Some(x), Some(y)) if x < code.width && y < code.width => {
+                code.dark.expose()[y * code.width + x]
+            }
+            _ => false,
+        };
+        let level = if dark { 0 } else { 255 };
+        *pixel = slint::Rgb8Pixel::new(level, level, level);
+    }
+    slint::Image::from_rgb8(pixels)
 }

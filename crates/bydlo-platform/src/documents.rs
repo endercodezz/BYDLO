@@ -77,7 +77,7 @@ pub fn decode(reply: &[u8]) -> Option<Event> {
 }
 
 #[cfg(target_os = "android")]
-pub use bridge::{open, paste, save, save_theme, share, take};
+pub use bridge::{copy, open, paste, save, save_theme, share, take};
 
 #[cfg(target_os = "android")]
 mod bridge {
@@ -92,6 +92,10 @@ mod bridge {
     /// Read the text in the clipboard. The result arrives through [`take`].
     pub fn paste() -> Result<(), Unavailable> {
         crate::android::call(jni_str!("readClipboard"), &[]).map(drop)
+    }
+    /// Put an access key in the clipboard, hidden from its preview.
+    pub fn copy(text: &[u8]) -> Result<(), Unavailable> {
+        crate::android::call(jni_str!("writeClipboard"), text).map(drop)
     }
     /// Ask where to save `bytes` as `profiles.bydlo`. The result arrives through [`take`].
     pub fn save(bytes: &[u8]) -> Result<(), Unavailable> {

@@ -3,6 +3,7 @@ package org.bydlo.preview
 import android.Manifest
 import android.app.NativeActivity
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,6 +11,7 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.PersistableBundle
 import android.provider.OpenableColumns
 import android.system.Os
 import java.io.InputStream
@@ -89,6 +91,17 @@ class MainActivity : NativeActivity() {
             val text = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).text else null
             results.add(if (text == null) byteArrayOf(4) else opened(CONFIG, false, "", text.toString().toByteArray()))
         }
+        return ByteArray(0)
+    }
+
+    @Suppress("unused")
+    fun writeClipboard(text: ByteArray): ByteArray {
+        val clip = ClipData.newPlainText("BYDLO", String(text))
+        // ClipDescription.EXTRA_IS_SENSITIVE exists since API 33; older systems ignore the key.
+        clip.description.extras = PersistableBundle().apply {
+            putBoolean("android.content.extra.IS_SENSITIVE", true)
+        }
+        runOnUiThread { getSystemService(ClipboardManager::class.java).setPrimaryClip(clip) }
         return ByteArray(0)
     }
 

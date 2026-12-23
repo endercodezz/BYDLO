@@ -71,7 +71,7 @@ struct Entries {
 }
 
 impl RequestLog {
-    fn record(&self, purpose: Purpose, host: &str) {
+    pub(crate) fn record(&self, purpose: Purpose, host: &str) {
         let mut entries = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if entries.requests.len() == 256 {
             entries.requests.pop_front();

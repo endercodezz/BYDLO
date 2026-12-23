@@ -8,6 +8,7 @@ use bydlo_runtime::{
     recovery::{self, Report, Resource},
     safety::SafetyPolicy,
     storage::Store,
+    transfer::Secret,
 };
 use slint::ComponentHandle;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -28,23 +29,20 @@ pub(super) fn bind(ui: &Desktop, policy: SafetyPolicy, state: Rc<RefCell<Vpn>>, 
         );
         ui.set_diagnostic_text(report.into());
     });
+    let source = state.clone();
+    ui.bind_share(
+        move || source.borrow().profiles.clone(),
+        copier(|clipboard, link: &Secret<String>| private(clipboard.set()).text(link.expose())),
+    );
     let weak = ui.as_weak();
-    // On Linux the clipboard owner must stay alive after setting the selection.
-    let clipboard = RefCell::new(None);
+    let copy = copier(|clipboard, text: &str| clipboard.set_text(text));
     ui.on_copy_report(move || {
         let Some(ui) = weak.upgrade() else { return };
         let text = ui.get_diagnostic_text();
         if text.is_empty() {
             return;
         }
-        let mut clipboard = clipboard.borrow_mut();
-        if clipboard.is_none() {
-            *clipboard = arboard::Clipboard::new().ok();
-        }
-        let copied = clipboard
-            .as_mut()
-            .is_some_and(|c| c.set_text(text.to_string()).is_ok());
-        ui.set_notice(if copied {
+        ui.set_notice(if copy(&text) {
             Notice::ReportCopied
         } else {
             Notice::ReportCopyFailed
@@ -60,6 +58,41 @@ pub(super) fn bind(ui: &Desktop, policy: SafetyPolicy, state: Rc<RefCell<Vpn>>, 
             }
         }
     });
+}
+
+/// On Linux the clipboard owner must stay alive after setting the selection.
+fn copier<T: ?Sized>(
+    set: impl Fn(&mut arboard::Clipboard, &T) -> Result<(), arboard::Error>,
+) -> impl Fn(&T) -> bool {
+    let clipboard = RefCell::new(None);
+    move |text| {
+        let mut clipboard = clipboard.borrow_mut();
+        if clipboard.is_none() {
+            *clipboard = arboard::Clipboard::new().ok();
+        }
+        clipboard.as_mut().is_some_and(|c| set(c, text).is_ok())
+    }
+}
+
+/// Ask clipboard managers and cloud synchronization to leave an access key alone.
+fn private(set: arboard::Set<'_>) -> arboard::Set<'_> {
+    #[cfg(windows)]
+    {
+        use arboard::SetExtWindows;
+        set.exclude_from_monitoring()
+            .exclude_from_cloud()
+            .exclude_from_history()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use arboard::SetExtLinux;
+        set.exclude_from_history()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use arboard::SetExtApple;
+        set.exclude_from_history()
+    }
 }
 
 /// "Connect at launch" (#772): once, after the profiles are loaded and the network of an

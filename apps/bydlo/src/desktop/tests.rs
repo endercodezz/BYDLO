@@ -560,6 +560,47 @@ fn mock_desktop_session() {
         assert!(vpn.session.is_none() && vpn.previous.is_none());
         assert_eq!(ui.menu().labels[1], "Подключить");
     }
+    // #770: results belong to rows, a new list forgets them, and Stop is immediate.
+    use bydlo_runtime::latency::{Latency, Progress};
+    let list = vpn.profiles.clone();
+    ui.bind_latency(policy, RequestLog::default(), move || list.clone());
+    assert!(ui.get_latency_available());
+    ui.invoke_check_latency();
+    assert!(ui.get_checking());
+    ui.show_latency(Progress::Row(0, Latency::Millis(42)));
+    ui.show_latency(Progress::Row(1, Latency::NoAnswer));
+    ui.show_latency(Progress::Row(2, Latency::Unsupported));
+    let results = |ui: &Desktop| slint::Model::iter(&ui.get_latency()).collect::<Vec<_>>();
+    assert_eq!(results(&ui)[..4], [42, -1, -2, 0]);
+    snapshot(&ui, 45, 820., 580.);
+    ui.invoke_check_latency();
+    assert!(!ui.get_checking());
+    ui.show_profiles(&vpn.profiles, 0);
+    assert!(results(&ui).is_empty());
+    // #778: the clipboard is written only by "Copy link", and closing forgets the picture.
+    let copied = Rc::new(RefCell::new(Vec::new()));
+    let (list, clipboard) = (vpn.profiles.clone(), copied.clone());
+    ui.bind_share(
+        move || list.clone(),
+        move |link| {
+            clipboard.borrow_mut().push(link.expose().clone());
+            true
+        },
+    );
+    ui.set_sharing(0);
+    assert!(!ui.get_can_drop_file());
+    ui.invoke_share_link(0, true);
+    assert!(ui.get_share_picture() && copied.borrow().is_empty());
+    let side = ui.get_share_image().size();
+    assert!(side.width == side.height && side.width > 8);
+    snapshot(&ui, 46, 380., 640.);
+    ui.invoke_share_link(0, false);
+    assert_eq!(ui.get_sharing(), -1);
+    assert_eq!(ui.get_notice(), Notice::LinkCopied);
+    assert_eq!(*copied.borrow(), ["socks://example.org:1080#Helsinki"]);
+    slint::platform::update_timers_and_animations();
+    assert!(!ui.get_share_picture());
+    ui.set_notice(Notice::None);
     let key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
     let conf = format!(
         "[Interface]\nPrivateKey={key}\nAddress=10.8.0.2/32\nJc=3\n[Peer]\nPublicKey={key}\nEndpoint=vpn.example.org:51820\nAllowedIPs=0.0.0.0/0\n"

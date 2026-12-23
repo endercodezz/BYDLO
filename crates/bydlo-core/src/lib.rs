@@ -22,6 +22,7 @@ pub mod openvpn;
 pub mod profile;
 pub mod redaction;
 pub mod secret_json;
+pub mod share;
 pub mod transfer;
 pub mod tunnel_import;
 pub mod zapret;
