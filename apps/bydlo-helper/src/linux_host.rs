@@ -4,11 +4,12 @@
 //! `BYDLO_SAFE_DEV=1` cannot change anything even through a misconfigured caller.
 use bydlo_core::profile::Secret;
 use bydlo_helper::{
+    cancel,
     linux_net::{Cidr, DnsMode, Family, LinkDns, MAX_RESOLV_CONF, Net, Route, Rule, System},
     linux_tun::{Environment, Launcher, Linux, POLICY, vpn},
     network::Network,
 };
-use bydlo_ipc::TunEngine;
+use bydlo_ipc::{TunEngine, limits};
 use bydlo_runtime::{
     components::{Id, Package},
     safety::{GuardedAction, SafetyPolicy, ensure_process_allows},
@@ -181,12 +182,11 @@ impl Launcher for Host {
             if child.try_wait()?.is_none() {
                 use rustix::process::{Pid, Signal, kill_process};
                 let _ = kill_process(Pid::from_child(&child), Signal::TERM);
-                // Within the runtime's 5 s stop limit, including the link check afterwards.
-                if !exited(&mut child, Duration::from_millis(1500))? {
+                if !exited(&mut child, limits::GRACEFUL_EXIT)? {
                     child.kill()?;
                 }
             }
-            if !exited(&mut child, Duration::from_secs(1))? {
+            if !exited(&mut child, limits::KILLED_EXIT)? {
                 return Err(io::ErrorKind::TimedOut.into());
             }
         }
@@ -270,8 +270,9 @@ impl Host {
         pid: rustix::process::Pid,
         connect: impl Fn() -> io::Result<UnixStream>,
     ) -> io::Result<UnixStream> {
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + limits::CONTROL_CHANNEL;
         while Instant::now() < deadline {
+            cancel::check()?;
             if self.exited()? {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
@@ -363,8 +364,7 @@ impl Host {
             .as_mut()
             .ok_or(io::ErrorKind::BrokenPipe)?
             .control = Some(reader);
-        rx.recv_timeout(Duration::from_secs(10))
-            .map_err(|_| io::ErrorKind::TimedOut)?
+        cancel::receive(&rx, limits::OPENVPN_CONNECT)?
     }
 }
 

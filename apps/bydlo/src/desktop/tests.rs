@@ -142,6 +142,24 @@ fn mock_desktop_session() {
         ui.set_profiles(rows(protocol));
         assert!(ui.get_device_active(), "{protocol} is device-only");
     }
+    // The user's own JSON stays a local proxy, also when the default is "whole device".
+    ui.set_device_mode_available(true);
+    ui.set_device_mode(true);
+    for protocol in ["sing-box JSON", "Xray JSON"] {
+        ui.set_profiles(rows(protocol));
+        assert!(!ui.get_device_active(), "{protocol} is proxy-only");
+    }
+    ui.set_device_mode(false);
+    // #784: a chosen engine file is saved, and an empty one means the bundled engine.
+    ui.set_own_xray("/opt/xray".into());
+    let paths = ui.prefs().engine_paths;
+    assert_eq!(
+        (paths.sing_box, paths.xray),
+        (None, Some("/opt/xray".into()))
+    );
+    ui.show_settings(&Settings::default()).unwrap();
+    assert!(ui.get_own_xray().is_empty());
+    ui.show_settings(&imported).unwrap();
     ui.set_profiles(rows("VLESS"));
     ui.set_device_mode_available(false);
     ui.set_device_mode(true);
@@ -153,6 +171,25 @@ fn mock_desktop_session() {
     assert!(ui.get_connection_error());
     ui.set_notice(Notice::VersionMismatch);
     assert!(ui.get_connection_error());
+    ui.set_notice(Notice::None);
+    // #773, #785: a bad value is named and nothing changes; a good one reaches every label.
+    assert_eq!(ui.get_local_proxy(), "127.0.0.1:10808");
+    ui.set_draft_port("80".into());
+    ui.set_draft_domains("bank.example".into());
+    ui.invoke_save_network();
+    assert_eq!(ui.get_notice(), Notice::InvalidPort);
+    assert_eq!(ui.prefs().network, Default::default());
+    ui.set_draft_port("2080".into());
+    ui.set_draft_dns("localhost".into());
+    ui.invoke_save_network();
+    assert_eq!(ui.get_notice(), Notice::InvalidDns);
+    ui.set_draft_dns("9.9.9.9".into());
+    ui.invoke_save_network();
+    assert_eq!(ui.get_notice(), Notice::NetworkSaved);
+    assert_eq!(ui.get_local_proxy(), "127.0.0.1:2080");
+    let saved = ui.prefs();
+    assert!(saved.network.domains.contains("bank.example"));
+    assert_eq!(saved.network.dns, Some([9, 9, 9, 9].into()));
     ui.set_notice(Notice::None);
     // Every engine of this platform is listed with its version and license, never a URL.
     let rows = super::components::rows();
@@ -541,6 +578,47 @@ fn mock_desktop_session() {
         assert!(vpn.session.is_none() && vpn.previous.is_none());
         assert_eq!(ui.menu().labels[1], "Подключить");
     }
+    // #770: results belong to rows, a new list forgets them, and Stop is immediate.
+    use bydlo_runtime::latency::{Latency, Progress};
+    let list = vpn.profiles.clone();
+    ui.bind_latency(policy, RequestLog::default(), move || list.clone());
+    assert!(ui.get_latency_available());
+    ui.invoke_check_latency();
+    assert!(ui.get_checking());
+    ui.show_latency(Progress::Row(0, Latency::Millis(42)));
+    ui.show_latency(Progress::Row(1, Latency::NoAnswer));
+    ui.show_latency(Progress::Row(2, Latency::Unsupported));
+    let results = |ui: &Desktop| slint::Model::iter(&ui.get_latency()).collect::<Vec<_>>();
+    assert_eq!(results(&ui)[..4], [42, -1, -2, 0]);
+    snapshot(&ui, 45, 820., 580.);
+    ui.invoke_check_latency();
+    assert!(!ui.get_checking());
+    ui.show_profiles(&vpn.profiles, 0);
+    assert!(results(&ui).is_empty());
+    // #778: the clipboard is written only by "Copy link", and closing forgets the picture.
+    let copied = Rc::new(RefCell::new(Vec::new()));
+    let (list, clipboard) = (vpn.profiles.clone(), copied.clone());
+    ui.bind_share(
+        move || list.clone(),
+        move |link| {
+            clipboard.borrow_mut().push(link.expose().clone());
+            true
+        },
+    );
+    ui.set_sharing(0);
+    assert!(!ui.get_can_drop_file());
+    ui.invoke_share_link(0, true);
+    assert!(ui.get_share_picture() && copied.borrow().is_empty());
+    let side = ui.get_share_image().size();
+    assert!(side.width == side.height && side.width > 8);
+    snapshot(&ui, 46, 380., 640.);
+    ui.invoke_share_link(0, false);
+    assert_eq!(ui.get_sharing(), -1);
+    assert_eq!(ui.get_notice(), Notice::LinkCopied);
+    assert_eq!(*copied.borrow(), ["socks://example.org:1080#Helsinki"]);
+    slint::platform::update_timers_and_animations();
+    assert!(!ui.get_share_picture());
+    ui.set_notice(Notice::None);
     let key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
     let conf = format!(
         "[Interface]\nPrivateKey={key}\nAddress=10.8.0.2/32\nJc=3\n[Peer]\nPublicKey={key}\nEndpoint=vpn.example.org:51820\nAllowedIPs=0.0.0.0/0\n"

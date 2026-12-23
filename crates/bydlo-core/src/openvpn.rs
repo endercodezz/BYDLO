@@ -13,6 +13,7 @@ use crate::{
 };
 use std::{fmt::Write as _, net::IpAddr, num::NonZeroU16};
 use thiserror::Error;
+use zeroize::Zeroizing;
 
 /// Largest accepted configuration, including inline key material.
 pub use crate::limits::OPENVPN_BYTES as MAX_INPUT;
@@ -71,9 +72,6 @@ impl Proto {
             Self::Tcp6 => "tcp6-client",
         }
     }
-    pub fn is_tcp(self) -> bool {
-        matches!(self, Self::Tcp | Self::Tcp4 | Self::Tcp6)
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -126,13 +124,14 @@ impl Block {
     }
 }
 
-/// Non-secret part of a configuration. Safe to show and to store in public state.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Summary {
-    pub remotes: Vec<Remote>,
-    pub proto: Proto,
-    pub login: bool,
-    pub client_certificate: bool,
+/// Non-secret part of a configuration.
+#[cfg(test)]
+#[derive(Debug)]
+struct Summary {
+    remotes: Vec<Remote>,
+    proto: Proto,
+    login: bool,
+    client_certificate: bool,
 }
 
 /// A validated configuration. Holds key material, so it has no `Debug` output.
@@ -360,9 +359,11 @@ fn directive(args: &[&str], line: usize) -> Result<Option<String>, Error> {
 }
 
 /// Body of one inline block: armored sections only. Text outside the armor is dropped.
-fn armored(block: Block, lines: &[&str], line: usize) -> Result<String, Error> {
+fn armored(block: Block, lines: &[&str], line: usize) -> Result<Secret<String>, Error> {
     let err = Error::Block(line);
-    let mut out = String::new();
+    // Large enough for the whole body: a growing buffer would leave copies behind.
+    let size = lines.iter().map(|l| l.len() + 1).sum();
+    let mut out = Zeroizing::new(String::with_capacity(size));
     let mut open: Option<&str> = None;
     for raw in lines {
         let l = raw.trim();
@@ -405,7 +406,7 @@ fn armored(block: Block, lines: &[&str], line: usize) -> Result<String, Error> {
     if open.is_some() || out.is_empty() {
         return Err(err);
     }
-    Ok(out)
+    Ok(Secret::new(std::mem::take(&mut *out)))
 }
 
 fn login_value(s: &str) -> bool {
@@ -498,9 +499,7 @@ pub fn parse(input: &str) -> Result<Config, Error> {
             if config.blocks.iter().any(|(b, _)| *b == block) {
                 return Err(Error::Block(line));
             }
-            config
-                .blocks
-                .push((block, Secret::new(armored(block, body, line)?)));
+            config.blocks.push((block, armored(block, body, line)?));
             continue;
         }
         if first.starts_with('<') || first.starts_with("--") {
@@ -593,7 +592,8 @@ impl Config {
         }
         Ok(())
     }
-    pub fn summary(&self) -> Summary {
+    #[cfg(test)]
+    fn summary(&self) -> Summary {
         Summary {
             remotes: self.remotes.clone(),
             proto: self.proto,
@@ -638,7 +638,26 @@ impl Config {
 
     /// Canonical text: allow-listed directives and inline blocks only. [`parse`] accepts it again.
     pub fn render(&self) -> Secret<String> {
-        let mut out = String::from("client\ndev tun\n");
+        // Allocate once. Growing would leave copies of the keys in freed memory.
+        let size = 256
+            + self
+                .remotes
+                .iter()
+                .map(|r| r.host.len() + 32)
+                .sum::<usize>()
+            + self.options.iter().map(|o| o.len() + 1).sum::<usize>()
+            + self
+                .blocks
+                .iter()
+                .map(|(_, b)| b.expose().len() + 40)
+                .sum::<usize>()
+            + self
+                .credentials
+                .iter()
+                .map(|(user, password)| user.expose().len() + password.expose().len() + 40)
+                .sum::<usize>();
+        let mut out = String::with_capacity(size);
+        out.push_str("client\ndev tun\n");
         let _ = writeln!(out, "proto {}", self.proto.as_str());
         for remote in &self.remotes {
             let _ = write!(out, "remote {} {}", remote.host, remote.port);
@@ -687,7 +706,9 @@ impl Config {
         if self.needs_credentials() {
             return Err(Error::Missing("login"));
         }
-        let mut out = self.render().expose().clone();
+        let base = self.render();
+        let mut out = String::with_capacity(base.expose().len() + adapter.len() + 128);
+        out.push_str(base.expose());
         let _ = write!(
             out,
             "windows-driver ovpn-dco\ndev-node {adapter}\nscript-security 1\nverb 3\n\

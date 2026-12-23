@@ -75,12 +75,12 @@ impl<K: KeyStore> Vault<K> {
         let bytes = fs::read(&self.path).map_err(|_| VaultError::Io)?;
         Self::decrypt(&self.cipher(false)?, &bytes).map(Secret::new)
     }
-    pub fn write(&self, data: &Secret<impl AsRef<[u8]>>) -> Result<(), VaultError> {
+    pub fn write(&self, data: &Secret<impl AsRef<[u8]> + Zeroize>) -> Result<(), VaultError> {
         let _lock = crate::storage::writer_lock(self.path.parent().ok_or(VaultError::Io)?)
             .map_err(|_| VaultError::Io)?;
         self.write_locked(data)
     }
-    fn write_locked(&self, data: &Secret<impl AsRef<[u8]>>) -> Result<(), VaultError> {
+    fn write_locked(&self, data: &Secret<impl AsRef<[u8]> + Zeroize>) -> Result<(), VaultError> {
         let old = match fs::read(&self.path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -115,6 +115,7 @@ enum Auth {
     Tuic(String, String),
     OpenVpn(String),
     AmneziaWg(String),
+    Custom(String),
 }
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -131,9 +132,11 @@ impl Drop for Record {
                 a.zeroize();
                 b.zeroize()
             }
-            Auth::Password(s) | Auth::Uuid(s) | Auth::OpenVpn(s) | Auth::AmneziaWg(s) => {
-                s.zeroize()
-            }
+            Auth::Password(s)
+            | Auth::Uuid(s)
+            | Auth::OpenVpn(s)
+            | Auth::AmneziaWg(s)
+            | Auth::Custom(s) => s.zeroize(),
         }
         for (k, v) in &mut self.options {
             k.zeroize();
@@ -155,6 +158,7 @@ impl Record {
             }
             Credentials::AmneziaWg(config) => Auth::AmneziaWg(config.expose().clone()),
             Credentials::OpenVpn(config) => Auth::OpenVpn(config.expose().clone()),
+            Credentials::Custom(config) => Auth::Custom(config.expose().clone()),
         };
         let mut binding = input.profile.clone();
         binding.name = None;
@@ -187,6 +191,7 @@ impl Record {
             },
             Auth::AmneziaWg(config) => Credentials::AmneziaWg(Secret::new(config.clone())),
             Auth::OpenVpn(config) => Credentials::OpenVpn(Secret::new(config.clone())),
+            Auth::Custom(config) => Credentials::Custom(Secret::new(config.clone())),
         };
         Ok(ImportedProfile {
             profile: profile.clone(),
@@ -436,14 +441,13 @@ impl<K: KeyStore> Vault<K> {
     }
 
     fn save_records(&self, data: &Profiles) -> Result<(), VaultError> {
-        let mut bytes = Zeroizing::new(Vec::new());
-        serde_json::to_writer(&mut *bytes, data).map_err(|_| VaultError::Invalid)?;
+        let bytes = bydlo_core::secret_json::to_vec(data).map_err(|_| VaultError::Invalid)?;
         self.write_locked(&Secret::new(bytes))
     }
 
-    /// Insert before publishing the public state. Never replace an existing ID:
-    /// recovery of state.bak must still refer to the original credentials.
-    pub fn insert_profile(
+    /// One profile with a chosen ID. The application adds profiles in batches.
+    #[cfg(test)]
+    pub(crate) fn insert_profile(
         &self,
         id: String,
         input: ImportedProfile,
@@ -474,5 +478,73 @@ impl Profiles {
             id,
             profile: input.profile.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{State, Store};
+    use bydlo_core::{import::parse_link, redaction::engine_event};
+    use bydlo_platform::KeyringUnavailable;
+
+    struct FixedKey;
+    impl KeyStore for FixedKey {
+        fn load(&self) -> Result<Option<Vec<u8>>, KeyringUnavailable> {
+            Ok(Some(vec![7; 32]))
+        }
+        fn save(&self, _: &[u8]) -> Result<(), KeyringUnavailable> {
+            Err(KeyringUnavailable)
+        }
+    }
+
+    #[test]
+    fn encrypted_profiles_are_bound_to_their_original_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().into());
+        let vault = Vault::new(&store, FixedKey);
+        let import = || {
+            parse_link("trojan://not-for-logs@example.org:443?type=ws&path=private-path").unwrap()
+        };
+        let mut saved = vault.insert_profile("a".into(), import()).unwrap();
+        let other = vault
+            .insert_profile(
+                "b".into(),
+                parse_link("https://user:other-secret@example.com:443").unwrap(),
+            )
+            .unwrap();
+        assert!(vault.insert_profile("a".into(), import()).is_err());
+        saved.profile.name = Some("Renamed".into());
+        let restored = vault.unlock_profile(&saved).unwrap();
+        let config = bydlo_core::generate::generate(
+            bydlo_core::engine::Engine::SingBox,
+            &restored,
+            bydlo_core::generate::Mode::Tun,
+            bydlo_core::generate::Routing::All,
+        )
+        .unwrap();
+        for s in ["not-for-logs", "private-path"] {
+            assert!(config.expose().contains(s));
+            let mut events = config.expose().lines().map(|line| engine_event(line, &[]));
+            assert!(events.all(|event| !format!("{event:?}").contains(s)));
+        }
+        assert!(vault.unlock_profile(&other).is_ok());
+        saved.profile.host = "changed.example.org".into();
+        assert!(matches!(
+            vault.unlock_profile(&saved),
+            Err(VaultError::Invalid)
+        ));
+        store
+            .save(&State {
+                profiles: vec![saved, other],
+                ..Default::default()
+            })
+            .unwrap();
+        for file in ["secrets.bin", "state.json"] {
+            let bytes = fs::read(dir.path().join(file)).unwrap();
+            for s in ["not-for-logs", "private-path", "other-secret"] {
+                assert!(!String::from_utf8_lossy(&bytes).contains(s))
+            }
+        }
     }
 }

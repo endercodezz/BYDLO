@@ -10,9 +10,10 @@ use bydlo_core::{
 use bydlo_helper::awg::Os as _;
 use bydlo_helper::{
     awg::{self, Awg, Step},
+    cancel,
     network::{Network, Platform},
 };
-use bydlo_ipc::{Config, Refusal, TunEngine};
+use bydlo_ipc::{Config, Refusal, TunEngine, limits};
 use bydlo_runtime::{
     components::{Id, Package},
     recovery::{Backend, Resource},
@@ -159,7 +160,7 @@ fn xray_plan(config: &Config, session: u64, uplink: &str) -> Result<Adapter, Ref
 
 // The adapter is the unit of rollback: it owns every address, route and DNS
 // setting below. Split defaults leave the original default routes untouched.
-fn configure_xray(os: &mut impl Device, session: u64) -> io::Result<()> {
+fn configure_xray(os: &mut impl Device, session: u64, dns: std::net::Ipv4Addr) -> io::Result<()> {
     let addresses = [
         Prefix {
             ip: [172, 19, 0, 1].into(),
@@ -188,12 +189,7 @@ fn configure_xray(os: &mut impl Device, session: u64) -> io::Result<()> {
             bits: 1,
         },
     ];
-    os.configure(
-        &awg::adapter(session),
-        &addresses,
-        &routes,
-        &[generate::DEVICE_DNS.into()],
-    )
+    os.configure(&awg::adapter(session), &addresses, &routes, &[dns.into()])
 }
 
 trait Device {
@@ -218,9 +214,13 @@ fn replace_device(os: &mut impl Device, expected: &Adapter, desired: &Adapter) -
         return Ok(false);
     }
     let config = desired.config.take().ok_or(io::ErrorKind::InvalidData)?;
+    let dns = match desired.kind {
+        Kind::Xray => Some(generate::device_dns(&config).map_err(io::Error::other)?),
+        _ => None,
+    };
     os.start(desired.session, desired.kind, config)?;
-    if desired.kind == Kind::Xray {
-        configure_xray(os, desired.session)?;
+    if let Some(dns) = dns {
+        configure_xray(os, desired.session, dns)?;
     }
     Ok(true)
 }
@@ -432,7 +432,7 @@ impl Device for Windows {
                 if let Some(mut control) = job.control.take() {
                     // Give OpenVPN time to restore its routes before the job fallback.
                     let _ = control.write_all(b"signal SIGTERM\n");
-                    let until = Instant::now() + Duration::from_secs(1);
+                    let until = Instant::now() + limits::GRACEFUL_EXIT;
                     while Instant::now() < until && job.child.try_wait()?.is_none() {
                         std::thread::sleep(Duration::from_millis(25));
                     }
@@ -441,7 +441,7 @@ impl Device for Windows {
                     job.child.start_kill()?;
                 }
             }
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + limits::KILLED_EXIT;
             while job.child.try_wait()?.is_none() {
                 if Instant::now() >= deadline {
                     return Err(io::ErrorKind::TimedOut.into());
@@ -454,7 +454,7 @@ impl Device for Windows {
             // The dedicated adapter outlives sessions; the process tree is gone.
             return Ok(());
         }
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = Instant::now() + limits::LINK_DOWN;
         while present(expected.session)? {
             if Instant::now() >= deadline {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -500,9 +500,10 @@ impl Device for Windows {
         // Bound pipe writes even if the child dies or never reads its input.
         let writer = std::thread::Builder::new()
             .spawn(move || input.write_all(config.expose().as_bytes()))?;
-        let deadline = Instant::now() + Duration::from_secs(6);
+        let deadline = Instant::now() + limits::LINK_UP;
         let job = self.running.as_mut().ok_or(io::ErrorKind::NotFound)?;
         loop {
+            cancel::check()?;
             if job.child.try_wait()?.is_some() {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }

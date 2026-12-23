@@ -1,6 +1,14 @@
 use super::*;
 use bydlo_core::zapret::{GameFilter, Strategy};
 
+fn read_frame<T: DeserializeOwned>(input: &mut impl io::Read) -> Result<T, FrameError> {
+    let mut header = [0; 4];
+    input.read_exact(&mut header)?;
+    let mut body = vec![0; body_len(header)?];
+    input.read_exact(&mut body)?;
+    decode(&body)
+}
+
 fn round_trip(request: &Request) -> Request {
     let frame = encode(request).unwrap();
     read_frame(&mut frame.as_slice()).unwrap()

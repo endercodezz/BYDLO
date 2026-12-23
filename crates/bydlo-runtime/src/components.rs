@@ -46,12 +46,14 @@ struct Release {
     version: Option<String>,
     /// Built from pinned sources by the release workflow (ADR-0011), never downloaded:
     /// the asset URL only names the file inside the release archive.
+    #[cfg(test)]
     #[serde(default)]
     build: Option<String>,
     assets: BTreeMap<String, Asset>,
 }
 #[derive(Debug, Deserialize)]
 struct Asset {
+    #[cfg(test)]
     build: Option<String>,
     url: String,
     size: u64,
@@ -120,6 +122,7 @@ pub struct Package {
     license: String,
     asset: Asset,
     platform: String,
+    #[cfg(test)]
     built: bool,
 }
 
@@ -204,6 +207,7 @@ impl Package {
             id,
             version,
             license: release.license,
+            #[cfg(test)]
             built: release.build.is_some() || asset.build.is_some(),
             asset,
             platform,
@@ -230,7 +234,8 @@ impl Package {
         &self.asset.sha256
     }
     /// Built by the release workflow and shipped only inside the release archive.
-    pub fn is_built(&self) -> bool {
+    #[cfg(test)]
+    fn is_built(&self) -> bool {
         self.built
     }
     pub fn filename(&self) -> &str {

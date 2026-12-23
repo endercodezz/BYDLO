@@ -9,7 +9,11 @@ use bydlo_core::{
     generate::{AmneziaWg, Prefix},
     profile::Secret,
 };
-use bydlo_helper::awg::{Bypass, Os, read_set_reply, set_request};
+use bydlo_helper::{
+    awg::{Bypass, Os, read_set_reply, set_request},
+    cancel,
+};
+use bydlo_ipc::limits;
 use bydlo_runtime::{
     components::{Id, Package},
     safety::{GuardedAction, ensure_process_allows},
@@ -354,8 +358,9 @@ impl Os for WindowsAwg {
             child,
             _files: files,
         });
-        let deadline = Instant::now() + Duration::from_secs(6);
+        let deadline = Instant::now() + limits::LINK_UP;
         loop {
+            cancel::check()?;
             if self.exited() {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
@@ -380,9 +385,7 @@ impl Os for WindowsAwg {
                 .and_then(|()| read_set_reply(pipe));
             let _ = done.send(exchange);
         })?;
-        result
-            .recv_timeout(Duration::from_secs(3))
-            .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))?
+        cancel::receive(&result, Duration::from_secs(3))?
     }
     fn configure(&mut self, name: &str, device: &AmneziaWg) -> io::Result<()> {
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;
@@ -402,7 +405,7 @@ impl Os for WindowsAwg {
             if job.child.try_wait()?.is_none() {
                 job.child.start_kill()?;
             }
-            let deadline = Instant::now() + Duration::from_secs(2);
+            let deadline = Instant::now() + limits::KILLED_EXIT;
             while job.child.try_wait()?.is_none() {
                 if Instant::now() >= deadline {
                     return Err(io::ErrorKind::TimedOut.into());
@@ -411,7 +414,7 @@ impl Os for WindowsAwg {
             }
             self.running.take();
         }
-        let deadline = Instant::now() + Duration::from_secs(1);
+        let deadline = Instant::now() + limits::LINK_DOWN;
         while luid(name)?.is_some() {
             if Instant::now() >= deadline {
                 return Err(io::ErrorKind::TimedOut.into());

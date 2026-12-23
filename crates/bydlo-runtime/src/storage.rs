@@ -1,12 +1,16 @@
 //! Versioned public state. Recovery is explicit and preserves the damaged original.
 use bydlo_core::{
     color::{self, Rgb},
+    generate::{self, Rules},
     profile::Profile,
 };
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeSet,
     fs,
     io::{self, Write},
+    net::{Ipv4Addr, SocketAddrV4},
+    num::NonZeroU16,
     path::{Path, PathBuf},
 };
 use thiserror::Error;
@@ -85,6 +89,18 @@ pub struct Settings {
     /// "Whole device" (TUN through the helper) for sing-box and Xray profiles (#702).
     #[serde(default)]
     pub device_mode: bool,
+    /// Stable ID of the profile the user chose last. Cleared together with that profile, so
+    /// nothing connects to a server that nobody chose (#772).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected: Option<String>,
+    #[serde(default)]
+    pub connect_at_start: bool,
+    /// Settings → Advanced. Absent while everything has its default value.
+    #[serde(default, skip_serializing_if = "Network::is_default")]
+    pub network: Network,
+    /// Settings → Advanced: engine files that the user chose instead of the bundled ones.
+    #[serde(default, skip_serializing_if = "EnginePaths::is_default")]
+    pub engine_paths: EnginePaths,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telegram_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,9 +119,121 @@ pub struct AndroidOptions {
     pub disable_xray: bool,
     pub disable_awg: bool,
     pub excluded_apps: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy_port: Option<NonZeroU16>,
+}
+
+/// Desktop only (ADR-0013). Text, because the state file cannot hold other paths.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EnginePaths {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sing_box: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub xray: Option<String>,
+}
+impl EnginePaths {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// User choices for the local proxy, DNS and exclusions (#773, #785).
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Network {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy_port: Option<NonZeroU16>,
+    /// DNS server of "whole device" mode.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns: Option<Ipv4Addr>,
+    /// Domain suffixes outside the VPN.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub domains: BTreeSet<String>,
+    /// Program file names outside the VPN, device mode with sing-box only.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub apps: BTreeSet<String>,
+}
+
+#[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
+pub enum NetworkError {
+    #[error("invalid local port")]
+    Port,
+    #[error("invalid DNS server")]
+    Dns,
+    #[error("invalid domain list")]
+    Domains,
+    #[error("invalid program list")]
+    Apps,
+}
+
+impl Network {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Text typed by the user. An empty field means the default value.
+    pub fn parse(port: &str, dns: &str, domains: &str, apps: &str) -> Result<Self, NetworkError> {
+        let port = port.trim();
+        let proxy_port = if port.is_empty() {
+            None
+        } else {
+            let digits = port.bytes().all(|b| b.is_ascii_digit());
+            let number = port.parse::<NonZeroU16>().ok();
+            Some(
+                number
+                    .filter(|p| digits && p.get() >= 1024)
+                    .ok_or(NetworkError::Port)?,
+            )
+        };
+        Ok(Self {
+            proxy_port,
+            dns: generate::parse_dns(dns).ok_or(NetworkError::Dns)?,
+            domains: generate::parse_domains(domains).ok_or(NetworkError::Domains)?,
+            apps: generate::parse_apps(apps).ok_or(NetworkError::Apps)?,
+        })
+    }
+
+    /// Port, DNS, domains and programs in the form that [`Self::parse`] reads.
+    pub fn texts(&self) -> [String; 4] {
+        let list = |items: &BTreeSet<String>| {
+            let items: Vec<_> = items.iter().map(String::as_str).collect();
+            items.join(", ")
+        };
+        [
+            self.proxy_port.map(|p| p.to_string()).unwrap_or_default(),
+            self.dns.map(|ip| ip.to_string()).unwrap_or_default(),
+            list(&self.domains),
+            list(&self.apps),
+        ]
+    }
+}
+
+/// The local proxy never listens on another address.
+pub fn local_proxy(port: Option<NonZeroU16>, android: bool) -> SocketAddrV4 {
+    let default = if android { 1080 } else { 10808 };
+    SocketAddrV4::new(Ipv4Addr::LOCALHOST, port.map_or(default, NonZeroU16::get))
 }
 
 impl Settings {
+    /// Rules for the generated document. Programs are known only in device mode.
+    pub fn rules(&self, device: bool) -> Rules {
+        let rules = Rules {
+            domains: self.network.domains.clone(),
+            apps: if device {
+                self.network.apps.clone()
+            } else {
+                BTreeSet::new()
+            },
+            dns: self.network.dns,
+        };
+        if self.bypass {
+            rules.except_russian()
+        } else {
+            rules
+        }
+    }
+
     fn import_desktop(&mut self, bytes: &[u8]) {
         // Read fields independently so a bad index cannot discard other choices.
         let Ok(old) = serde_json::from_slice::<serde_json::Value>(bytes) else {
@@ -185,8 +313,18 @@ pub enum Loaded {
 }
 
 /// Serialize read-modify-replace operations, including initial key creation.
+/// Every holder is short, so a second writer waits a moment instead of failing.
 pub(crate) fn writer_lock(dir: &Path) -> io::Result<fs::File> {
-    Ok(exclusive_lock(dir, "writer.lock")?)
+    let mut attempts = 50;
+    loop {
+        match exclusive_lock(dir, "writer.lock") {
+            Err(fs::TryLockError::WouldBlock) if attempts > 0 => {
+                attempts -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return Ok(result?),
+        }
+    }
 }
 
 pub(crate) fn exclusive_lock(dir: &Path, name: &str) -> Result<fs::File, fs::TryLockError> {
@@ -399,13 +537,13 @@ impl Store {
         }
     }
 
-    /// Keep profiles and subscription settings written after the window opened.
+    /// Keep profiles and other values written after the window opened.
     pub fn save_desktop(&self, mut settings: Settings) -> Result<(), StoreError> {
         let _lock = writer_lock(&self.dir)?;
         let Loaded::Current(mut state) = self.load_locked()? else {
             return Err(StoreError::Damaged);
         };
-        settings.auto_update_subscriptions = state.settings.auto_update_subscriptions;
+        settings.selected.clone_from(&state.settings.selected);
         // The proxy port is committed separately by the Apply action.
         settings.telegram_port = state.settings.telegram_port;
         settings
@@ -497,5 +635,60 @@ impl Store {
         }
         atomic(&self.path(), &bytes)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_choices_are_checked_saved_and_read_back() {
+        let network =
+            Network::parse(" 2080 ", "9.9.9.9", "b.org, пример.рф", "Google Chrome").unwrap();
+        let [port, dns, domains, apps] = network.texts();
+        assert_eq!(domains, "b.org, xn--e1afmkfd.xn--p1ai");
+        assert_eq!(
+            Network::parse(&port, &dns, &domains, &apps).unwrap(),
+            network
+        );
+        assert_eq!(
+            local_proxy(network.proxy_port, false).to_string(),
+            "127.0.0.1:2080"
+        );
+        assert_eq!(local_proxy(None, false).port(), 10808);
+        assert_eq!(local_proxy(None, true).port(), 1080);
+        assert_eq!(Network::parse("", "", "", "").unwrap(), Network::default());
+        for (fields, error) in [
+            (["80", "", "", ""], NetworkError::Port),
+            (["+2080", "", "", ""], NetworkError::Port),
+            (["65536", "", "", ""], NetworkError::Port),
+            (["", "127.0.0.1", "", ""], NetworkError::Dns),
+            (["", "", "a b_c", ""], NetworkError::Domains),
+            (["", "", "", "/bin/sh"], NetworkError::Apps),
+        ] {
+            let [port, dns, domains, apps] = fields;
+            assert_eq!(Network::parse(port, dns, domains, apps), Err(error));
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().to_owned());
+        let plain = Settings {
+            bypass: true,
+            ..Settings::default()
+        };
+        store.save_desktop(plain).unwrap();
+        let text = fs::read_to_string(dir.path().join("state.json")).unwrap();
+        assert!(!text.contains("network"));
+        let settings = Settings {
+            network,
+            bypass: true,
+            ..Settings::default()
+        };
+        store.save_desktop(settings.clone()).unwrap();
+        let saved = store.settings().unwrap();
+        assert_eq!(saved.network, settings.network);
+        assert!(saved.rules(true).domains.contains("ru"));
+        assert!(saved.rules(true).domains.contains("b.org"));
     }
 }

@@ -1,15 +1,22 @@
-//! Only explicit user actions. No state writer lock during HTTP.
+//! User actions and the opt-in schedule use the same code. No state writer lock during HTTP.
 use super::{MAX_PROFILES, ProfileError, Profiles, Source, additions};
 use crate::{
     IMPORT_BYTES,
     import::{Parsed, parse_text},
     network::{Client, Purpose, Transport, Trigger},
-    storage::{Loaded, Store, StoreError, writer_lock},
+    storage::{Loaded, Settings, Store, StoreError, writer_lock},
     vault::Vault,
 };
-use bydlo_core::{config_import::Warning, profile::Secret};
+use bydlo_core::{
+    config_import::Warning,
+    profile::{ImportedProfile, Secret},
+};
 use bydlo_platform::{KeyStore, OsKeyring};
-use std::{collections::HashSet, sync::Arc};
+use std::{
+    collections::HashSet,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use zeroize::Zeroizing;
 
 #[allow(missing_debug_implementations)]
@@ -17,6 +24,9 @@ pub enum Change {
     Add(String, Secret<Zeroizing<String>>),
     Refresh(usize),
     Remove(usize),
+    /// Refused unless the user turned the schedule on. With a connection, the index of its
+    /// profile: that server is never replaced or removed under a running session.
+    Scheduled(usize, Option<usize>),
 }
 
 impl Change {
@@ -60,6 +70,11 @@ impl Profiles {
         let keys = super::key_file::select(store, keys, snapshot.settings.linux_key_file);
         let vault = Vault::new(store, keys);
         let remove = matches!(change, Change::Remove(_));
+        let refresh = matches!(change, Change::Refresh(_) | Change::Scheduled(..));
+        let (trigger, active) = match change {
+            Change::Scheduled(_, active) => (Trigger::ScheduledSubscription, active),
+            _ => (Trigger::User(Purpose::Subscription), None),
+        };
         let (name, old, address) = match change {
             Change::Add(name, address) => {
                 if name.is_empty()
@@ -73,7 +88,7 @@ impl Profiles {
                 }
                 (name, Vec::new(), Some(address))
             }
-            Change::Refresh(i) | Change::Remove(i) => {
+            Change::Refresh(i) | Change::Remove(i) | Change::Scheduled(i, _) => {
                 let source = self.1.get(i).ok_or(ProfileError::Changed)?;
                 let id = source.members.first().ok_or(ProfileError::Changed)?;
                 if !snapshot.profiles.iter().any(|p| p.id == *id) {
@@ -98,12 +113,7 @@ impl Profiles {
             }
             let bytes = client
                 .ok_or(Error::Invalid)?
-                .request(
-                    Trigger::User(Purpose::Subscription),
-                    &snapshot.settings,
-                    url.expose(),
-                    IMPORT_BYTES,
-                )
+                .request(trigger, &snapshot.settings, url.expose(), IMPORT_BYTES)
                 .map_err(|_| Error::Invalid)?;
             if bytes.expose().len() > IMPORT_BYTES {
                 return Err(Error::Invalid);
@@ -140,6 +150,7 @@ impl Profiles {
         {
             return Err(ProfileError::Changed.into());
         }
+        let ids: Vec<_> = state.profiles.iter().map(|p| p.id.clone()).collect();
         let mut live: HashSet<_> = state.profiles.iter().map(|p| p.id.clone()).collect();
         let obsolete: HashSet<_> = old.into_iter().collect();
         feeds.retain(|source| source.name != name);
@@ -155,6 +166,28 @@ impl Profiles {
         if index + batch.len() > MAX_PROFILES {
             return Err(ProfileError::Limit.into());
         }
+        // Follow a server into the new revision by its address and credentials. A profile
+        // that is gone has no successor.
+        let successor = |old: usize| {
+            if obsolete.contains(ids.get(old)?) {
+                let before = self.0.get(old)?;
+                let same = batch.iter().position(|new| same_server(before, new))?;
+                Some(index + same)
+            } else {
+                let kept = ids[..old].iter().filter(|id| !obsolete.contains(*id));
+                Some(kept.count())
+            }
+        };
+        let active = match active {
+            Some(old) => Some(successor(old).ok_or(ProfileError::Active)?),
+            None => None,
+        };
+        let selected = state
+            .settings
+            .selected
+            .as_ref()
+            .and_then(|id| ids.iter().position(|old| old == id))
+            .and_then(successor);
         if let Some(url) = address {
             let saved = vault.append_batch(&batch, Some((&name, url.expose())));
             #[cfg(target_os = "linux")]
@@ -174,10 +207,109 @@ impl Profiles {
             state.profiles.extend(saved);
             updated.extend(batch.into_iter().map(Arc::new));
         }
+        state.settings.selected = selected
+            .and_then(|i| state.profiles.get(i))
+            .map(|p| p.id.clone());
         store.save_locked(&state).map_err(ProfileError::from)?;
         // The commit succeeded. Retry optional cleanup on the next change.
         let _ = vault.compact_feeds(&live);
-        Ok((Self(updated, feeds), if remove { 0 } else { index }))
+        let shown = match active.or(selected) {
+            Some(i) if refresh || remove => i,
+            _ if remove => 0,
+            _ => index,
+        };
+        Ok((Self(updated, feeds), shown))
+    }
+}
+
+/// Providers often change display names, for example to show the remaining traffic.
+fn same_server(a: &ImportedProfile, b: &ImportedProfile) -> bool {
+    let mut public = a.profile.clone();
+    public.name.clone_from(&b.profile.name);
+    public == b.profile && a.credentials == b.credentials && a.options == b.options
+}
+
+const FIRST_CHECK: Duration = Duration::from_secs(60);
+const PERIOD: Duration = Duration::from_secs(12 * 60 * 60);
+const RETRY: Duration = Duration::from_secs(15 * 60);
+
+/// When to refresh every subscription (#777). Without the setting nothing is ever due.
+#[derive(Debug, Default)]
+pub struct Schedule {
+    next: Option<Instant>,
+    failures: u32,
+}
+impl Schedule {
+    pub fn due(&mut self, settings: &Settings, now: Instant) -> bool {
+        if !settings.auto_update_subscriptions {
+            *self = Self::default();
+            return false;
+        }
+        now >= *self.next.get_or_insert(now + FIRST_CHECK)
+    }
+
+    /// The pause after an error doubles up to the normal period.
+    pub fn finished(&mut self, success: bool, now: Instant) {
+        self.failures = if success { 0 } else { self.failures + 1 };
+        let pause = match self.failures {
+            0 => PERIOD,
+            n => (RETRY * 2u32.pow((n - 1).min(6))).min(PERIOD),
+        };
+        self.next = Some(now + pause);
+    }
+}
+
+/// The result of one scheduled round.
+#[allow(missing_debug_implementations)]
+pub struct Round {
+    /// The new list and the profile to show, if anything was downloaded.
+    pub updated: Option<(Profiles, usize)>,
+    pub success: bool,
+}
+
+impl Profiles {
+    /// Refresh every subscription. An error keeps the servers of that subscription.
+    pub fn refresh_scheduled<T: Transport>(
+        &self,
+        store: &Store,
+        client: &mut Client<T>,
+        active: Option<usize>,
+    ) -> Round {
+        self.refresh_with(store, || OsKeyring, client, active)
+    }
+
+    fn refresh_with<T: Transport, K: KeyStore>(
+        &self,
+        store: &Store,
+        keys: impl Fn() -> K,
+        client: &mut Client<T>,
+        mut active: Option<usize>,
+    ) -> Round {
+        let mut round = Round {
+            updated: None,
+            success: true,
+        };
+        let names: Vec<_> = self.subscription_names().map(str::to_owned).collect();
+        for name in names {
+            let current = round
+                .updated
+                .as_ref()
+                .map_or(self, |(profiles, _)| profiles);
+            // A refresh moves its subscription to the end of the list.
+            let Some(feed) = current.subscription_names().position(|n| n == name) else {
+                continue;
+            };
+            let change = Change::Scheduled(feed, active);
+            match current.change_with(store, keys(), Some(client), change) {
+                Ok((profiles, shown)) => {
+                    active = active.map(|_| shown);
+                    round.updated = Some((profiles, shown));
+                }
+                // The provider dropped the connected server. The next round tries again.
+                Err(_) => round.success = false,
+            }
+        }
+        round
     }
 }
 
@@ -297,6 +429,129 @@ mod tests {
             restored.subscription_names().collect::<Vec<_>>(),
             ["B", "A"]
         );
+    }
+
+    fn enable(store: &Store) {
+        let Loaded::Current(state) = store.load().unwrap() else {
+            panic!()
+        };
+        let mut settings = state.settings;
+        settings.auto_update_subscriptions = true;
+        store.save_desktop(settings).unwrap();
+    }
+
+    #[test]
+    fn schedule_sends_nothing_until_enabled_and_waits_after_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().into());
+        let keys = Keys::default();
+        let (saved, _) = Profiles::default()
+            .change_with(
+                &store,
+                &keys,
+                Some(&mut Client::new(Fake(Some(MANUAL)))),
+                Change::add("A", URL),
+            )
+            .unwrap();
+        let start = Instant::now();
+        let mut schedule = Schedule::default();
+        let off = Settings::default();
+        assert!(!schedule.due(&off, start + PERIOD * 10));
+        // Even a direct call is stopped by the network client.
+        let mut client = Client::new(Fake(Some(NEW)));
+        let round = saved.refresh_with(&store, || &keys, &mut client, None);
+        assert!(!round.success && round.updated.is_none());
+        assert!(client.journal().is_empty());
+
+        enable(&store);
+        let on = store.settings().unwrap();
+        assert!(!schedule.due(&on, start));
+        assert!(schedule.due(&on, start + FIRST_CHECK));
+        // A failed download keeps the servers and is still in the journal.
+        let mut broken = Client::new(Fake(None));
+        let round = saved.refresh_with(&store, || &keys, &mut broken, None);
+        assert!(!round.success && round.updated.is_none());
+        assert_eq!(broken.journal().len(), 1);
+        assert!(
+            Profiles::load_with(&store, &keys)
+                .unwrap()
+                .items()
+                .eq(saved.items())
+        );
+        schedule.finished(false, start);
+        assert!(!schedule.due(&on, start + RETRY - Duration::from_secs(1)));
+        assert!(schedule.due(&on, start + RETRY));
+        schedule.finished(false, start);
+        assert!(!schedule.due(&on, start + RETRY));
+        for _ in 0..50 {
+            schedule.finished(false, start);
+        }
+        assert!(schedule.due(&on, start + PERIOD));
+
+        let round = saved.refresh_with(&store, || &keys, &mut client, None);
+        assert!(round.success);
+        assert_eq!(client.journal()[0].purpose, Purpose::Subscription);
+        schedule.finished(true, start);
+        assert!(!schedule.due(&on, start + PERIOD - Duration::from_secs(1)));
+        // Turning the setting off forgets the plan.
+        assert!(!schedule.due(&off, start + PERIOD));
+        assert!(!schedule.due(&on, start + PERIOD));
+    }
+
+    #[test]
+    fn selection_follows_the_server_and_never_moves_to_another_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().into());
+        let keys = Keys::default();
+        let mut client = Client::new(Fake(Some(
+            "socks://example.org:1080#One\nsocks://example.net:1080#Two",
+        )));
+        let (manual, _) = Profiles::default()
+            .import_with(&store, &keys, parse_subscription(MANUAL).unwrap(), None)
+            .unwrap();
+        let (saved, _) = manual
+            .change_with(&store, &keys, Some(&mut client), Change::add("A", URL))
+            .unwrap();
+        assert_eq!(saved.selected(&store), None);
+        saved.select(&store, 2).unwrap();
+        // The choice survives a restart and other saved settings.
+        enable(&store);
+        let loaded = Profiles::load_with(&store, &keys).unwrap();
+        assert_eq!(loaded.selected(&store), Some(2));
+        assert!(manual.select(&store, 0).is_err(), "stale list");
+
+        // Same server, new name and position.
+        let mut renamed = Client::new(Fake(Some(
+            "socks://example.net:1080#Two%205GB\nsocks://example.com:1080#Three",
+        )));
+        let round = loaded.refresh_with(&store, || &keys, &mut renamed, Some(2));
+        let (updated, shown) = round.updated.unwrap();
+        assert_eq!((shown, updated.selected(&store)), (1, Some(1)));
+
+        // The provider dropped it: a connection keeps it, otherwise nothing is selected.
+        let mut dropped = Client::new(Fake(Some("socks://example.com:1080#Three")));
+        let round = updated.refresh_with(&store, || &keys, &mut dropped, Some(1));
+        assert!(!round.success && round.updated.is_none());
+        assert_eq!(updated.selected(&store), Some(1));
+        let round = updated.refresh_with(&store, || &keys, &mut dropped, None);
+        let (updated, _) = round.updated.unwrap();
+        assert_eq!(updated.selected(&store), None);
+        assert_eq!(store.settings().unwrap().selected, None);
+
+        // Deleting the chosen profile clears it, deleting another one does not.
+        use crate::profiles::ProfileEdit;
+        updated.select(&store, 1).unwrap();
+        let updated = updated
+            .edit_with(Some(&store), &keys, 0, ProfileEdit::Delete, None)
+            .unwrap()
+            .profiles;
+        assert_eq!(updated.selected(&store), Some(0));
+        let updated = updated
+            .edit_with(Some(&store), &keys, 0, ProfileEdit::Delete, None)
+            .unwrap()
+            .profiles;
+        assert_eq!(updated.selected(&store), None);
+        assert_eq!(store.settings().unwrap().selected, None);
     }
 
     #[test]

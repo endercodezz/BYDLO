@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::{fmt, io};
 use thiserror::Error;
 
+pub mod limits;
+
 /// Protocol version. Bumped on every incompatible message change; app and helper must match.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 /// Largest accepted frame body. Generated configs and Zapret lists fit well below it.
 pub const MAX_FRAME: usize = 1024 * 1024;
 
@@ -121,6 +123,8 @@ pub enum Activity {
     Proxy,
     Zapret,
     Recovering,
+    /// Another operation is running; its result is not known yet.
+    Working,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -167,20 +171,6 @@ pub fn body_len(header: [u8; 4]) -> Result<usize, FrameError> {
 /// Decode a frame body. Unknown operations and fields are rejected.
 pub fn decode<T: DeserializeOwned>(body: &[u8]) -> Result<T, FrameError> {
     serde_json::from_slice(body).map_err(|_| FrameError::Malformed)
-}
-
-/// Blocking helpers for clients and tests.
-pub fn write_frame<T: Serialize>(out: &mut impl io::Write, message: &T) -> Result<(), FrameError> {
-    out.write_all(&encode(message)?)?;
-    Ok(out.flush()?)
-}
-
-pub fn read_frame<T: DeserializeOwned>(input: &mut impl io::Read) -> Result<T, FrameError> {
-    let mut header = [0; 4];
-    input.read_exact(&mut header)?;
-    let mut body = vec![0; body_len(header)?];
-    input.read_exact(&mut body)?;
-    decode(&body)
 }
 
 #[cfg(test)]

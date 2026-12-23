@@ -83,14 +83,9 @@ use bydlo_core::{
     generate::{Mode, Routing},
     profile::Protocol,
 };
-use std::{
-    net::{Ipv4Addr, SocketAddrV4},
-    num::NonZeroU16,
-    time::Duration,
-};
+use std::{num::NonZeroU16, path::Path, time::Duration};
 use tokio::sync::{oneshot, watch};
 
-pub const LOCAL_PROXY: SocketAddrV4 = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 10808);
 const RECONNECT_ATTEMPTS: u8 = 3;
 const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
@@ -116,24 +111,29 @@ impl Profiles {
         let (engine, meter) = engines::session_with_options(policy, proxy, log);
         let state = engine.state();
         let events = engine.logs();
+        let rules = prefs.rules(options.tun);
+        let port = crate::storage::local_proxy(prefs.network.proxy_port, false).port();
         let task = tokio::spawn(async move {
+            // The helper gets only bundled engines.
+            let own = if options.tun {
+                engines::Own::default()
+            } else {
+                engines::Own {
+                    sing_box: prefs.engine_paths.sing_box.as_deref().map(Path::new),
+                    xray: prefs.engine_paths.xray.as_deref().map(Path::new),
+                }
+            };
             let connection = Connection {
                 data: &data,
                 profile: &profile,
                 mode: if options.tun {
                     Mode::Tun
                 } else {
-                    Mode::Proxy(
-                        NonZeroU16::new(LOCAL_PROXY.port())
-                            .ok_or(engines::Error::PortUnavailable)?,
-                    )
+                    Mode::Proxy(NonZeroU16::new(port).ok_or(engines::Error::PortUnavailable)?)
                 },
-                routing: if prefs.bypass {
-                    Routing::EXCEPT_RUSSIAN
-                } else {
-                    Routing::All
-                },
-                selection: options.engine.map(|kind| (kind, None)),
+                routing: Routing::Custom(&rules),
+                selection: options.engine,
+                own,
             };
             engines::run_tracked(
                 engine,
@@ -171,12 +171,24 @@ pub struct Options {
 }
 impl Options {
     pub fn new(protocol: &Protocol, prefs: &Settings, system_proxy_available: bool) -> Self {
+        // The user's own JSON names its engine and never gets administrator rights (ADR-0017).
+        if let Protocol::Custom { engine } = protocol {
+            return Self {
+                tun: false,
+                system_proxy: system_proxy_available
+                    && prefs.system_proxy
+                    && *engine == Kind::SingBox,
+                engine: Some(*engine),
+            };
+        }
         let tun = protocol.requires_device_mode() || (prefs.device_mode && DEVICE_MODE);
         let system_proxy = !tun && system_proxy_available && prefs.system_proxy;
+        // Only sing-box can tell programs apart.
+        let by_program = tun && !protocol.requires_device_mode() && !prefs.network.apps.is_empty();
         Self {
             tun,
             system_proxy,
-            engine: system_proxy.then_some(Kind::SingBox),
+            engine: (system_proxy || by_program).then_some(Kind::SingBox),
         }
     }
 }
@@ -279,6 +291,25 @@ mod tests {
         if DEVICE_MODE {
             assert_eq!(device.engine, None);
         }
+        // The user's own JSON stays a local proxy whatever the preferences say.
+        for engine in Kind::ALL {
+            assert_eq!(
+                Options::new(&Protocol::Custom { engine }, &prefs(true, true), true),
+                Options {
+                    tun: false,
+                    system_proxy: engine == Kind::SingBox,
+                    engine: Some(engine),
+                }
+            );
+        }
+        // Excluded programs need sing-box, and only device mode knows programs.
+        let mut apps = prefs(true, false);
+        apps.network.apps = ["firefox".to_owned()].into();
+        assert_eq!(apps.rules(true).apps.len(), 1);
+        assert!(apps.rules(false).apps.is_empty());
+        let device = Options::new(&Protocol::Vless, &apps, true);
+        assert_eq!(device.engine, DEVICE_MODE.then_some(Kind::SingBox));
+        assert_eq!(Options::new(&Protocol::OpenVpn, &apps, true).engine, None);
         // AmneziaWG and OpenVPN are always device-mode, whatever the preference says.
         for protocol in [Protocol::AmneziaWg, Protocol::OpenVpn] {
             for device_mode in [false, true] {

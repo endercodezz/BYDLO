@@ -8,6 +8,7 @@ use bydlo_runtime::{
     recovery::{self, Report, Resource},
     safety::SafetyPolicy,
     storage::Store,
+    transfer::Secret,
 };
 use slint::ComponentHandle;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
@@ -17,6 +18,7 @@ pub(super) fn bind(ui: &Desktop, policy: SafetyPolicy, state: Rc<RefCell<Vpn>>, 
     openvpn_actions(ui, policy, state.clone(), store.clone());
     helper_action(ui, policy);
     restore_action(ui, policy);
+    engine_files(ui);
     let weak = ui.as_weak();
     let source = state.clone();
     ui.on_preview_report(move || {
@@ -28,23 +30,20 @@ pub(super) fn bind(ui: &Desktop, policy: SafetyPolicy, state: Rc<RefCell<Vpn>>, 
         );
         ui.set_diagnostic_text(report.into());
     });
+    let source = state.clone();
+    ui.bind_share(
+        move || source.borrow().profiles.clone(),
+        copier(|clipboard, link: &Secret<String>| private(clipboard.set()).text(link.expose())),
+    );
     let weak = ui.as_weak();
-    // On Linux the clipboard owner must stay alive after setting the selection.
-    let clipboard = RefCell::new(None);
+    let copy = copier(|clipboard, text: &str| clipboard.set_text(text));
     ui.on_copy_report(move || {
         let Some(ui) = weak.upgrade() else { return };
         let text = ui.get_diagnostic_text();
         if text.is_empty() {
             return;
         }
-        let mut clipboard = clipboard.borrow_mut();
-        if clipboard.is_none() {
-            *clipboard = arboard::Clipboard::new().ok();
-        }
-        let copied = clipboard
-            .as_mut()
-            .is_some_and(|c| c.set_text(text.to_string()).is_ok());
-        ui.set_notice(if copied {
+        ui.set_notice(if copy(&text) {
             Notice::ReportCopied
         } else {
             Notice::ReportCopyFailed
@@ -53,7 +52,75 @@ pub(super) fn bind(ui: &Desktop, policy: SafetyPolicy, state: Rc<RefCell<Vpn>>, 
     let weak = ui.as_weak();
     ui.on_toggle(move || {
         if let Some(ui) = weak.upgrade() {
+            let connecting = ui.get_phase() == Phase::Idle;
             state.borrow_mut().toggle(&ui, policy, &store);
+            if connecting && ui.get_phase() == Phase::Connecting {
+                ui.invoke_profile_selected(ui.get_selected());
+            }
+        }
+    });
+}
+
+/// On Linux the clipboard owner must stay alive after setting the selection.
+fn copier<T: ?Sized>(
+    set: impl Fn(&mut arboard::Clipboard, &T) -> Result<(), arboard::Error>,
+) -> impl Fn(&T) -> bool {
+    let clipboard = RefCell::new(None);
+    move |text| {
+        let mut clipboard = clipboard.borrow_mut();
+        if clipboard.is_none() {
+            *clipboard = arboard::Clipboard::new().ok();
+        }
+        clipboard.as_mut().is_some_and(|c| set(c, text).is_ok())
+    }
+}
+
+/// Ask clipboard managers and cloud synchronization to leave an access key alone.
+fn private(set: arboard::Set<'_>) -> arboard::Set<'_> {
+    #[cfg(windows)]
+    {
+        use arboard::SetExtWindows;
+        set.exclude_from_monitoring()
+            .exclude_from_cloud()
+            .exclude_from_history()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use arboard::SetExtLinux;
+        set.exclude_from_history()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use arboard::SetExtApple;
+        set.exclude_from_history()
+    }
+}
+
+/// "Connect at launch" (#772): once, after the profiles are loaded and the network of an
+/// interrupted session is restored. Without a remembered profile nothing happens.
+pub(super) fn connect_at_start(ui: &Desktop, policy: SafetyPolicy, state: &Rc<RefCell<Vpn>>) {
+    let Some(index) = state.borrow_mut().remembered.take() else {
+        return;
+    };
+    if !ui.get_connect_at_start() || ui.get_mock() || ui.get_safe() {
+        return;
+    }
+    let work = tokio::task::spawn_blocking(move || recovery::restore_network(policy));
+    let weak = ui.as_weak();
+    let _ = slint::spawn_local(async move {
+        let result = work.await.unwrap_or(Err(recovery::Error::Storage));
+        let Some(ui) = weak.upgrade() else { return };
+        // The user may have connected or chosen something else meanwhile.
+        if ui.get_phase() != Phase::Idle || usize::try_from(ui.get_selected()) != Ok(index) {
+            return;
+        }
+        let (state, report) = recovery_outcome(result);
+        if matches!(state, RecoveryState::Done | RecoveryState::Nothing) && report.retry.is_empty()
+        {
+            ui.invoke_toggle();
+        } else {
+            show_recovery(&ui, state, &report);
+            ui.set_notice(Notice::ProxyRecoveryRequired);
         }
     });
 }
@@ -66,6 +133,8 @@ pub(super) struct Vpn {
     pub(super) previous: Option<SessionStats>,
     diagnostics: desktop::Diagnostics,
     pub(super) login: Option<PendingLogin>,
+    /// The saved choice, set once by the first load.
+    pub(super) remembered: Option<usize>,
 }
 
 impl Vpn {
@@ -137,7 +206,11 @@ impl Vpn {
                 Ok(Err(Error::HelperRequired)) => Notice::HelperRequired,
                 Ok(Err(Error::Config(ConfigError::Option))) => Notice::UnsupportedOptions,
                 Ok(Err(Error::Config(ConfigError::PlainVless))) => Notice::XrayPlainVless,
+                Ok(Err(Error::PortUnavailable)) => Notice::PortBusy,
                 Ok(Err(Error::Version)) => Notice::VersionMismatch,
+                Ok(Err(Error::OwnMissing)) => Notice::OwnEngineMissing,
+                Ok(Err(Error::OwnUnsuitable)) => Notice::OwnEngineUnsuitable,
+                Ok(Err(Error::Elevated)) => Notice::Elevated,
                 _ => Notice::ConnectionFailed,
             };
             ui.set_notice(error);
@@ -169,6 +242,33 @@ impl Vpn {
             self.previous = Some(stats);
         }
     }
+}
+
+/// Settings → Advanced: the user's own sing-box or Xray (#784). The next connection checks it.
+fn engine_files(ui: &Desktop) {
+    let weak = ui.as_weak();
+    ui.on_choose_engine(move |engine| {
+        let weak = weak.clone();
+        // Let Slint finish the click before the native modal dialog opens.
+        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+            let picker = rfd::FileDialog::new();
+            #[cfg(windows)]
+            let picker = picker.add_filter("exe", &["exe"]);
+            let (Some(path), Some(ui)) = (picker.pick_file(), weak.upgrade()) else {
+                return;
+            };
+            // The state file stores text, so a path in another encoding cannot be kept.
+            let Some(path) = path.to_str() else {
+                ui.set_notice(Notice::ReadFailed);
+                return;
+            };
+            if engine == 0 {
+                ui.set_own_sing_box(path.into());
+            } else {
+                ui.set_own_xray(path.into());
+            }
+        });
+    });
 }
 
 /// Login for an imported OpenVPN file and the consented DCO driver setup.

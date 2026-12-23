@@ -2,6 +2,8 @@ mod awg;
 mod openvpn;
 use super::*;
 use bydlo_core::{engine::Engine, generate};
+use bydlo_helper::cancel;
+use bydlo_ipc::limits;
 use bydlo_runtime::{
     components::Package,
     recovery::mac_proxy::System,
@@ -131,8 +133,9 @@ impl Session {
         {
             return Err(io::ErrorKind::InvalidInput.into());
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + limits::LINK_UP;
         loop {
+            cancel::check()?;
             if !self.running() {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
@@ -320,6 +323,7 @@ impl Driver for Darwin {
             TunEngine::Xray => ["run", "-config", "stdin:"],
             _ => return Err(io::ErrorKind::Unsupported.into()),
         };
+        let dns = generate::device_dns(&config).map_err(io::Error::other)?;
         s.launch(cmd.args(args))?;
         let mut pipe = s
             .child
@@ -330,7 +334,7 @@ impl Driver for Darwin {
         drop(pipe);
         s.configure(Net {
             routes: vec![(IpAddr::from([0; 4]), 0), (IpAddr::from([0u16; 8]), 0)],
-            dns: vec![generate::DEVICE_DNS.into()],
+            dns: vec![dns.into()],
             exclude: vec![],
         })
     }

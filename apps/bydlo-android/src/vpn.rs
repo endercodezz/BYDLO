@@ -84,13 +84,11 @@ pub(crate) fn bind(ui: &Desktop, profiles: Rc<RefCell<Profiles>>) -> slint::Time
             return;
         };
         ui.set_notice(Notice::None);
-        let routing = if ui.get_except_ru() {
-            Routing::EXCEPT_RUSSIAN
-        } else {
-            Routing::All
-        };
-        let options = ui.prefs().android.unwrap_or_default();
-        vpn::connect(&profiles.borrow(), index, routing, &options);
+        ui.invoke_profile_selected(ui.get_selected());
+        let prefs = ui.prefs();
+        let rules = prefs.rules(false);
+        let options = prefs.android.unwrap_or_default();
+        vpn::connect(&profiles.borrow(), index, Routing::Custom(&rules), &options);
         // Show the same failure again after another attempt.
         shown.set(None);
     });
@@ -122,6 +120,7 @@ fn notice(error: Error) -> Notice {
         }
         Error::Engine(engines::Error::Unsupported) => Notice::EngineDisabled,
         Error::Engine(engines::Error::Config(_)) => Notice::ProtocolUnsupported,
+        Error::Engine(engines::Error::PortUnavailable) => Notice::PortBusy,
         Error::Engine(_) | Error::Interface => Notice::ConnectionFailed,
     }
 }

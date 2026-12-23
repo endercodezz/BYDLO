@@ -8,11 +8,12 @@
 //! Like the network module, this is generic over the OS ([`Host`]) and compiled on every
 //! helper platform so the fake-backed tests run everywhere. The real host is Linux-only.
 use crate::{
+    cancel,
     linux_net::{self, Address, Cidr, DnsMode, Family, Net, Policy, System},
     network::Platform,
 };
 use bydlo_core::{engine::Engine, generate, profile::Secret};
-use bydlo_ipc::{Config, Refusal, TunEngine};
+use bydlo_ipc::{Config, Refusal, TunEngine, limits};
 use bydlo_runtime::{
     recovery::{Backend, Resource},
     safety::{GuardedAction, SafetyPolicy},
@@ -21,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     cell::RefCell,
     io,
-    net::IpAddr,
+    net::{IpAddr, Ipv4Addr},
     time::{Duration, Instant},
 };
 
@@ -121,8 +122,8 @@ impl<H: Host> Linux<H> {
             host,
             negotiated: Vec::new(),
             policy,
-            start_limit: Duration::from_secs(6),
-            stop_limit: Duration::from_secs(2),
+            start_limit: limits::LINK_UP,
+            stop_limit: limits::LINK_DOWN,
         }
     }
     /// Wait until the started engine has prepared its link. sing-box creates the link first and
@@ -150,8 +151,11 @@ impl<H: Host> Linux<H> {
             if ready()? {
                 return Ok(());
             }
-            if starting && self.host.exited()? {
-                return Err(io::ErrorKind::BrokenPipe.into());
+            if starting {
+                cancel::check()?;
+                if self.host.exited()? {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
             }
             if Instant::now() >= deadline {
                 return Err(io::ErrorKind::TimedOut.into());
@@ -251,6 +255,7 @@ fn targets(
     link: String,
     config: Secret<String>,
     environment: Environment,
+    dns: Ipv4Addr,
 ) -> Vec<Snapshot> {
     let families: &[Family] = if environment.ipv6 {
         &[Family::V4, Family::V6]
@@ -268,11 +273,7 @@ fn targets(
         }));
     }
     nets.extend(linux_net::full_tunnel(&link, POLICY, families));
-    nets.extend(linux_net::dns(
-        environment.dns,
-        &link,
-        &[IpAddr::V4(generate::DEVICE_DNS)],
-    ));
+    nets.extend(linux_net::dns(environment.dns, &link, &[IpAddr::V4(dns)]));
     session(engine, link, config, nets)
 }
 
@@ -327,7 +328,8 @@ impl<H: Host> Platform for Linux<H> {
         };
         let checked = generate::linux_tun(kind, &config.0, &link, POLICY.mark)
             .map_err(|_| Refusal::InvalidConfig)?;
-        Ok(targets(engine, link, checked, H::environment()))
+        let dns = generate::device_dns(&checked).map_err(|_| Refusal::InvalidConfig)?;
+        Ok(targets(engine, link, checked, H::environment(), dns))
     }
 }
 
@@ -670,6 +672,51 @@ mod tests {
         let p = bydlo_core::import::parse_link("https://user:fake-secret@example.org:443").unwrap();
         let config = generate::generate(engine, &p, Mode::Tun, Routing::All).unwrap();
         Config(config.expose().clone())
+    }
+    fn config_with_dns(engine: Engine, dns: Ipv4Addr) -> Config {
+        let p = bydlo_core::import::parse_link("https://user:fake-secret@example.org:443").unwrap();
+        let rules = generate::Rules {
+            dns: Some(dns),
+            ..Default::default()
+        };
+        let config = generate::generate(engine, &p, Mode::Tun, Routing::Custom(&rules)).unwrap();
+        Config(config.expose().clone())
+    }
+    #[test]
+    fn chosen_dns_is_applied_and_rolled_back() {
+        for (engine, tun) in [
+            (Engine::SingBox, TunEngine::SingBox),
+            (Engine::Xray, TunEngine::Xray),
+        ] {
+            let host = FakeHost::default();
+            let dir = tempfile::tempdir().unwrap();
+            let mut net = Network::open(dir.path(), backend(&host), policy()).unwrap();
+            let request = config_with_dns(engine, [9, 9, 9, 9].into());
+            // The same document with an address the application refuses never starts.
+            let bad = Config(request.0.replace("9.9.9.9", "127.0.0.1"));
+            assert_eq!(
+                net.start_tun(tun, "test", &bad),
+                Err(Refusal::InvalidConfig)
+            );
+            assert!(host.0.borrow().spawned.is_empty());
+            net.start_tun(tun, "test", &request).unwrap();
+            assert_eq!(
+                host.0.borrow().net.dns[0].1.servers,
+                [IpAddr::from([9, 9, 9, 9])]
+            );
+            // DNS is the last change of a start.
+            let dns_write = host.0.borrow().net.writes;
+            net.stop_tun().unwrap();
+            assert!(clean(&host.0.borrow()));
+
+            // A failed DNS write also leaves nothing behind.
+            let host = FakeHost::default();
+            host.0.borrow_mut().net.fail_after = Some(dns_write);
+            let dir = tempfile::tempdir().unwrap();
+            let mut net = Network::open(dir.path(), backend(&host), policy()).unwrap();
+            assert_eq!(net.start_tun(tun, "test", &request), Err(Refusal::Failed));
+            assert!(clean(&host.0.borrow()));
+        }
     }
     fn backend(host: &FakeHost) -> Linux<FakeHost> {
         let mut linux = Linux::new(host.clone(), policy());

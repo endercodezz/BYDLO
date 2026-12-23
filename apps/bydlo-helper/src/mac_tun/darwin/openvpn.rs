@@ -1,6 +1,10 @@
 use super::{Net, Session, command, peer};
 use bydlo_core::profile::Secret;
-use bydlo_helper::openvpn::{management, monitor};
+use bydlo_helper::{
+    cancel,
+    openvpn::{management, monitor},
+};
+use bydlo_ipc::limits;
 use std::{
     io::{self, BufReader, ErrorKind, Write},
     os::unix::net::{UnixListener, UnixStream},
@@ -10,9 +14,10 @@ use std::{
 };
 
 fn accept(s: &mut Session, listener: UnixListener) -> io::Result<UnixStream> {
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + limits::CONTROL_CHANNEL;
     listener.set_nonblocking(true)?;
     while s.running() {
+        cancel::check()?;
         match listener.accept() {
             Ok((socket, _)) => {
                 let child = s.child.as_ref().ok_or(ErrorKind::BrokenPipe)?;
@@ -82,9 +87,7 @@ pub(super) fn start(s: &mut Session, cmd: &mut Command, config: Secret<String>) 
             monitor(input);
         }
     })?);
-    let plan = rx
-        .recv_timeout(Duration::from_secs(10))
-        .map_err(|_| ErrorKind::TimedOut)??;
+    let plan = cancel::receive(&rx, limits::OPENVPN_CONNECT)??;
     let net = super::super::openvpn_net(&plan, &s.link)?;
     for prefix in plan.addresses {
         if !s.running() {

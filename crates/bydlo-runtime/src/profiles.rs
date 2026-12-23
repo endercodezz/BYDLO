@@ -4,10 +4,7 @@ use crate::{
     storage::{Loaded, Store, StoreError, writer_lock},
     vault::{Vault, VaultError},
 };
-use bydlo_core::{
-    import::Subscription,
-    profile::{ImportedProfile, Protocol},
-};
+use bydlo_core::{import::Subscription, profile::ImportedProfile};
 use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
@@ -133,14 +130,15 @@ pub(crate) fn clone_profile(p: &ImportedProfile) -> ImportedProfile {
                 username: s(username),
                 password: s(password),
             },
-            Credentials::Uuid(id) => Credentials::Uuid(Secret::new(*id.expose())),
+            Credentials::Uuid(id) => Credentials::Uuid(Secret::new(id.expose().clone())),
             Credentials::Password(v) => Credentials::Password(s(v)),
             Credentials::Tuic { uuid, password } => Credentials::Tuic {
-                uuid: Secret::new(*uuid.expose()),
+                uuid: Secret::new(uuid.expose().clone()),
                 password: s(password),
             },
             Credentials::OpenVpn(v) => Credentials::OpenVpn(s(v)),
             Credentials::AmneziaWg(v) => Credentials::AmneziaWg(s(v)),
+            Credentials::Custom(v) => Credentials::Custom(s(v)),
         },
         options: Secret::new(p.options.expose().clone()),
     }
@@ -249,8 +247,13 @@ impl Profiles {
             store.save_locked(&state)?;
         } else {
             let removed = state.profiles.remove(index);
-            if state.settings.last_android_vpn.as_ref() == Some(&removed.id) {
-                state.settings.last_android_vpn = None;
+            for saved in [
+                &mut state.settings.last_android_vpn,
+                &mut state.settings.selected,
+            ] {
+                if saved.as_ref() == Some(&removed.id) {
+                    *saved = None;
+                }
             }
             result.profiles.1.retain_mut(|feed| {
                 feed.members.retain(|member| member != &removed.id);
@@ -318,6 +321,42 @@ impl Profiles {
         ))
     }
 
+    /// Remember the profile the user chose. Only its ID is written, never credentials.
+    pub fn select(&self, store: &Store, index: usize) -> Result<(), ProfileError> {
+        let _guard = writer_lock(store.directory()).map_err(StoreError::Io)?;
+        let Loaded::Current(mut state) = store.load_locked()? else {
+            return Err(ProfileError::Recovery);
+        };
+        // This snapshot must still describe the saved list, or the index means another server.
+        if !self.matches(&state) {
+            return Err(ProfileError::Changed);
+        }
+        let id = &state.profiles.get(index).ok_or(ProfileError::Changed)?.id;
+        if state.settings.selected.as_ref() != Some(id) {
+            state.settings.selected = Some(id.clone());
+            store.save_locked(&state)?;
+        }
+        Ok(())
+    }
+
+    /// The remembered profile, if it still exists.
+    pub fn selected(&self, store: &Store) -> Option<usize> {
+        let Loaded::Current(state) = store.load().ok()? else {
+            return None;
+        };
+        let id = state.settings.selected.as_ref()?;
+        let index = state.profiles.iter().position(|p| p.id == *id)?;
+        self.matches(&state).then_some(index)
+    }
+
+    fn matches(&self, state: &crate::storage::State) -> bool {
+        state
+            .profiles
+            .iter()
+            .map(|p| &p.profile)
+            .eq(self.0.iter().map(|p| &p.profile))
+    }
+
     pub fn subscription_names(&self) -> impl Iterator<Item = &str> {
         self.1.iter().map(|source| source.name.as_str())
     }
@@ -325,6 +364,11 @@ impl Profiles {
     /// Unlocked profiles for internal runtime operations.
     pub(crate) fn items(&self) -> impl Iterator<Item = &ImportedProfile> {
         self.0.iter().map(Arc::as_ref)
+    }
+
+    /// The link of one profile, access key included. The caller warns the user first.
+    pub fn share_link(&self, index: usize) -> Option<bydlo_core::profile::Secret<String>> {
+        bydlo_core::share::link(self.0.get(index)?)
     }
 
     /// Keep credentials and free-form transport settings out of UI labels.
@@ -349,19 +393,10 @@ impl Profiles {
             } else {
                 name
             };
-            let protocol = match profile.protocol {
-                Protocol::Socks => "SOCKS",
-                Protocol::Http => "HTTP",
-                Protocol::Vless => "VLESS",
-                Protocol::Vmess { .. } => "VMess",
-                Protocol::Trojan => "Trojan",
-                Protocol::Shadowsocks { .. } => "Shadowsocks",
-                Protocol::Hysteria2 => "Hysteria 2",
-                Protocol::Tuic => "TUIC",
-                Protocol::OpenVpn => "OpenVPN",
-                Protocol::AmneziaWg => "AmneziaWG",
-            };
-            (name, protocol)
+            (
+                name,
+                bydlo_core::transfer::protocol_label(&profile.protocol),
+            )
         })
     }
     pub fn append(&mut self, data: Subscription) -> Result<usize, ProfileError> {

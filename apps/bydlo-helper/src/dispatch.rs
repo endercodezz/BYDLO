@@ -87,6 +87,27 @@ impl Connection {
         }
     }
 
+    /// The answer that needs no services: a greeting, or a refusal without one.
+    pub fn greet(&mut self, request: &Request) -> Option<(Response, Next)> {
+        let refused = |reason, next| Some((Response::Refused { reason }, next));
+        match request {
+            Request::Hello { .. } if self.greeted => refused(Refusal::Failed, Next::Continue),
+            Request::Hello { protocol } if *protocol == PROTOCOL_VERSION => {
+                self.greeted = true;
+                Some((
+                    Response::Hello {
+                        protocol: PROTOCOL_VERSION,
+                        version: bydlo_runtime::VERSION.to_owned(),
+                    },
+                    Next::Continue,
+                ))
+            }
+            Request::Hello { .. } => refused(Refusal::VersionMismatch, Next::Close),
+            _ if !self.greeted => refused(Refusal::HelloRequired, Next::Close),
+            _ => None,
+        }
+    }
+
     pub fn handle(
         &mut self,
         policy: &SafetyPolicy,
@@ -94,46 +115,19 @@ impl Connection {
         request: &Request,
     ) -> (Response, Next) {
         let refused = |reason| (Response::Refused { reason }, Next::Continue);
-        match request {
-            Request::Hello { protocol } if *protocol == PROTOCOL_VERSION && !self.greeted => {
-                self.greeted = true;
-                return (
-                    Response::Hello {
-                        protocol: PROTOCOL_VERSION,
-                        version: bydlo_runtime::VERSION.to_owned(),
-                    },
-                    Next::Continue,
-                );
+        if let Some(answer) = self.greet(request) {
+            return answer;
+        }
+        if matches!(request, Request::Status {}) {
+            if (self.owns_tun || self.owns_zapret) && !services.alive() {
+                self.disconnect(services);
             }
-            Request::Hello { .. } if self.greeted => return refused(Refusal::Failed),
-            Request::Hello { .. } => {
-                return (
-                    Response::Refused {
-                        reason: Refusal::VersionMismatch,
-                    },
-                    Next::Close,
-                );
-            }
-            _ if !self.greeted => {
-                return (
-                    Response::Refused {
-                        reason: Refusal::HelloRequired,
-                    },
-                    Next::Close,
-                );
-            }
-            Request::Status {} => {
-                if (self.owns_tun || self.owns_zapret) && !services.alive() {
-                    self.disconnect(services);
-                }
-                return (
-                    Response::Status {
-                        activity: services.activity(),
-                    },
-                    Next::Continue,
-                );
-            }
-            _ => {}
+            return (
+                Response::Status {
+                    activity: services.activity(),
+                },
+                Next::Continue,
+            );
         }
         if policy
             .ensure_allowed(GuardedAction::PrivilegedOperation)

@@ -1164,8 +1164,8 @@ msgid "Check the subscription name, HTTPS URL and server list. No changes were s
 msgstr "Проверьте название подписки, HTTPS-ссылку и список серверов. Изменения не сохранены."
 
 msgctxt "Desktop"
-msgid "WireGuard, AmneziaWG and OpenVPN always use the VPN interface. In proxy mode, configure apps to use 127.0.0.1:1080."
-msgstr "WireGuard, AmneziaWG и OpenVPN всегда используют VPN. В режиме «Прокси» укажите в приложении адрес 127.0.0.1:1080."
+msgid "WireGuard, AmneziaWG and OpenVPN always use the VPN interface. In proxy mode, configure apps to use {}."
+msgstr "WireGuard, AmneziaWG и OpenVPN всегда используют VPN. В режиме «Прокси» укажите в приложении адрес {}."
 
 msgctxt "Desktop"
 msgid "sing-box (including OpenVPN)"
@@ -1234,3 +1234,195 @@ msgstr "Открыть релиз на GitHub"
 msgctxt "Desktop"
 msgid "Could not open the browser."
 msgstr "Не удалось открыть браузер."
+
+msgctxt "RouteSummary"
+msgid "Except .ru, .su, .рф and my list"
+msgstr "Кроме .ru, .su, .рф и своего списка"
+
+msgctxt "RouteSummary"
+msgid "Except my list"
+msgstr "Кроме своего списка"
+
+msgctxt "Desktop"
+msgid "Saved. The settings apply to the next connection."
+msgstr "Сохранено. Настройки применятся при следующем подключении."
+
+msgctxt "Desktop"
+msgid "Enter the IPv4 address of a DNS server, for example 9.9.9.9."
+msgstr "Введите IPv4-адрес DNS-сервера, например 9.9.9.9."
+
+msgctxt "Desktop"
+msgid "Check the domain list. Enter names such as example.org without https:// and paths."
+msgstr "Проверьте список доменов. Вводите имена вида example.org, без https:// и путей."
+
+msgctxt "Desktop"
+msgid "Check the program list. Enter file names without a path."
+msgstr "Проверьте список программ. Вводите имена файлов без пути."
+
+msgctxt "Desktop"
+msgid "The local port of {} is in use. Free it or choose another port in Settings → Advanced."
+msgstr "Локальный порт адреса {} занят. Освободите его или выберите другой в «Настройки → Дополнительно»."
+
+msgctxt "Desktop"
+msgid "Local proxy port"
+msgstr "Порт локального прокси"
+
+msgctxt "Desktop"
+msgid "DNS server"
+msgstr "DNS-сервер"
+
+msgctxt "Desktop"
+msgid "Automatic"
+msgstr "Автоматически"
+
+msgctxt "Desktop"
+msgid "Used in Whole device mode. AmneziaWG and OpenVPN profiles keep their own DNS."
+msgstr "Действует в режиме «Всё устройство». Профили AmneziaWG и OpenVPN используют свой DNS."
+
+msgctxt "Desktop"
+msgid "Sites outside the VPN (comma-separated domains)"
+msgstr "Сайты без VPN (домены через запятую)"
+
+msgctxt "Desktop"
+msgid "Subdomains are included. The list does not apply to AmneziaWG and desktop OpenVPN profiles."
+msgstr "Поддомены тоже учитываются. Для профилей AmneziaWG и OpenVPN на компьютере список не действует."
+
+msgctxt "Desktop"
+msgid "Programs outside the VPN (comma-separated file names)"
+msgstr "Программы без VPN (имена файлов через запятую)"
+
+msgctxt "Desktop"
+msgid "With this list BYDLO always uses sing-box. The names are case-sensitive."
+msgstr "С этим списком BYDLO всегда использует sing-box. Регистр букв в именах важен."
+
+msgctxt "Desktop"
+msgid "Save connection settings"
+msgstr "Сохранить настройки подключения"
+
+msgctxt "Desktop"
+msgid "Connect at launch"
+msgstr "Подключаться при запуске"
+
+msgctxt "Desktop"
+msgid "Refresh subscriptions automatically"
+msgstr "Обновлять подписки автоматически"
+
+msgctxt "Desktop"
+msgid "A minute after launch and every 12 hours, BYDLO downloads your subscriptions from their addresses. If this fails, the servers stay as they are."
+msgstr "Через минуту после запуска и каждые 12 часов BYDLO загружает подписки по их адресам. При ошибке сохранённые серверы остаются."
+
+msgctxt "Desktop"
+msgid "{} ms"
+msgstr "{} мс"
+
+msgctxt "Desktop"
+msgid "no answer"
+msgstr "нет ответа"
+
+msgctxt "Desktop"
+msgid "not supported"
+msgstr "не поддерживается"
+
+msgctxt "Desktop"
+msgid "Could not copy the link."
+msgstr "Не удалось скопировать ссылку."
+
+msgctxt "Desktop"
+msgid "This profile has settings that a link cannot carry. Use Settings → Transfer."
+msgstr "В этом профиле есть параметры, которые нельзя передать ссылкой. Используйте «Настройки → Перенос»."
+
+msgctxt "Desktop"
+msgid "The link is too long for a QR code. Copy it instead."
+msgstr "Ссылка слишком длинная для QR-кода. Скопируйте её."
+
+msgctxt "Desktop"
+msgid "TCP latency"
+msgstr "TCP-задержка"
+
+msgctxt "Desktop"
+msgid "Time of a TCP connection to the server. It does not prove that the VPN works. Hysteria 2, TUIC and other UDP protocols cannot be checked."
+msgstr "Время TCP-подключения к серверу. Оно не доказывает, что VPN работает. Hysteria 2, TUIC и другие протоколы на UDP так проверить нельзя."
+
+msgctxt "Desktop"
+msgid "Link or QR code…"
+msgstr "Ссылка или QR-код…"
+
+msgctxt "Desktop"
+msgid "Share “{}”"
+msgstr "Поделиться «{}»"
+
+msgctxt "Desktop"
+msgid "The link and the QR code contain the access key of this server. Anyone who gets them can use it. Other apps can read the clipboard."
+msgstr "В ссылке и QR-коде есть ключ доступа к серверу. Кто их получит, сможет им пользоваться. Буфер обмена могут читать другие программы."
+
+msgctxt "Desktop"
+msgid "QR code of the profile"
+msgstr "QR-код профиля"
+
+msgctxt "Desktop"
+msgid "Show QR code"
+msgstr "Показать QR-код"
+
+msgctxt "Desktop"
+msgid "Copy link"
+msgstr "Скопировать ссылку"
+
+msgctxt "Desktop"
+msgid "The engine file you chose is missing. Choose it again or return to the bundled engine in Settings → Advanced."
+msgstr "Выбранный файл движка не найден. Выберите его снова или верните встроенный в «Настройки → Дополнительно»."
+
+msgctxt "Desktop"
+msgid "The engine file you chose does not start or has another version. The version must match the one under Components in Settings."
+msgstr "Выбранный файл движка не запускается или имеет другую версию. Версия должна совпадать с указанной в разделе «Компоненты» в настройках."
+
+msgctxt "Desktop"
+msgid "BYDLO runs as administrator. Your own engine files and JSON work only without these rights: restart BYDLO as a normal user."
+msgstr "BYDLO запущен от имени администратора. Свои движки и JSON работают только без этих прав: перезапустите BYDLO как обычный пользователь."
+
+msgctxt "Desktop"
+msgid "This JSON is refused. BYDLO does not allow files, remote lists, TUN, an API, or ports open to the network."
+msgstr "JSON отклонён. BYDLO не допускает файлы, удалённые списки, TUN, API и порты, открытые в сеть."
+
+msgctxt "Desktop"
+msgid "Your own JSON works only in the desktop app."
+msgstr "Свой JSON работает только в приложении для компьютера."
+
+msgctxt "Desktop"
+msgid "Mode: proxy (your own JSON never runs as whole device)"
+msgstr "Режим: прокси (свой JSON не запускается для всего устройства)"
+
+msgctxt "RouteSummary"
+msgid "From your JSON"
+msgstr "Из вашего JSON"
+
+msgctxt "Desktop"
+msgid "Own engine files"
+msgstr "Свои файлы движков"
+
+msgctxt "Desktop"
+msgid "BYDLO does not check files that you choose here: use only files you trust. They run only in Proxy mode. Whole device mode always uses the bundled engines. The version must match the one under Components."
+msgstr "BYDLO не проверяет выбранные здесь файлы: используйте только те, которым доверяете. Они работают лишь в режиме «Прокси». «Всё устройство» всегда использует встроенные движки. Версия должна совпадать с указанной в разделе «Компоненты»."
+
+msgctxt "Desktop"
+msgid "bundled"
+msgstr "встроенный"
+
+msgctxt "Desktop"
+msgid "own, not verified"
+msgstr "свой, не проверен"
+
+msgctxt "Desktop"
+msgid "Choose file…"
+msgstr "Выбрать файл…"
+
+msgctxt "Desktop"
+msgid "Choose a file for {}"
+msgstr "Выбрать файл для {}"
+
+msgctxt "Desktop"
+msgid "Use bundled"
+msgstr "Вернуть встроенный"
+
+msgctxt "Desktop"
+msgid "Use the bundled {}"
+msgstr "Вернуть встроенный {}"

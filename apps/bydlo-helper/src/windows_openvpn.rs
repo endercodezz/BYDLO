@@ -5,7 +5,7 @@
 //! Driver setup is a separate, explicit request: it stages the driver with the system `pnputil`
 //! and creates one dedicated adapter. Sessions only use that adapter and never install anything.
 use bydlo_core::{openvpn, profile::Secret};
-use bydlo_ipc::{Config, Refusal};
+use bydlo_ipc::{Config, Refusal, limits};
 use bydlo_runtime::{
     components::{Id, Package},
     safety::{GuardedAction, ensure_process_allows},
@@ -103,7 +103,7 @@ pub(super) fn start(dir: &Path, config: Secret<String>) -> io::Result<Session> {
     });
     crate::windows_process::hide(&mut cmd);
     let mut child = cmd.spawn()?;
-    let deadline = Instant::now() + Duration::from_secs(30);
+    let deadline = Instant::now() + limits::START_WAIT;
     let control = management::accept(listener, &mut *child, deadline)?;
     // The engine has parsed the inline credentials before opening management.
     std::fs::remove_file(profile)?;

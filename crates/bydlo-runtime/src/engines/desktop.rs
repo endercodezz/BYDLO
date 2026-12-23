@@ -60,7 +60,12 @@ impl Tree {
         })
     }
     async fn version(plan: &Plan) -> Result<(), Error> {
-        let mut tree = Self::spawn(plan.binary.path(), &["version"])?;
+        // A file that is not a program cannot name its version either.
+        let mut tree =
+            Self::spawn(plan.binary.path(), &["version"]).map_err(|error| match error {
+                Error::Process => Error::Version,
+                error => error,
+            })?;
         tree.child.stdin().take();
         let mut output = Vec::new();
         tree.child

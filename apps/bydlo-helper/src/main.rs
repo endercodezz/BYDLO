@@ -115,6 +115,18 @@ fn refuse_on_nixos() -> Result<()> {
     Ok(())
 }
 
+/// systemd and launchd stop the service with SIGTERM. End the sessions and roll their changes
+/// back now instead of leaving that to the journal at the next start.
+#[cfg(unix)]
+async fn until_stopped(server: impl Future<Output = std::io::Result<()>>) -> std::io::Result<()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate())?;
+    tokio::select! {
+        result = server => result,
+        _ = terminate.recv() => Ok(()),
+    }
+}
+
 #[cfg(target_os = "linux")]
 fn serve(owner: Owner, policy: SafetyPolicy) -> Result<()> {
     let network = linux_host::open(policy).context("cannot open the helper journal")?;
@@ -126,7 +138,7 @@ fn serve(owner: Owner, policy: SafetyPolicy) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(server::serve(owner, policy, services))
+        .block_on(until_stopped(server::serve(owner, policy, services)))
         .context("helper server stopped")
 }
 
@@ -139,7 +151,7 @@ fn serve(owner: Owner, policy: SafetyPolicy) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
-        .block_on(server::serve(owner, policy, services))
+        .block_on(until_stopped(server::serve(owner, policy, services)))
         .context("helper server stopped")
 }
 

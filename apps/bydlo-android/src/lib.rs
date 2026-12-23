@@ -23,6 +23,8 @@ use generated::{Desktop, Metrics, Notice, Phase, ProfileRow};
 
 mod import;
 mod settings;
+// Host tests build the window without the storage and tunnel code that calls the rest.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[path = "../../bydlo/src/desktop/shared.rs"]
 mod shared;
 mod transfer;
@@ -39,6 +41,7 @@ mod vpn;
 fn storage(
     ui: &Desktop,
     store: std::sync::Arc<bydlo_runtime::storage::Store>,
+    log: bydlo_runtime::network::RequestLog,
     documents: std::rc::Rc<dyn transfer::Documents>,
 ) -> Option<(
     std::rc::Rc<RefCell<bydlo_runtime::profiles::Profiles>>,
@@ -58,7 +61,7 @@ fn storage(
         }
     };
     if profiles.labels().next().is_some() {
-        ui.show_profiles(&profiles, 0);
+        ui.show_profiles(&profiles, profiles.selected(&store).unwrap_or(0));
     }
     let profiles = std::rc::Rc::new(RefCell::new(profiles));
     let current = profiles.clone();
@@ -67,6 +70,17 @@ fn storage(
         Some(store.clone()),
         move || current.borrow().clone(),
         move |profiles| *saved.borrow_mut() = profiles,
+    );
+    let chosen = profiles.clone();
+    ui.bind_selection(store.clone(), move || chosen.borrow().clone());
+    let measured = profiles.clone();
+    ui.bind_latency(SafetyPolicy::from_process(), log, move || {
+        measured.borrow().clone()
+    });
+    let shared = profiles.clone();
+    ui.bind_share(
+        move || shared.borrow().clone(),
+        |link| bydlo_runtime::transfer::documents::copy(link.expose().as_bytes()).is_ok(),
     );
     let restored = profiles.clone();
     ui.bind_restore(store.clone(), move |profiles| {
@@ -83,7 +97,6 @@ fn window(policy: SafetyPolicy) -> Result<Desktop, slint::PlatformError> {
     let mock = policy.engine_mode() == EngineMode::Mock;
     ui.set_android(true);
     ui.set_device_mode_available(true);
-    ui.set_local_proxy("127.0.0.1:1080".into());
     ui.global::<Metrics>().set_touch(true);
     ui.set_mock(mock);
     ui.set_safe(policy.is_safe_dev());
@@ -141,13 +154,18 @@ fn android_main(app: slint::android::AndroidApp) {
         let settings = store
             .as_ref()
             .map(|store| settings::bind(&ui, store.clone()));
+        let client = bydlo_runtime::network::Client::online(policy).ok();
+        let log = client
+            .as_ref()
+            .map(bydlo_runtime::network::Client::request_log)
+            .unwrap_or_default();
         let saved =
-            store.and_then(|store| storage(&ui, store, std::rc::Rc::new(transfer::Activity)));
+            store.and_then(|store| storage(&ui, store, log, std::rc::Rc::new(transfer::Activity)));
         let _timer = match &saved {
             Some((profiles, _)) if !ui.get_mock() => Some(vpn::bind(&ui, profiles.clone())),
             _ => None,
         };
-        let mut refresh = updates::bind(&ui, bydlo_runtime::network::Client::online(policy).ok());
+        let mut refresh = updates::bind(&ui, client);
         let weak = ui.as_weak();
         let journal = slint::Timer::default();
         journal.start(

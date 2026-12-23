@@ -49,6 +49,7 @@ windows-service = "0.8"
 windows-sys = { version = "0.61.2", features = ["Win32_System_Pipes", "Win32_System_Threading"] }
 
 [dev-dependencies]
+tokio = { version = "1", features = ["test-util"] }
 base64 = "0.22"
 open = "5"
 

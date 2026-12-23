@@ -4,6 +4,9 @@ artifacts/
 
 # Rust build output
 /target/
+/crates/bydlo-core/fuzz/target/
+/crates/bydlo-core/fuzz/corpus/
+/crates/bydlo-core/fuzz/artifacts/
 
 # Editors
 .vs/

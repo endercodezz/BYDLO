@@ -273,11 +273,6 @@ impl Plan {
     }
 }
 
-/// Pinned Flowseal release the Windows presets were converted from.
-pub fn flowseal_version() -> &'static str {
-    flowseal::VERSION
-}
-
 impl Settings {
     pub fn plan(&self, platform: Platform) -> Result<Plan, Error> {
         if !platform.strategies().contains(&self.strategy) {

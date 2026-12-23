@@ -2,7 +2,10 @@
 //! WG_TUN_NAME_FILE. Never guess which of the host's interfaces it owns.
 use super::{Net, Session};
 use bydlo_core::{generate, profile::Secret, tunnel_import};
-use bydlo_helper::awg::{read_set_reply, set_request};
+use bydlo_helper::{
+    awg::{read_set_reply, set_request},
+    cancel,
+};
 use std::{
     fs,
     io::{self, ErrorKind, Read, Write},
@@ -77,6 +80,7 @@ fn connect(s: &mut Session, file: &Path, body: &Secret<String>) -> io::Result<()
     let child = s.child.as_mut().ok_or(ErrorKind::NotConnected)?;
     let deadline = Instant::now() + TIMEOUT;
     while Instant::now() < deadline {
+        cancel::check()?;
         if child.try_wait()?.is_some() {
             return Err(ErrorKind::BrokenPipe.into());
         }

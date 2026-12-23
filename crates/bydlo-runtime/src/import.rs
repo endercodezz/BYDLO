@@ -6,6 +6,7 @@ use crate::{
 };
 use bydlo_core::{
     config_import::{Warning, clash},
+    custom,
     generate::amneziawg_conf,
     profile::{Credentials, ImportedProfile, Profile, Protocol, Secret},
     tunnel_import::{Invalid, WireGuard, wireguard, wireguard_link},
@@ -27,6 +28,10 @@ pub enum Error {
     AmneziaWg,
     #[error("OpenVPN file refused")]
     OpenVpn,
+    #[error("own JSON refused: {0}")]
+    Custom(#[from] bydlo_core::custom::Refused),
+    #[error("own JSON is for the desktop only")]
+    CustomDesktop,
 }
 
 #[allow(missing_debug_implementations)] // Holds credentials (ADR-0005).
@@ -54,6 +59,16 @@ pub fn parse_text(text: &str, name: Option<String>) -> Result<Parsed, Error> {
             .and_then(|wg| device_profile(wg, name))
             .map(Parsed::Ready)
             .map_err(|_| Error::AmneziaWg);
+    }
+    if let Some(engine) = custom::detect(config) {
+        if cfg!(target_os = "android") {
+            return Err(Error::CustomDesktop);
+        }
+        return Ok(Parsed::Ready(Subscription {
+            profiles: vec![custom::profile(engine, config, name)?],
+            skipped: Vec::new(),
+            clash_warnings: Vec::new(),
+        }));
     }
     // Look for a mapping key, not a URL containing "proxies" or a file extension.
     if config.lines().any(|line| {

@@ -23,6 +23,7 @@ use bydlo_core::{
     profile::{Credentials, Protocol, Secret},
     redaction::Event,
 };
+use bydlo_ipc::limits;
 use std::{num::NonZeroU16, path::Path, time::Duration};
 use tokio::{
     sync::{broadcast, oneshot, watch},
@@ -33,7 +34,7 @@ use tokio::{
 mod shared;
 pub use bydlo_core::generate::Error as ConfigError;
 use shared::Streams;
-pub use shared::{Connection, Engine, Error, MockEngine, State};
+pub use shared::{Connection, Engine, Error, MockEngine, Own, State};
 
 /// Only a component ID and generated config may cross the privileged boundary (#558).
 #[allow(missing_debug_implementations)]
@@ -106,14 +107,19 @@ impl Connection<'_> {
     }
     async fn prepare(&self) -> Result<Plan, Error> {
         let mut error = Error::Missing(Kind::SingBox);
+        if matches!(self.mode, Mode::Tun) && !self.own.is_empty() {
+            return Err(Error::CustomTun);
+        }
         let choices = match self.selection {
             Some(selected) => vec![selected],
-            None => vec![(Kind::SingBox, None), (Kind::Xray, None)],
-        };
-        for (kind, custom) in choices {
-            if matches!(self.mode, Mode::Tun) && custom.is_some() {
-                return Err(Error::CustomTun);
+            // The user's only own engine goes first, or it would hardly ever be used.
+            None if self.own.sing_box.is_none() && self.own.xray.is_some() => {
+                vec![Kind::Xray, Kind::SingBox]
             }
+            None => vec![Kind::SingBox, Kind::Xray],
+        };
+        for kind in choices {
+            let custom = self.own.get(kind);
             let Ok(component) = Component::current(kind) else {
                 error = Error::Missing(kind);
                 continue;
@@ -136,6 +142,8 @@ impl Connection<'_> {
                 Err(crate::components::Error::Integrity | crate::components::Error::Archive) => {
                     return Err(Error::Integrity(kind));
                 }
+                // Never replaced by the bundled engine behind the user's back.
+                Err(_) if custom.is_some() => return Err(Error::OwnMissing),
                 Err(_) => {
                     if self.selection.is_some() {
                         error = Error::Missing(kind)
@@ -213,7 +221,12 @@ struct Supervisor<R> {
     policy: SafetyPolicy,
     start_limit: Duration,
     stop_limit: Duration,
+    /// Device mode waits for the helper, which has longer limits of its own (#756).
+    tun_start_limit: Duration,
+    tun_stop_limit: Duration,
     active: Option<Active>,
+    /// BYDLO itself runs with administrator rights.
+    elevated: bool,
 }
 impl<R: Runner> Supervisor<R> {
     fn new(policy: SafetyPolicy, runner: R) -> Self {
@@ -223,8 +236,17 @@ impl<R: Runner> Supervisor<R> {
             policy,
             streams: Streams::default(),
             start_limit: Duration::from_secs(15),
-            stop_limit: Duration::from_secs(5),
+            // On macOS the helper also restores the system proxy.
+            stop_limit: Duration::from_secs(5)
+                + if cfg!(target_os = "macos") {
+                    limits::APP_STATUS + limits::app(limits::PROXY)
+                } else {
+                    Duration::ZERO
+                },
+            tun_start_limit: limits::APP_TUN_START,
+            tun_stop_limit: limits::APP_TUN_STOP,
             active: None,
+            elevated: false,
         }
     }
     async fn launch(&mut self, connection: &Connection<'_>) -> Result<(), Error> {
@@ -236,7 +258,7 @@ impl<R: Runner> Supervisor<R> {
         }
         if protocol.requires_device_mode() {
             let logs = self.streams.logs.clone();
-            let child = timeout(self.start_limit, async {
+            let child = timeout(self.tun_start_limit, async {
                 let request = match protocol {
                     Protocol::OpenVpn => connection.openvpn()?,
                     Protocol::AmneziaWg => connection.amneziawg(&self.journal).await?,
@@ -246,17 +268,28 @@ impl<R: Runner> Supervisor<R> {
             })
             .await
             .map_err(|_| Error::StartTimeout)??;
-            return self.supervise(child, None);
+            return self.supervise(child, None, self.tun_stop_limit);
         }
+        let custom = matches!(protocol, Protocol::Custom { .. });
         let mut plan = connection.prepare().await?;
+        let own = matches!(plan.binary, Binary::Custom(_));
+        if self.elevated && (custom || own) {
+            return Err(Error::Elevated);
+        }
         let meter = self.streams.meter.clone();
-        let counters = if meter.receiver_count() > 0 && matches!(plan.mode, Mode::Proxy(_)) {
-            CounterClient::prepare(self.policy, plan.component.engine(), &mut plan.config).await
-        } else {
-            None
-        };
+        // The user's own JSON gets no statistics API.
+        let counters =
+            if meter.receiver_count() > 0 && matches!(plan.mode, Mode::Proxy(_)) && !custom {
+                CounterClient::prepare(self.policy, plan.component.engine(), &mut plan.config).await
+            } else {
+                None
+            };
         let logs = self.streams.logs.clone();
-        let child = timeout(self.start_limit, async {
+        let (start_limit, stop_limit) = match plan.mode {
+            Mode::Proxy(_) => (self.start_limit, self.stop_limit),
+            Mode::Tun => (self.tun_start_limit, self.tun_stop_limit),
+        };
+        let child = timeout(start_limit, async {
             match plan.mode {
                 Mode::Proxy(_) => self.runner.launch(plan, logs).await,
                 Mode::Tun => {
@@ -274,19 +307,23 @@ impl<R: Runner> Supervisor<R> {
             }
         })
         .await
-        .map_err(|_| Error::StartTimeout)??;
-        self.supervise(child, counters)
+        .map_err(|_| Error::StartTimeout)?
+        .map_err(|error| match error {
+            Error::Version if own => Error::OwnUnsuitable,
+            error => error,
+        })?;
+        self.supervise(child, counters, stop_limit)
     }
     fn supervise(
         &mut self,
         mut child: R::Child,
         counters: Option<CounterClient>,
+        limit: Duration,
     ) -> Result<(), Error> {
         let meter = self.streams.meter.clone();
         let (tx, rx) = oneshot::channel();
         let state = self.streams.state.clone();
         let logs = self.streams.logs.clone();
-        let limit = self.stop_limit;
         meter.send_replace(Meter::running());
         state.send_replace(State::Running);
         let _ = logs.send(Event::Started);
@@ -415,6 +452,7 @@ pub(crate) fn session_with_options(
             guardian::Guardian { system_proxy },
         );
         supervisor.journal = journal;
+        supervisor.elevated = bydlo_platform::is_elevated();
         Session::Desktop(supervisor)
     };
     let meter = match &engine {

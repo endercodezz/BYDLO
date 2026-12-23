@@ -174,6 +174,9 @@ pub(super) fn bind(ui: &Desktop, state: Rc<RefCell<Vpn>>, store: Arc<Store>) {
                 Ok(Ok(applied)) => {
                     ui.show_profiles(&applied.profiles, active.unwrap_or(applied.first));
                     state.borrow_mut().profiles = applied.profiles;
+                    if active.is_none() && applied.added > 0 {
+                        ui.invoke_profile_selected(ui.get_selected());
+                    }
                     ui.set_notice(if applied.added == 0 && count > 0 {
                         Notice::DuplicateProfiles
                     } else if applied.added < count {

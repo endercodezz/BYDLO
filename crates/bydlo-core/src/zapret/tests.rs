@@ -14,7 +14,6 @@ fn every_flowseal_preset_passes_validation() {
     let all = Platform::Windows.strategies();
     assert_eq!(all.len(), 24);
     assert_eq!(all[0], Strategy::GENERAL);
-    assert_eq!(flowseal_version(), "2.0.0");
     for strategy in all {
         for game in [GameFilter::Off, GameFilter::All] {
             let mut s = settings(strategy);
