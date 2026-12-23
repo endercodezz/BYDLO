@@ -130,6 +130,8 @@ pub(super) struct Router {
     pub(super) log: Arc<Journal>,
     pub(super) stats: Arc<Stats>,
     pub(super) http: reqwest::Client,
+    /// `None` uses the certificates of the desktop system.
+    tls: Option<tokio_tungstenite::Connector>,
     state: Mutex<State>,
     refill: mpsc::Sender<Route>,
     pub(super) replay: super::records::Replay,
@@ -142,15 +144,27 @@ impl Router {
         stats: Arc<Stats>,
         refill: mpsc::Sender<Route>,
     ) -> Result<Self> {
+        #[cfg(target_os = "android")]
+        let certificates = super::android::certificates()?;
         let http = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(DEADLINE)
             .timeout(Duration::from_secs(65))
-            .pool_max_idle_per_host(4)
-            .build()
-            .map_err(|_| Error::Upstream)?;
+            .pool_max_idle_per_host(4);
+        #[cfg(target_os = "android")]
+        let http = certificates
+            .iter()
+            .filter_map(|c| reqwest::Certificate::from_der(c).ok())
+            .fold(http.tls_built_in_root_certs(false), |http, certificate| {
+                http.add_root_certificate(certificate)
+            });
+        let http = http.build().map_err(|_| Error::Upstream)?;
         Ok(Self {
+            #[cfg(target_os = "android")]
+            tls: Some(super::android::connector(&certificates)),
+            #[cfg(not(target_os = "android"))]
+            tls: None,
             cfg,
             log,
             stats,
@@ -194,8 +208,9 @@ impl Router {
             .await
             .map_err(|e| Error::Tcp(e.kind()))?;
         stream.set_nodelay(true).map_err(|e| Error::Tcp(e.kind()))?;
+        let tls = self.tls.clone();
         let result =
-            tokio_tungstenite::client_async_tls_with_config(req, stream, Some(config), None).await;
+            tokio_tungstenite::client_async_tls_with_config(req, stream, Some(config), tls).await;
         if let Err(tokio_tungstenite::tungstenite::Error::Http(response)) = &result
             && path.contains('?')
             && response.status() == 429

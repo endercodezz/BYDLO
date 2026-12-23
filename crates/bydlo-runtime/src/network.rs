@@ -174,10 +174,18 @@ impl Client<Https> {
             .user_agent(concat!("BYDLO/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|_| RequestError::Failed)?;
-        Ok(Self::new(Https {
+        #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+        let mut client = Self::new(Https {
             #[cfg(not(target_os = "android"))]
             client,
-        }))
+        });
+        #[cfg(target_os = "android")]
+        {
+            // TgWsProxy outlives the window, and the next window shows the same journal.
+            static JOURNAL: std::sync::OnceLock<RequestLog> = std::sync::OnceLock::new();
+            client.journal = JOURNAL.get_or_init(RequestLog::default).clone();
+        }
+        Ok(client)
     }
 }
 impl Transport for Https {

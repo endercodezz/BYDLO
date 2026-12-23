@@ -9,7 +9,6 @@ pub mod components;
 #[cfg_attr(target_os = "android", path = "engines/shared.rs")]
 pub mod engines;
 pub mod safety;
-#[cfg(not(target_os = "android"))]
 pub mod tg_ws;
 
 pub use bydlo_core::{VERSION, color, generate::Routing, limits::IMPORT_BYTES, share};

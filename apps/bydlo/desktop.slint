@@ -1095,11 +1095,15 @@ export component Desktop inherits Window {
                             }
                         }
                         Action {
-                            width: 116px; enabled: !root.tool-busy && !root.android
+                            width: 116px; enabled: !root.tool-busy
                                 && (root.tg || !root.tg-expanded || (!root.tg-confirm && !root.tg-dirty)); ink: root.tg ? root.ink : root.highlight; outlined: true;
                             label: root.tool-busy ? @tr("Please wait") : root.tg ? @tr("Stop") : @tr("Start");
                             activate => { root.telegram(); }
                         }
+                    }
+                    if root.android && root.tg && !root.mock : Text {
+                        text: @tr("The proxy keeps running after you close the window. Stop it here or in the notification.");
+                        color: root.muted; wrap: word-wrap; font-size: 13px;
                     }
                     if root.tg-client-failed : Text {
                         text: @tr("A client connection failed. The proxy is still running.");
@@ -1109,7 +1113,7 @@ export component Desktop inherits Window {
                         text: @tr("Could not download the CF domain list. The proxy works without it and will try again in an hour.");
                         color: root.muted; wrap: word-wrap;
                     }
-                    if !root.android && !root.mock && !root.safe : Action {
+                    if !root.mock && !root.safe : Action {
                         label: root.tg-expanded ? @tr("Hide advanced") : @tr("Advanced");
                         ink: root.muted; enabled: !root.tool-busy;
                         activate => {

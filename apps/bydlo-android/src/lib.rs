@@ -22,6 +22,8 @@ mod generated {
 use generated::{Desktop, Metrics, Notice, Phase, ProfileRow};
 
 mod import;
+#[cfg(target_os = "android")]
+mod proxy;
 mod settings;
 // Host tests build the window without the storage and tunnel code that calls the rest.
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -30,6 +32,9 @@ mod shared;
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
 #[path = "../../bydlo/src/desktop/subscriptions.rs"]
 mod subscriptions;
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[path = "../../bydlo/src/desktop/telegram.rs"]
+mod telegram;
 mod transfer;
 #[cfg(target_os = "android")]
 #[path = "../../bydlo/src/desktop/updates.rs"]
@@ -185,6 +190,9 @@ fn android_main(app: slint::android::AndroidApp) {
         ui.bind_report(bydlo_runtime::vpn::report, |text| {
             bydlo_runtime::transfer::documents::copy(text.as_bytes()).is_ok()
         });
+        let _proxy = store
+            .as_ref()
+            .map(|store| proxy::bind(&ui, policy, store.clone(), client.clone()));
         let documents = std::rc::Rc::new(transfer::Activity);
         let saved = store.and_then(|store| storage(&ui, store, client.clone(), documents));
         let _timer = match &saved {
@@ -206,6 +214,7 @@ fn android_main(app: slint::android::AndroidApp) {
         let _ = ui.run();
         journal.stop();
         bydlo_runtime::vpn::close_window();
+        bydlo_runtime::tg_ws::service::close_window();
         if let Some(settings) = settings {
             settings.finish(&ui);
         }

@@ -1522,3 +1522,7 @@ msgstr "У этого устройства нет адреса {}. Провер�
 msgctxt "Desktop"
 msgid "This works only while the BYDLO window is open."
 msgstr "Работает, только пока открыто окно BYDLO."
+
+msgctxt "Desktop"
+msgid "The proxy keeps running after you close the window. Stop it here or in the notification."
+msgstr "Прокси продолжит работать после закрытия окна. Остановить его можно здесь или в уведомлении."

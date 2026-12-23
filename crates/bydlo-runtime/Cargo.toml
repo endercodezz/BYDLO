@@ -12,7 +12,7 @@ publish.workspace = true
 bydlo-core.workspace = true
 bydlo-platform.workspace = true
 thiserror = "2"
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 # Storage and the secret store also run on Android (ADR-0012).
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -23,19 +23,20 @@ tempfile = "3"
 chacha20poly1305 = "0.11"
 zeroize = "1"
 getrandom = "0.4"
-
-[target.'cfg(not(target_os = "android"))'.dependencies]
-bydlo-ipc.workspace = true
+# TgWsProxy (ADR-0009).
 aes = { version = "0.9", features = ["zeroize"] }
 ctr = "0.10"
 futures-util = { version = "0.3", features = ["sink"] }
 hmac = "0.13"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls-native-roots", "http2"] }
-prost = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 sha2 = "0.11"
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "time", "sync", "process"] }
 tokio-tungstenite = { version = "0.28", features = ["rustls-tls-native-roots"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+bydlo-ipc.workspace = true
+prost = "0.14"
+tokio = { version = "1", features = ["process"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tar = { version = "0.4.46", default-features = false }
 flate2 = "1.1.11"
@@ -43,6 +44,10 @@ flate2 = "1.1.11"
 msi = "0.8"
 cab = "0.6"
 process-wrap = { version = "11.1.0", features = ["tokio1"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# Already in the build through reqwest and tokio-tungstenite: the certificate directory.
+rustls-native-certs = "0.8"
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"

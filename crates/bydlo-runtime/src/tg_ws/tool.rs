@@ -1,4 +1,4 @@
-//! Desktop lifecycle. The installation lock spans key selection through listener shutdown.
+//! Settings and lifecycle. The installation lock spans key selection through listener shutdown.
 use super::{
     Config, DomainSource, Error, Secret, TgWsProxy, Zeroizing,
     config::{MAX_DOMAINS, domain, local},
@@ -19,7 +19,7 @@ use std::{
 };
 use tokio::{sync::oneshot, task::JoinHandle};
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum ToolError {
     #[error("invalid port")]
     InvalidPort,
@@ -191,7 +191,7 @@ fn key(
         .map_err(|_| ToolError::Storage)
 }
 
-fn allowed(policy: SafetyPolicy) -> Result<(), ToolError> {
+pub(super) fn allowed(policy: SafetyPolicy) -> Result<(), ToolError> {
     policy
         .with_process()
         .ensure_allowed(GuardedAction::StartEngine)
@@ -202,6 +202,33 @@ pub fn regenerate(store: &Store, policy: SafetyPolicy) -> Result<(), ToolError> 
     allowed(policy)?;
     let _installation = installation(store)?;
     key(store, OsKeyring, true).map(|_| ())
+}
+
+/// Problems of a running proxy. Before the first start there is nothing to report.
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone)]
+pub(super) struct Flags {
+    client: Option<Arc<AtomicBool>>,
+    domains: Option<Arc<AtomicBool>>,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl Flags {
+    pub(super) const NONE: Self = Self {
+        client: None,
+        domains: None,
+    };
+    pub(super) fn client_failed(&self) -> bool {
+        set(&self.client)
+    }
+    pub(super) fn domains_failed(&self) -> bool {
+        set(&self.domains)
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn set(flag: &Option<Arc<AtomicBool>>) -> bool {
+    flag.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
 }
 
 #[allow(missing_debug_implementations)] // Contains the Telegram URI.
@@ -285,6 +312,24 @@ impl Telegram {
         self.domains_error.load(Ordering::Relaxed)
     }
 
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn flags(&self) -> Flags {
+        Flags {
+            client: Some(self.client_error.clone()),
+            domains: Some(self.domains_error.clone()),
+        }
+    }
+
+    /// Serve until `stop` resolves. An earlier end is an error.
+    #[cfg(any(target_os = "android", test))]
+    pub(super) async fn until(mut self, stop: impl Future<Output = ()>) -> Result<(), ToolError> {
+        tokio::select! {
+            () = stop => {}
+            _ = &mut self.task => return Err(ToolError::Stopped),
+        }
+        self.finish(true).await
+    }
+
     pub async fn finish(self, requested: bool) -> Result<(), ToolError> {
         if requested {
             let _ = self.stop.send(());
@@ -305,7 +350,7 @@ fn start_error(error: Error) -> ToolError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::tg_ws::{bind_error, telegram_link};
     use bydlo_platform::KeyringUnavailable;
@@ -487,7 +532,7 @@ mod tests {
         assert_eq!(save(&store, &port("23456")), Err(ToolError::Unavailable));
     }
 
-    fn fake(crash: bool) -> Telegram {
+    pub(in crate::tg_ws) fn fake(crash: bool) -> Telegram {
         let (stop, rx) = oneshot::channel();
         Telegram {
             stop,

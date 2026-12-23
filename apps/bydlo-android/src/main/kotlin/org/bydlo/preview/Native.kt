@@ -37,4 +37,10 @@ object Native {
     external fun lost(): Boolean
 
     external fun end(reason: Int)
+
+    /** TgWsProxy: blocks until the proxy has stopped. Returns at once if no start waits. */
+    external fun proxyRun()
+
+    /** Does not block. `failed`: Android did not start the service. */
+    external fun proxyStop(failed: Boolean)
 }

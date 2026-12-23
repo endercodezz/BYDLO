@@ -224,7 +224,6 @@ impl Desktop {
                 ui.set_notice(Notice::LanguageSwitchFailed);
             }
         });
-        #[cfg(not(target_os = "android"))]
         self.show_telegram(bydlo_runtime::tg_ws::Form::new(p));
         self.set_theme(p.theme as i32);
         self.set_accent_presets(

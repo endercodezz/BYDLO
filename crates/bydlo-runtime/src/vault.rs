@@ -258,7 +258,6 @@ impl<K: KeyStore> Vault<K> {
         }
     }
 
-    #[cfg(not(target_os = "android"))]
     pub(crate) fn telegram_locked(
         &self,
         rotate: bool,

@@ -151,7 +151,7 @@ jobs:
               unzip -t "$apk" "lib/$abi/libbydlo_android.so" "lib/$abi/libbydlo-engines.so"
               unzip -p "$apk" "lib/$abi/libbydlo_android.so" > .tmp/app.so
               "$nm" -D --defined-only .tmp/app.so > .tmp/symbols
-              for method in begin restore managed run watch retry lost end; do
+              for method in begin restore managed run watch retry lost end proxyRun proxyStop; do
                 grep -q " Java_org_bydlo_preview_Native_$method\$" .tmp/symbols
               done
             done
