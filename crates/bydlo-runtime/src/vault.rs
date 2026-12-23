@@ -445,9 +445,9 @@ impl<K: KeyStore> Vault<K> {
         self.write_locked(&Secret::new(bytes))
     }
 
-    /// Insert before publishing the public state. Never replace an existing ID:
-    /// recovery of state.bak must still refer to the original credentials.
-    pub fn insert_profile(
+    /// One profile with a chosen ID. The application adds profiles in batches.
+    #[cfg(test)]
+    pub(crate) fn insert_profile(
         &self,
         id: String,
         input: ImportedProfile,
@@ -478,5 +478,73 @@ impl Profiles {
             id,
             profile: input.profile.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::storage::{State, Store};
+    use bydlo_core::{import::parse_link, redaction::engine_event};
+    use bydlo_platform::KeyringUnavailable;
+
+    struct FixedKey;
+    impl KeyStore for FixedKey {
+        fn load(&self) -> Result<Option<Vec<u8>>, KeyringUnavailable> {
+            Ok(Some(vec![7; 32]))
+        }
+        fn save(&self, _: &[u8]) -> Result<(), KeyringUnavailable> {
+            Err(KeyringUnavailable)
+        }
+    }
+
+    #[test]
+    fn encrypted_profiles_are_bound_to_their_original_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().into());
+        let vault = Vault::new(&store, FixedKey);
+        let import = || {
+            parse_link("trojan://not-for-logs@example.org:443?type=ws&path=private-path").unwrap()
+        };
+        let mut saved = vault.insert_profile("a".into(), import()).unwrap();
+        let other = vault
+            .insert_profile(
+                "b".into(),
+                parse_link("https://user:other-secret@example.com:443").unwrap(),
+            )
+            .unwrap();
+        assert!(vault.insert_profile("a".into(), import()).is_err());
+        saved.profile.name = Some("Renamed".into());
+        let restored = vault.unlock_profile(&saved).unwrap();
+        let config = bydlo_core::generate::generate(
+            bydlo_core::engine::Engine::SingBox,
+            &restored,
+            bydlo_core::generate::Mode::Tun,
+            bydlo_core::generate::Routing::All,
+        )
+        .unwrap();
+        for s in ["not-for-logs", "private-path"] {
+            assert!(config.expose().contains(s));
+            let mut events = config.expose().lines().map(|line| engine_event(line, &[]));
+            assert!(events.all(|event| !format!("{event:?}").contains(s)));
+        }
+        assert!(vault.unlock_profile(&other).is_ok());
+        saved.profile.host = "changed.example.org".into();
+        assert!(matches!(
+            vault.unlock_profile(&saved),
+            Err(VaultError::Invalid)
+        ));
+        store
+            .save(&State {
+                profiles: vec![saved, other],
+                ..Default::default()
+            })
+            .unwrap();
+        for file in ["secrets.bin", "state.json"] {
+            let bytes = fs::read(dir.path().join(file)).unwrap();
+            for s in ["not-for-logs", "private-path", "other-secret"] {
+                assert!(!String::from_utf8_lossy(&bytes).contains(s))
+            }
+        }
     }
 }
