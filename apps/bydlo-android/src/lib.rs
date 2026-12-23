@@ -195,10 +195,11 @@ fn android_main(app: slint::android::AndroidApp) {
             .map(|store| proxy::bind(&ui, policy, store.clone(), client.clone()));
         let documents = std::rc::Rc::new(transfer::Activity);
         let saved = store.and_then(|store| storage(&ui, store, client.clone(), documents));
-        let _timer = match &saved {
-            Some((profiles, _)) if !ui.get_mock() => Some(vpn::bind(&ui, profiles.clone())),
-            _ => None,
-        };
+        // The service may outlive the window, even if reopening the vault failed.
+        let _timer = (!ui.get_mock()).then(|| {
+            let profiles = saved.as_ref().map(|(profiles, _)| profiles.clone());
+            vpn::bind(&ui, profiles)
+        });
         let mut refresh = updates::bind(&ui, client);
         let weak = ui.as_weak();
         let journal = slint::Timer::default();
@@ -249,6 +250,13 @@ mod tests {
         assert!(!ui.get_mock() && !ui.get_can_toggle());
         ui.invoke_toggle();
         assert_eq!(ui.get_phase(), Phase::Idle);
+        assert!(ui.get_offer_paste());
+        ui.set_notice(Notice::ProfileStorageFailed);
+        for phase in [Phase::Connecting, Phase::Connected] {
+            ui.set_phase(phase);
+            assert!(ui.get_can_toggle());
+            assert!(!ui.get_offer_paste());
+        }
         let ui = window(SafetyPolicy::from_sources(|_| None, ["--mock"])).unwrap();
         ui.window().set_size(slint::LogicalSize::new(390., 780.));
         ui.show().unwrap();

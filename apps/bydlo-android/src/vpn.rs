@@ -26,7 +26,7 @@ fn managed() -> bool {
 
 /// Wire the connect button to the VPN connection of this process. It may already be running
 /// from an earlier window. Returns the timer that follows it; keep it as long as the window.
-pub(crate) fn bind(ui: &Desktop, profiles: Rc<RefCell<Profiles>>) -> slint::Timer {
+pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> slint::Timer {
     if let Some(index) = vpn::active().and_then(|index| i32::try_from(index).ok()) {
         ui.set_selected(index);
     }
@@ -80,6 +80,7 @@ pub(crate) fn bind(ui: &Desktop, profiles: Rc<RefCell<Profiles>>) -> slint::Time
             vpn::disconnect();
             return;
         }
+        let Some(profiles) = &profiles else { return };
         let Ok(index) = usize::try_from(ui.get_selected()) else {
             return;
         };
