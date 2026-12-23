@@ -4,6 +4,7 @@ use std::{collections::BTreeSet, net::Ipv4Addr};
 /// Also the limits of the helper: it accepts nothing that the application would refuse.
 const MAX_DOMAINS: usize = 500;
 const MAX_APPS: usize = 100;
+const MAX_PACKAGES_TEXT: usize = 4096;
 const RUSSIAN: [&str; 3] = ["ru", "su", "xn--p1ai"];
 
 /// Everything the user can add to the generated document. No other rules exist.
@@ -24,7 +25,7 @@ impl Rules {
         self
     }
 
-    pub(super) fn valid(&self) -> bool {
+    pub(crate) fn valid(&self) -> bool {
         // The Russian preset does not count against the user's own list.
         self.domains.len() <= MAX_DOMAINS + RUSSIAN.len()
             // The parser writes lower case only.
@@ -93,6 +94,26 @@ pub fn parse_apps(text: &str) -> Option<BTreeSet<String>> {
         .map(|name| valid_app(name).then(|| name.to_owned()))
         .collect::<Option<BTreeSet<_>>>()?;
     (apps.len() <= MAX_APPS).then_some(apps)
+}
+
+/// Android package names separated by commas. A name never contains anything that could start
+/// another command of the interface description.
+pub fn parse_packages(text: &str) -> Option<BTreeSet<String>> {
+    if text.len() > MAX_PACKAGES_TEXT {
+        return None;
+    }
+    text.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            let valid = name.contains('.')
+                && name.split('.').all(|part| {
+                    part.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                        && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+                });
+            valid.then(|| name.to_owned())
+        })
+        .collect()
 }
 
 #[cfg(test)]

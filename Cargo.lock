@@ -865,6 +865,7 @@ dependencies = [
  "reqwest",
  "rustix 1.1.6",
  "rustls",
+ "rustls-native-certs",
  "semver",
  "serde",
  "serde_json",

@@ -62,7 +62,7 @@ pub(super) fn restore<N: Native>(
     // A later local proxy session must not replace the system's VPN.
     options.proxy = false;
     tunnel
-        .prepare(&profile, Routing::Custom(&rules), &options)
+        .prepare(&profile, Routing::Custom(&rules), &options, false)
         .ok()?
         .then_some(index)
 }

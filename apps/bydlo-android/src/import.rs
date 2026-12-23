@@ -101,7 +101,7 @@ impl Importer {
                     Ok(Parsed::Ready(data)) if shared => {
                         let contents = Contents {
                             profiles: data.profiles,
-                            appearance: None,
+                            ..Contents::default()
                         };
                         preview(ui, &this.pending, contents);
                     }
@@ -242,7 +242,7 @@ pub(crate) mod tests {
         let data = import::parse_subscription("socks://user:secret@example.org:1080#Home").unwrap();
         let contents = Contents {
             profiles: data.profiles,
-            appearance: None,
+            ..Contents::default()
         };
         preview(&ui, &importer.pending, contents);
         assert_eq!(ui.get_transfer_step(), 3);

@@ -305,22 +305,25 @@ fn mock_desktop_session() {
     assert_eq!(ui.get_received(), "—");
     assert_eq!(ui.get_sent(), "—");
     assert_eq!(ui.menu().labels[1], "Отключить");
+    ui.show_telegram(bydlo_runtime::tg_ws::Form {
+        port: "2443".into(),
+        listen: "192.168.1.20".into(),
+        ..Default::default()
+    });
+    assert_eq!(ui.get_tg_port(), "2443");
+    ui.set_tg_listen("10.0.0.1".into());
+    ui.invoke_reset_telegram();
+    assert_eq!(ui.get_tg_listen(), "192.168.1.20");
     let rotations = Rc::new(std::cell::Cell::new(0));
     let observed = rotations.clone();
-    ui.on_telegram_settings(move |rotate, _| {
-        assert!(rotate);
+    ui.on_telegram_key(move || {
         observed.set(observed.get() + 1);
     });
     ui.invoke_decide_telegram_key(false);
     assert_eq!(rotations.get(), 0);
     ui.invoke_decide_telegram_key(true);
     assert_eq!(rotations.get(), 1);
-    let tg = telegram(
-        &ui,
-        policy,
-        Arc::new(Store::at("unused".into())),
-        RequestLog::default(),
-    );
+    let tg = telegram(&ui, policy, Arc::new(Store::at("unused".into())), None);
     ui.invoke_telegram();
     assert!(ui.get_tg() && tg.borrow().is_none());
     let zap = zapret(&ui);

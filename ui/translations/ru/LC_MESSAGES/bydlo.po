@@ -780,8 +780,8 @@ msgid "Export profiles"
 msgstr "Экспорт профилей"
 
 msgctxt "Desktop"
-msgid "The file contains every profile with its keys and passwords. Anyone who has the file and its password can use them. Keep the password separate from the file."
-msgstr "Файл содержит все профили с ключами и паролями. Любой, у кого есть файл и его пароль, сможет ими пользоваться. Храните пароль отдельно от файла."
+msgid "The file contains every profile with its keys and passwords, the subscription addresses and the exclusions. Anyone who has the file and its password can use them. Keep the password separate from the file."
+msgstr "Файл содержит все профили с ключами и паролями, адреса подписок и исключения. Любой, у кого есть файл и его пароль, сможет ими пользоваться. Храните пароль отдельно от файла."
 
 msgctxt "Desktop"
 msgid "Enter the password that was set during export."
@@ -808,8 +808,8 @@ msgid "The file has no profiles."
 msgstr "В файле нет профилей."
 
 msgctxt "Desktop"
-msgid "Profiles in the file: {}. Existing profiles are kept; identical ones are skipped."
-msgstr "Профилей в файле: {}. Имеющиеся профили сохранятся, совпадающие будут пропущены."
+msgid "Profiles in the file: {}. Existing profiles, subscriptions and exclusions are kept; identical ones are skipped."
+msgstr "Профилей в файле: {}. Имеющиеся профили, подписки и исключения сохранятся, одинаковые будут пропущены."
 
 msgctxt "Desktop"
 msgid "Include theme and accent"
@@ -1064,16 +1064,16 @@ msgid "Key changed. Start the proxy and copy the new link."
 msgstr "Ключ изменён. Запустите прокси и скопируйте новую ссылку."
 
 msgctxt "Desktop"
-msgid "Port saved. Update the proxy in Telegram."
-msgstr "Порт сохранён. Обновите прокси в Telegram."
+msgid "Saved. Start the proxy and copy the new link to Telegram."
+msgstr "Сохранено. Запустите прокси и скопируйте новую ссылку в Telegram."
 
 msgctxt "Desktop"
 msgid "A client connection failed. The proxy is still running."
 msgstr "Ошибка подключения клиента. Прокси продолжает работать."
 
 msgctxt "Desktop"
-msgid "Stop the proxy to change the port or key."
-msgstr "Остановите прокси, чтобы изменить порт или ключ."
+msgid "Stop the proxy to change its settings or key."
+msgstr "Остановите прокси, чтобы изменить настройки или ключ."
 
 msgctxt "Desktop"
 msgid "Local port"
@@ -1426,3 +1426,103 @@ msgstr "Вернуть встроенный"
 msgctxt "Desktop"
 msgid "Use the bundled {}"
 msgstr "Вернуть встроенный {}"
+
+msgctxt "Desktop"
+msgid "outside the VPN"
+msgstr "мимо VPN"
+
+msgctxt "Desktop"
+msgid "The file changes what goes outside the VPN. Disconnect to import it."
+msgstr "Файл меняет список того, что идёт мимо VPN. Отключитесь, чтобы импортировать его."
+
+msgctxt "Desktop"
+msgid "Address for the local network"
+msgstr "Адрес для локальной сети"
+
+msgctxt "Desktop"
+msgid "A private address of this device. Leave it empty to accept only programs on this device."
+msgstr "Частный адрес этого устройства. Если поле пустое, прокси доступен только программам на этом устройстве."
+
+msgctxt "Desktop"
+msgid "Anyone in the local network who has the link can use the proxy. BYDLO does not change the firewall. After you share the link, change the key to take the access back."
+msgstr "Прокси сможет пользоваться любой в локальной сети, у кого есть ссылка. BYDLO не меняет настройки файрвола. Чтобы отозвать доступ, смените ключ."
+
+msgctxt "Desktop"
+msgid "Trusted node for PROXY v1"
+msgstr "Доверенный узел для PROXY v1"
+
+msgctxt "Desktop"
+msgid "Private address of your reverse proxy. With it BYDLO accepts connections only from this node."
+msgstr "Частный адрес вашего обратного прокси. Если он указан, BYDLO принимает подключения только с этого узла."
+
+msgctxt "Desktop"
+msgid "Fake TLS domain"
+msgstr "Домен для Fake TLS"
+
+msgctxt "Desktop"
+msgid "Telegram will connect to the proxy as if to this site. The link changes."
+msgstr "Telegram будет подключаться к прокси как к этому сайту. Ссылка изменится."
+
+msgctxt "Desktop"
+msgid "Worker domains (comma-separated)"
+msgstr "Домены Worker (через запятую)"
+
+msgctxt "Desktop"
+msgid "Your Cloudflare Workers. They are tried after a direct connection."
+msgstr "Ваши Cloudflare Workers. Прокси пробует их после прямого подключения."
+
+msgctxt "Desktop"
+msgid "CF domains (comma-separated)"
+msgstr "CF-домены (через запятую)"
+
+msgctxt "Desktop"
+msgid "Intermediate nodes behind Cloudflare. Your own list replaces the downloaded one."
+msgstr "Промежуточные узлы за Cloudflare. Свой список заменяет загруженный."
+
+msgctxt "Desktop"
+msgid "Download the CF domain list from GitHub"
+msgstr "Загружать список CF-доменов с GitHub"
+
+msgctxt "Desktop"
+msgid "At the start and every hour while the proxy runs. The author of the list chooses the intermediate nodes. Each download is in the request journal."
+msgstr "При запуске и раз в час, пока прокси работает. Промежуточные узлы выбирает автор списка. Каждая загрузка видна в журнале запросов."
+
+msgctxt "Desktop"
+msgid "Fall back to plain TCP"
+msgstr "Резервное подключение по TCP"
+
+msgctxt "Desktop"
+msgid "Save proxy settings"
+msgstr "Сохранить настройки прокси"
+
+msgctxt "Desktop"
+msgid "Could not download the CF domain list. The proxy works without it and will try again in an hour."
+msgstr "Не удалось загрузить список CF-доменов. Прокси работает без него и повторит попытку через час."
+
+msgctxt "Desktop"
+msgid "Enter a private IPv4 address of this device, for example 192.168.1.20."
+msgstr "Введите частный IPv4-адрес этого устройства, например 192.168.1.20."
+
+msgctxt "Desktop"
+msgid "The trusted node needs a private IPv4 address."
+msgstr "У доверенного узла должен быть частный IPv4-адрес."
+
+msgctxt "Desktop"
+msgid "Enter one domain for Fake TLS, for example example.org."
+msgstr "Введите один домен для Fake TLS, например example.org."
+
+msgctxt "Desktop"
+msgid "Check the Worker and CF domains. Enter names without https:// and paths, 128 at most."
+msgstr "Проверьте домены Worker и CF. Вводите имена без https:// и пути, не больше 128."
+
+msgctxt "Desktop"
+msgid "This device does not have the address {}. Check the network or change it under Advanced."
+msgstr "У этого устройства нет адреса {}. Проверьте сеть или измените адрес в разделе «Дополнительно»."
+
+msgctxt "Desktop"
+msgid "This works only while the BYDLO window is open."
+msgstr "Работает, только пока открыто окно BYDLO."
+
+msgctxt "Desktop"
+msgid "The proxy keeps running after you close the window. Stop it here or in the notification."
+msgstr "Прокси продолжит работать после закрытия окна. Остановить его можно здесь или в уведомлении."

@@ -9,7 +9,7 @@ use jni::{
     EnvUnowned,
     errors::ThrowRuntimeExAndDefault,
     objects::JObject,
-    sys::{jboolean, jint},
+    sys::{jboolean, jint, jlong},
 };
 use slint::ComponentHandle;
 use std::{
@@ -87,8 +87,10 @@ pub(crate) fn bind(ui: &Desktop, profiles: Rc<RefCell<Profiles>>) -> slint::Time
         ui.invoke_profile_selected(ui.get_selected());
         let prefs = ui.prefs();
         let rules = prefs.rules(false);
+        let retry = prefs.retry;
         let options = prefs.android.unwrap_or_default();
-        vpn::connect(&profiles.borrow(), index, Routing::Custom(&rules), &options);
+        let routing = Routing::Custom(&rules);
+        vpn::connect(&profiles.borrow(), index, routing, &options, retry);
         // Show the same failure again after another attempt.
         shown.set(None);
     });
@@ -182,6 +184,28 @@ extern "system" fn Java_org_bydlo_preview_Native_watch<'l>(
     _this: JObject<'l>,
 ) {
     vpn::watch();
+}
+
+/// Milliseconds before the next attempt, or -1 when the connection has ended.
+#[allow(unsafe_code, non_snake_case)]
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_bydlo_preview_Native_retry<'l>(
+    _env: EnvUnowned<'l>,
+    _this: JObject<'l>,
+) -> jlong {
+    vpn::retry()
+        .and_then(|delay| jlong::try_from(delay.as_millis()).ok())
+        .unwrap_or(-1)
+}
+
+/// True once for a connection that worked and then failed for good.
+#[allow(unsafe_code, non_snake_case)]
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_bydlo_preview_Native_lost<'l>(
+    _env: EnvUnowned<'l>,
+    _this: JObject<'l>,
+) -> jboolean {
+    vpn::lost()
 }
 
 #[allow(unsafe_code, non_snake_case)]

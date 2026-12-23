@@ -1,22 +1,38 @@
-//! Desktop lifecycle. The installation lock spans key selection through listener shutdown.
-use super::{Config, Error, Secret, TgWsProxy, Zeroizing};
+//! Settings and lifecycle. The installation lock spans key selection through listener shutdown.
+use super::{
+    Config, DomainSource, Error, Secret, TgWsProxy, Zeroizing,
+    config::{MAX_DOMAINS, domain, local},
+};
 use crate::{
     network::RequestLog,
     safety::{GuardedAction, SafetyPolicy},
-    storage::{Loaded, Settings, Store, exclusive_lock, writer_lock},
+    storage::{Loaded, Settings, Store, TelegramOptions, exclusive_lock, writer_lock},
     vault::Vault,
 };
 use bydlo_platform::{KeyStore, OsKeyring};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use std::{
+    net::Ipv4Addr,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tokio::{sync::oneshot, task::JoinHandle};
 
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum ToolError {
     #[error("invalid port")]
     InvalidPort,
+    #[error("the address is not private")]
+    InvalidListen,
+    #[error("the address of the trusted node is not private")]
+    InvalidNode,
+    #[error("invalid Fake TLS domain")]
+    InvalidTls,
+    #[error("invalid Worker or CF domain")]
+    InvalidDomains,
+    #[error("the address does not belong to this device")]
+    Address,
     #[error("port in use")]
     InUse,
     #[error("cannot access Telegram settings or vault")]
@@ -27,10 +43,102 @@ pub enum ToolError {
     Stopped,
 }
 
-pub fn configured_port(settings: &Settings) -> u16 {
+fn configured_port(settings: &Settings) -> u16 {
     settings
         .telegram_port
         .unwrap_or_else(|| Config::default().port)
+}
+
+fn configuration(settings: &Settings) -> Config {
+    let options = settings.telegram.clone();
+    let default = Config::default();
+    Config {
+        port: configured_port(settings),
+        listen: options.listen.unwrap_or(default.listen),
+        trusted_proxy: options.trusted_proxy,
+        tcp_fallback: !options.no_tcp,
+        cf_domains: options.cf_domains,
+        worker_domains: options.worker_domains,
+        refresh_domains: options.refresh_domains,
+        fake_tls_domain: options.fake_tls_domain,
+        ..default
+    }
+}
+
+/// The settings as the user types them. An empty field means the default value.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Form {
+    pub port: String,
+    pub listen: String,
+    pub node: String,
+    pub tls: String,
+    pub workers: String,
+    pub domains: String,
+    pub refresh: bool,
+    pub tcp: bool,
+}
+
+impl Form {
+    pub fn new(settings: &Settings) -> Self {
+        let options = &settings.telegram;
+        let address = |ip: Option<Ipv4Addr>| ip.map(|ip| ip.to_string()).unwrap_or_default();
+        Self {
+            port: configured_port(settings).to_string(),
+            listen: address(options.listen),
+            node: address(options.trusted_proxy),
+            tls: options.fake_tls_domain.clone().unwrap_or_default(),
+            workers: options.worker_domains.join(", "),
+            domains: options.cf_domains.join(", "),
+            refresh: options.refresh_domains,
+            tcp: !options.no_tcp,
+        }
+    }
+
+    fn parse(&self) -> Result<(u16, TelegramOptions), ToolError> {
+        let port = parse_port(self.port.trim())?;
+        let address = |text: &str, error| match text.trim() {
+            "" => Ok(None),
+            text => match text.parse().ok().filter(|ip| local(*ip)) {
+                Some(ip) => Ok(Some(ip)),
+                None => Err(error),
+            },
+        };
+        let mut tls = parse_domains(&self.tls).ok_or(ToolError::InvalidTls)?;
+        if tls.len() > 1 {
+            return Err(ToolError::InvalidTls);
+        }
+        let list = |text: &str| parse_domains(text).ok_or(ToolError::InvalidDomains);
+        let options = TelegramOptions {
+            listen: address(&self.listen, ToolError::InvalidListen)?
+                .filter(|ip| *ip != Ipv4Addr::LOCALHOST),
+            trusted_proxy: address(&self.node, ToolError::InvalidNode)?,
+            fake_tls_domain: tls.pop(),
+            worker_domains: list(&self.workers)?,
+            cf_domains: list(&self.domains)?,
+            refresh_domains: self.refresh,
+            no_tcp: !self.tcp,
+        };
+        if options.worker_domains.len() + options.cf_domains.len() > MAX_DOMAINS {
+            return Err(ToolError::InvalidDomains);
+        }
+        Ok((port, options))
+    }
+}
+
+/// Keeps the order of the user. International names become punycode.
+fn parse_domains(text: &str) -> Option<Vec<String>> {
+    let mut list = Vec::new();
+    let names = text.split(|c: char| c == ',' || c == ';' || c.is_whitespace());
+    for name in names.filter(|name| !name.is_empty()) {
+        let name = bydlo_core::generate::parse_domains(name)?.pop_first()?;
+        if !domain(&name) {
+            return None;
+        }
+        if !list.contains(&name) {
+            list.push(name);
+        }
+    }
+    Some(list)
 }
 
 fn parse_port(value: &str) -> Result<u16, ToolError> {
@@ -51,18 +159,20 @@ fn installation(store: &Store) -> Result<std::fs::File, ToolError> {
     exclusive_lock(store.directory(), "telegram.lock").map_err(|_| ToolError::Unavailable)
 }
 
-pub fn save_port(store: &Store, value: &str) -> Result<u16, ToolError> {
-    let port = parse_port(value)?;
+/// Check and save every field, or change nothing. Returns the saved values.
+pub fn save(store: &Store, form: &Form) -> Result<Form, ToolError> {
+    let (port, options) = form.parse()?;
     let _installation = installation(store)?;
     let _writer = writer_lock(store.directory()).map_err(|_| ToolError::Storage)?;
     let Loaded::Current(mut state) = store.load_locked().map_err(|_| ToolError::Storage)? else {
         return Err(ToolError::Storage);
     };
-    if configured_port(&state.settings) != port {
+    if configured_port(&state.settings) != port || state.settings.telegram != options {
         state.settings.telegram_port = Some(port);
+        state.settings.telegram = options;
         store.save_locked(&state).map_err(|_| ToolError::Storage)?;
     }
-    Ok(port)
+    Ok(Form::new(&state.settings))
 }
 
 fn key(
@@ -81,7 +191,7 @@ fn key(
         .map_err(|_| ToolError::Storage)
 }
 
-fn allowed(policy: SafetyPolicy) -> Result<(), ToolError> {
+pub(super) fn allowed(policy: SafetyPolicy) -> Result<(), ToolError> {
     policy
         .with_process()
         .ensure_allowed(GuardedAction::StartEngine)
@@ -94,37 +204,70 @@ pub fn regenerate(store: &Store, policy: SafetyPolicy) -> Result<(), ToolError> 
     key(store, OsKeyring, true).map(|_| ())
 }
 
+/// Problems of a running proxy. Before the first start there is nothing to report.
+#[cfg(any(target_os = "android", test))]
+#[derive(Clone)]
+pub(super) struct Flags {
+    client: Option<Arc<AtomicBool>>,
+    domains: Option<Arc<AtomicBool>>,
+}
+
+#[cfg(any(target_os = "android", test))]
+impl Flags {
+    pub(super) const NONE: Self = Self {
+        client: None,
+        domains: None,
+    };
+    pub(super) fn client_failed(&self) -> bool {
+        set(&self.client)
+    }
+    pub(super) fn domains_failed(&self) -> bool {
+        set(&self.domains)
+    }
+}
+
+#[cfg(any(target_os = "android", test))]
+fn set(flag: &Option<Arc<AtomicBool>>) -> bool {
+    flag.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
+}
+
 #[allow(missing_debug_implementations)] // Contains the Telegram URI.
 pub struct Telegram {
     stop: oneshot::Sender<()>,
     task: JoinHandle<super::Result<()>>,
     link: Secret<Zeroizing<String>>,
     client_error: Arc<AtomicBool>,
+    domains_error: Arc<AtomicBool>,
 }
 
 impl Telegram {
+    /// Start with the saved settings. `domains` is used only with the user's permission.
     pub async fn start(
         store: Arc<Store>,
         policy: SafetyPolicy,
-        port: String,
         log: RequestLog,
+        domains: Option<DomainSource>,
     ) -> Result<Self, ToolError> {
         allowed(policy)?;
-        let port = parse_port(&port)?;
-        let (lock, secret) = tokio::task::spawn_blocking(move || {
+        let (lock, config, secret) = tokio::task::spawn_blocking(move || {
             let lock = installation(&store)?;
+            let settings = store.settings().map_err(|_| ToolError::Storage)?;
             let secret = key(&store, OsKeyring, false)?;
-            Ok::<_, ToolError>((lock, secret))
+            Ok::<_, ToolError>((lock, configuration(&settings), secret))
         })
         .await
         .map_err(|_| ToolError::Storage)??;
-        let proxy = TgWsProxy::bind(&policy, port, secret)
+        let mut proxy = TgWsProxy::bind_with_config(&policy, config, secret)
             .await
             .map_err(start_error)?;
+        if let Some(source) = domains {
+            proxy = proxy.with_domain_source(source);
+        }
         let link = proxy.link().map_err(start_error)?;
         let (stop, rx) = oneshot::channel();
         let client_error = Arc::new(AtomicBool::new(false));
-        let failed = client_error.clone();
+        let domains_error = Arc::new(AtomicBool::new(false));
+        let (failed, no_domains) = (client_error.clone(), domains_error.clone());
         let task = tokio::spawn(async move {
             let _lock = lock;
             proxy
@@ -133,7 +276,13 @@ impl Telegram {
                         let _ = rx.await;
                     },
                     move |host| log.telegram(host),
-                    move |_| failed.store(true, Ordering::Relaxed),
+                    move |error| {
+                        let flag = match error {
+                            Error::Domains => &no_domains,
+                            _ => &failed,
+                        };
+                        flag.store(true, Ordering::Relaxed);
+                    },
                 )
                 .await
         });
@@ -142,6 +291,7 @@ impl Telegram {
             task,
             link,
             client_error,
+            domains_error,
         })
     }
 
@@ -155,6 +305,29 @@ impl Telegram {
 
     pub fn client_failed(&self) -> bool {
         self.client_error.load(Ordering::Relaxed)
+    }
+
+    /// The CF domain list could not be downloaded in this session.
+    pub fn domains_failed(&self) -> bool {
+        self.domains_error.load(Ordering::Relaxed)
+    }
+
+    #[cfg(any(target_os = "android", test))]
+    pub(super) fn flags(&self) -> Flags {
+        Flags {
+            client: Some(self.client_error.clone()),
+            domains: Some(self.domains_error.clone()),
+        }
+    }
+
+    /// Serve until `stop` resolves. An earlier end is an error.
+    #[cfg(any(target_os = "android", test))]
+    pub(super) async fn until(mut self, stop: impl Future<Output = ()>) -> Result<(), ToolError> {
+        tokio::select! {
+            () = stop => {}
+            _ = &mut self.task => return Err(ToolError::Stopped),
+        }
+        self.finish(true).await
     }
 
     pub async fn finish(self, requested: bool) -> Result<(), ToolError> {
@@ -171,12 +344,13 @@ impl Telegram {
 fn start_error(error: Error) -> ToolError {
     match error {
         Error::InUse => ToolError::InUse,
+        Error::Address => ToolError::Address,
         _ => ToolError::Unavailable,
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::tg_ws::{bind_error, telegram_link};
     use bydlo_platform::KeyringUnavailable;
@@ -200,6 +374,78 @@ mod tests {
         }
     }
 
+    fn port(value: &str) -> Form {
+        Form {
+            port: value.into(),
+            ..Form::new(&Settings::default())
+        }
+    }
+
+    #[test]
+    fn defaults_stay_on_loopback_and_bad_values_change_nothing() {
+        let config = configuration(&Settings::default());
+        assert_eq!(config.listen, Ipv4Addr::LOCALHOST);
+        assert!(config.tcp_fallback && !config.refresh_domains);
+        assert!(config.trusted_proxy.is_none() && config.fake_tls_domain.is_none());
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().into());
+        let form = Form {
+            port: "2443".into(),
+            listen: " 192.168.1.20 ".into(),
+            node: "10.0.0.2".into(),
+            tls: "Example.org".into(),
+            workers: "b.example.net, a.example.net b.example.net".into(),
+            domains: "example.com".into(),
+            refresh: true,
+            tcp: false,
+        };
+        let saved = save(&store, &form).unwrap();
+        assert_eq!(saved.listen, "192.168.1.20");
+        assert_eq!(saved.workers, "b.example.net, a.example.net");
+        // The settings timer of the window does not know these fields and must keep them.
+        store.save_desktop(Settings::default()).unwrap();
+        let settings = store.settings().unwrap();
+        assert_eq!(Form::new(&settings), saved);
+        let config = configuration(&settings);
+        assert!(config.validate().is_ok());
+        assert_eq!(config.trusted_proxy, Some(Ipv4Addr::new(10, 0, 0, 2)));
+        assert_eq!(config.fake_tls_domain.as_deref(), Some("example.org"));
+        assert!(config.refresh_domains && !config.tcp_fallback);
+
+        type Edit = fn(&mut Form);
+        let bad: [(Edit, ToolError); 9] = [
+            (|f| f.port = "80".into(), ToolError::InvalidPort),
+            (|f| f.listen = "0.0.0.0".into(), ToolError::InvalidListen),
+            (|f| f.listen = "8.8.8.8".into(), ToolError::InvalidListen),
+            (|f| f.listen = "home".into(), ToolError::InvalidListen),
+            (|f| f.node = "203.0.113.1".into(), ToolError::InvalidNode),
+            (
+                |f| f.tls = "a.example, b.example".into(),
+                ToolError::InvalidTls,
+            ),
+            (|f| f.tls = "1.1.1.1".into(), ToolError::InvalidTls),
+            (
+                |f| f.workers = "https://example.org/x".into(),
+                ToolError::InvalidDomains,
+            ),
+            (
+                |f| f.domains = "localhost".into(),
+                ToolError::InvalidDomains,
+            ),
+        ];
+        for (edit, error) in bad {
+            let mut form = saved.clone();
+            edit(&mut form);
+            assert_eq!(save(&store, &form), Err(error));
+        }
+        assert_eq!(store.settings().unwrap(), settings);
+        // Loopback typed by hand is the default.
+        let mut form = saved;
+        form.listen = "127.0.0.1".into();
+        assert_eq!(save(&store, &form).unwrap().listen, "");
+    }
+
     fn link(store: &Store, keys: &Keys) -> Secret<Zeroizing<String>> {
         let secret = key(store, keys, false).unwrap();
         telegram_link(
@@ -220,7 +466,7 @@ mod tests {
             configured_port(&serde_json::from_str(&old).unwrap()),
             Config::default().port
         );
-        save_port(&open(), "23456").unwrap();
+        save(&open(), &port("23456")).unwrap();
         let first = link(&open(), &keys);
         let path = dir.path().join("secrets.bin");
         let before = fs::read(&path).unwrap();
@@ -275,14 +521,18 @@ mod tests {
             start_error(bind_error(std::io::ErrorKind::AddrInUse.into())),
             ToolError::InUse
         );
+        assert_eq!(
+            start_error(bind_error(std::io::ErrorKind::AddrNotAvailable.into())),
+            ToolError::Address
+        );
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path().into());
         let _running = installation(&store).unwrap();
         assert!(installation(&store).is_err());
-        assert_eq!(save_port(&store, "23456"), Err(ToolError::Unavailable));
+        assert_eq!(save(&store, &port("23456")), Err(ToolError::Unavailable));
     }
 
-    fn fake(crash: bool) -> Telegram {
+    pub(in crate::tg_ws) fn fake(crash: bool) -> Telegram {
         let (stop, rx) = oneshot::channel();
         Telegram {
             stop,
@@ -295,6 +545,7 @@ mod tests {
             }),
             link: Secret::new(Zeroizing::new(String::from("fake"))),
             client_error: Arc::new(AtomicBool::new(true)),
+            domains_error: Arc::default(),
         }
     }
 

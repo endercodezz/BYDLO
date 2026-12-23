@@ -66,6 +66,7 @@ pub(super) fn bind(ui: &Desktop, state: Rc<RefCell<Vpn>>, store: Arc<Store>) {
                     Ok(Ok(_)) => Notice::TransferExported,
                     Ok(Err(Error::File)) => Notice::TransferWriteFailed,
                     Ok(Err(Error::Profiles(e))) => profile_error(e),
+                    Ok(Err(Error::Packages)) => Notice::InvalidApps,
                     Ok(Err(Error::Format(_) | Error::Random)) | Err(_) => {
                         Notice::ProfileStorageFailed
                     }
@@ -111,14 +112,7 @@ pub(super) fn bind(ui: &Desktop, state: Rc<RefCell<Vpn>>, store: Arc<Store>) {
             ui.set_transfer_busy(false);
             match result {
                 Ok(Ok(contents)) => {
-                    let preview = contents.preview();
-                    let rows = preview
-                        .profiles
-                        .into_iter()
-                        .map(|(name, protocol)| format!("{name} · {protocol}").into())
-                        .collect::<Vec<slint::SharedString>>();
-                    ui.set_transfer_preview(Rc::new(slint::VecModel::from(rows)).into());
-                    ui.set_transfer_has_appearance(preview.appearance);
+                    ui.show_transfer(&contents);
                     opened.borrow_mut().contents = Some(contents);
                     ui.set_transfer_step(3);
                 }
@@ -140,20 +134,18 @@ pub(super) fn bind(ui: &Desktop, state: Rc<RefCell<Vpn>>, store: Arc<Store>) {
     let chosen = pending.clone();
     ui.on_apply_transfer(move |appearance| {
         let Some(ui) = weak.upgrade() else { return };
-        let Some(contents) = std::mem::take(&mut *chosen.borrow_mut()).contents else {
+        // The exclusions on screen must be those of the running connection.
+        if ui.get_phase() != Phase::Idle && ui.get_transfer_has_exclusions() {
+            return;
+        }
+        let Some(mut contents) = std::mem::take(&mut *chosen.borrow_mut()).contents else {
             ui.set_transfer_step(0);
             return;
         };
-        if appearance && let Some(look) = &contents.appearance {
-            let mut prefs = ui.prefs();
-            transfer::apply_appearance(&mut prefs, look);
-            // The preference timer saves the new appearance.
-            if ui.configure(&prefs).is_err() {
-                ui.set_notice(Notice::LanguageSwitchFailed);
-            }
-        }
+        let look = contents.appearance.take().filter(|_| appearance);
+        let exclusions = std::mem::take(&mut contents.exclusions);
         ui.set_transfer_preview(Default::default());
-        let count = contents.profiles.len();
+        let count = contents.count();
         let active = (ui.get_phase() != Phase::Idle).then(|| ui.get_selected() as usize);
         let current = state.borrow().profiles.clone();
         let store = store.clone();
@@ -172,20 +164,11 @@ pub(super) fn bind(ui: &Desktop, state: Rc<RefCell<Vpn>>, store: Arc<Store>) {
             ui.set_transfer_step(0);
             match result {
                 Ok(Ok(applied)) => {
-                    ui.show_profiles(&applied.profiles, active.unwrap_or(applied.first));
+                    ui.finish_transfer(&applied, count, &exclusions, look.as_ref(), active);
                     state.borrow_mut().profiles = applied.profiles;
                     if active.is_none() && applied.added > 0 {
                         ui.invoke_profile_selected(ui.get_selected());
                     }
-                    ui.set_notice(if applied.added == 0 && count > 0 {
-                        Notice::DuplicateProfiles
-                    } else if applied.added < count {
-                        Notice::EntriesSkipped
-                    } else if active.is_some() {
-                        Notice::ProfilesAdded
-                    } else {
-                        Notice::None
-                    });
                 }
                 Ok(Err(Error::Profiles(e))) => ui.set_notice(profile_error(e)),
                 _ => ui.set_notice(Notice::ProfileStorageFailed),

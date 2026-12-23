@@ -4,6 +4,7 @@
 //!
 //! The configuration stays in Rust: the service receives only interface settings.
 use crate::{
+    diagnostics::Diagnostics,
     engines::{
         self, State,
         library::{LibraryEngine, LibraryKind, Native},
@@ -15,15 +16,16 @@ use bydlo_core::{
     engine::Engine,
     generate::{self, Mode, Routing},
     profile::{Credentials, ImportedProfile, Protocol, Secret},
+    redaction::Event,
 };
 use std::{
     fmt::Write as _,
     num::NonZeroU16,
-    sync::{Mutex, MutexGuard, PoisonError},
-    time::Instant,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    time::{Duration, Instant},
 };
 use thiserror::Error;
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::{Receiver, error::RecvError};
 
 #[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
 pub enum Error {
@@ -155,34 +157,42 @@ fn plan(
 
 fn exclude_apps(interface: &mut String, apps: &str) -> Result<(), Error> {
     // Package names must never introduce extra Builder commands.
-    if apps.len() > 4096 {
-        return Err(Error::ExcludedApp);
-    }
-    for name in apps
-        .split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
-        if !name.contains('.')
-            || !name.split('.').all(|part| {
-                part.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                    && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            })
-        {
-            return Err(Error::ExcludedApp);
-        }
+    for name in generate::parse_packages(apps).ok_or(Error::ExcludedApp)? {
         let _ = writeln!(interface, "exclude {name}");
     }
     Ok(())
 }
 
+/// `components/android-engines/build.py` checks that the APK carries exactly these versions.
+fn engine_versions(text: &mut String) {
+    const LOCK: &str = include_str!("../../../components/components.lock.json");
+    const AMNEZIAWG: &str = include_str!("../../../components/amneziawg-go/pins.json");
+    for (name, source, path) in [
+        ("sing-box", LOCK, "/sing-box/schema"),
+        ("xray", LOCK, "/xray/schema"),
+        ("amneziawg", AMNEZIAWG, "/version"),
+    ] {
+        let source: Option<serde_json::Value> = serde_json::from_str(source).ok();
+        let version = source.as_ref().and_then(|v| v.pointer(path)?.as_str());
+        let _ = writeln!(text, "engine.{name}={}", version.unwrap_or("unknown"));
+    }
+}
+
 struct Shared {
     status: Status,
-    /// The configuration of a connection that waits for the interface.
-    config: Option<Plan>,
+    /// For the diagnostic report. A later connection does not clear it.
+    last_error: Option<Error>,
+    /// The configuration of the connection. It stays for a reconnection and ends with it.
+    plan: Option<Arc<Plan>>,
+    /// The connection waits for its interface.
+    waiting: bool,
+    /// Reconnections left.
+    retries: u8,
+    /// The engine has run, so its final failure is a lost connection.
+    connected: bool,
     proxy: bool,
     #[cfg(target_os = "android")]
-    manual: Option<std::sync::Arc<ImportedProfile>>,
+    manual: Option<Arc<ImportedProfile>>,
 }
 
 /// Lock order: `engine`, then `shared`. The window reads only `shared`, so a starting or
@@ -191,6 +201,15 @@ struct Tunnel<N> {
     policy: SafetyPolicy,
     engine: Mutex<LibraryEngine<N>>,
     shared: Mutex<Shared>,
+    /// The channel keeps the latest events until somebody asks for a report.
+    diagnostics: Mutex<(Receiver<Event>, Diagnostics<Error>)>,
+}
+
+impl Shared {
+    fn fail(&mut self, error: Error) {
+        self.last_error = Some(error);
+        self.status = Status::Failed(error);
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -201,10 +220,15 @@ impl<N: Native> Tunnel<N> {
     fn new(policy: SafetyPolicy, engine: LibraryEngine<N>) -> Self {
         Self {
             policy,
+            diagnostics: Mutex::new((engine.logs(), Diagnostics::default())),
             engine: Mutex::new(engine),
             shared: Mutex::new(Shared {
                 status: Status::Idle,
-                config: None,
+                last_error: None,
+                plan: None,
+                waiting: false,
+                retries: 0,
+                connected: false,
                 proxy: false,
                 #[cfg(target_os = "android")]
                 manual: None,
@@ -216,11 +240,25 @@ impl<N: Native> Tunnel<N> {
         lock(&self.shared).status
     }
 
+    /// The report of the desktop app without its helper. Nothing is loaded or started for it.
+    fn report(&self, device: bool, mock: bool, safe_dev: bool) -> String {
+        let last_error = lock(&self.shared).last_error;
+        let mut guard = lock(&self.diagnostics);
+        let (events, diagnostics) = &mut *guard;
+        diagnostics.receive(events);
+        if let Some(error) = last_error {
+            diagnostics.failure(error);
+        }
+        diagnostics.text(device, mock, safe_dev, engine_versions)
+    }
+
+    /// `retry` is the setting "Reconnect on failure".
     fn prepare(
         &self,
         profile: &ImportedProfile,
         routing: Routing<'_>,
         options: &AndroidOptions,
+        retry: bool,
     ) -> Result<bool, Error> {
         let config = self.config(profile, routing, options);
         let mut shared = lock(&self.shared);
@@ -231,12 +269,19 @@ impl<N: Native> Tunnel<N> {
             Ok(config) => {
                 let device = config.interface.is_some();
                 shared.proxy = !device;
-                shared.config = Some(config);
+                shared.plan = Some(Arc::new(config));
+                shared.waiting = true;
+                shared.retries = if retry {
+                    engines::RECONNECT_ATTEMPTS
+                } else {
+                    0
+                };
+                shared.connected = false;
                 shared.status = Status::Connecting;
                 Ok(device)
             }
             Err(error) => {
-                shared.status = Status::Failed(error);
+                shared.fail(error);
                 Err(error)
             }
         }
@@ -265,28 +310,43 @@ impl<N: Native> Tunnel<N> {
         self.policy
             .ensure_allowed(GuardedAction::PrivilegedOperation)
             .ok()?;
-        lock(&self.shared).config.as_ref()?.interface.clone()
+        let shared = lock(&self.shared);
+        let plan = shared.plan.as_ref().filter(|_| shared.waiting)?;
+        plan.interface.clone()
     }
 
     /// Starts the engine on the interface. Blocks until it is ready or has failed.
     fn run(&self, tun: Option<i32>) -> bool {
         let mut engine = lock(&self.engine);
-        let Some(config) = lock(&self.shared)
-            .config
-            .take_if(|plan| plan.interface.is_some() == tun.is_some())
-        else {
-            return false;
+        let config = {
+            let mut shared = lock(&self.shared);
+            let waiting = shared.waiting;
+            let plan = shared
+                .plan
+                .clone()
+                .filter(|plan| waiting && plan.interface.is_some() == tun.is_some());
+            let Some(plan) = plan else {
+                return false;
+            };
+            shared.waiting = false;
+            plan
         };
         let result = engine.start(config.kind, &config.config, tun);
         let mut shared = lock(&self.shared);
         // After a cancellation `end` waits for the engine and stops it.
         if shared.status == Status::Connecting {
-            shared.status = match result {
-                Ok(()) => Status::Connected {
-                    since: Instant::now(),
-                },
-                Err(error) => Status::Failed(error.into()),
-            };
+            match result {
+                Ok(()) => {
+                    shared.connected = true;
+                    shared.status = Status::Connected {
+                        since: Instant::now(),
+                    };
+                }
+                Err(error) => {
+                    shared.plan = None;
+                    shared.fail(error.into());
+                }
+            }
         }
         result.is_ok()
     }
@@ -306,7 +366,38 @@ impl<N: Native> Tunnel<N> {
         let state = *state.borrow();
         let mut shared = lock(&self.shared);
         if let (Status::Connected { .. }, State::Failed(error)) = (shared.status, state) {
-            shared.status = Status::Failed(error.into());
+            shared.fail(error.into());
+        }
+    }
+
+    /// After [`Self::watch`]: the pause before the next attempt, or `None` when the connection
+    /// has ended. Then [`Self::begin`] and [`Self::run`] start it again. As on the desktop,
+    /// only an unexpected exit is worth another attempt.
+    fn retry(&self) -> Option<Duration> {
+        let mut shared = lock(&self.shared);
+        let lost = shared.status == Status::Failed(engines::Error::Exited.into());
+        if !lost || shared.retries == 0 || shared.plan.is_none() {
+            shared.plan = None;
+            return None;
+        }
+        shared.retries -= 1;
+        shared.waiting = true;
+        shared.status = Status::Connecting;
+        Some(engines::RECONNECT_DELAY)
+    }
+
+    /// True once per connection that worked and then failed for good.
+    fn lost(&self) -> bool {
+        let mut shared = lock(&self.shared);
+        matches!(shared.status, Status::Failed(_)) && std::mem::take(&mut shared.connected)
+    }
+
+    /// The local proxy has no service: this thread owns it. `pause` waits before an attempt.
+    fn serve_proxy(&self, pause: impl Fn(Duration)) {
+        while self.run(None) {
+            self.watch();
+            let Some(delay) = self.retry() else { break };
+            pause(delay);
         }
     }
 
@@ -315,7 +406,9 @@ impl<N: Native> Tunnel<N> {
         let mut shared = lock(&self.shared);
         let active = matches!(shared.status, Status::Connecting | Status::Connected { .. });
         if active {
-            shared.config = None;
+            shared.plan = None;
+            shared.waiting = false;
+            shared.connected = false;
             #[cfg(target_os = "android")]
             {
                 shared.manual = None;
@@ -334,16 +427,20 @@ impl<N: Native> Tunnel<N> {
             return;
         }
         let stopped = engine.stop().err().map(Error::Engine);
-        lock(&self.shared).status = error.or(stopped).map_or(Status::Idle, Status::Failed);
+        let mut shared = lock(&self.shared);
+        match error.or(stopped) {
+            Some(error) => shared.fail(error),
+            None => shared.status = Status::Idle,
+        }
     }
 }
 
 #[cfg(target_os = "android")]
-pub(crate) use process::profile_removed;
+pub(crate) use process::profiles_changed;
 #[cfg(target_os = "android")]
 pub use process::{
-    active, begin, close_window, connect, disconnect, end, open_settings, restore, run, status,
-    watch,
+    active, begin, close_window, connect, disconnect, end, lost, open_settings, report, restore,
+    retry, run, status, watch,
 };
 
 #[cfg(target_os = "android")]
@@ -377,18 +474,20 @@ mod process {
         index: usize,
         routing: Routing<'_>,
         options: &AndroidOptions,
+        retry: bool,
     ) {
         let Some(profile) = profiles.0.get(index) else {
             return;
         };
-        if let Ok(device) = tunnel().prepare(profile, routing, options) {
+        if let Ok(device) = tunnel().prepare(profile, routing, options, retry) {
             SELECTED.store(index, Relaxed);
             if !device {
                 let started = std::thread::Builder::new()
                     .name("bydlo-proxy".into())
                     .spawn(|| {
-                        if tunnel().run(None) {
-                            tunnel().watch();
+                        tunnel().serve_proxy(std::thread::sleep);
+                        if tunnel().lost() {
+                            let _ = bydlo_platform::android::notify_lost();
                         }
                     });
                 if started.is_err() {
@@ -421,15 +520,23 @@ mod process {
         true
     }
 
-    pub(crate) fn profile_removed(index: usize) {
+    /// Follow the profile of the connection after a change of the list. `usize::MAX` stands
+    /// for a profile that is gone.
+    pub(crate) fn profiles_changed(successor: impl Fn(usize) -> Option<usize>) {
         let _ = SELECTED.fetch_update(Relaxed, Relaxed, |selected| {
-            (selected > index).then(|| selected - 1)
+            Some(successor(selected).unwrap_or(usize::MAX))
         });
+    }
+
+    pub fn report(device: bool, mock: bool, safe_dev: bool) -> String {
+        tunnel().report(device, mock, safe_dev)
     }
 
     /// The profile of the current connection, for a window that opens later.
     pub fn active() -> Option<usize> {
-        (!matches!(status(), Status::Idle | Status::Failed(_))).then(|| SELECTED.load(Relaxed))
+        (!matches!(status(), Status::Idle | Status::Failed(_)))
+            .then(|| SELECTED.load(Relaxed))
+            .filter(|index| *index != usize::MAX)
     }
 
     /// The local proxy has no service or notification. Never leave it running without its window.
@@ -476,6 +583,12 @@ mod process {
     pub fn watch() {
         tunnel().watch();
     }
+    pub fn retry() -> Option<Duration> {
+        tunnel().retry()
+    }
+    pub fn lost() -> bool {
+        tunnel().lost()
+    }
     pub fn end(error: Option<Error>) {
         tunnel().end(error);
     }
@@ -487,11 +600,7 @@ mod tests {
     use crate::engines::library::Sink;
     use std::{
         ffi::OsString,
-        sync::{
-            Arc,
-            atomic::{AtomicI32, AtomicU32, Ordering::SeqCst},
-        },
-        time::Duration,
+        sync::atomic::{AtomicI32, AtomicU32, Ordering::SeqCst},
     };
 
     /// The library of one test. `load` is a plain function, so it finds the fake here.
@@ -544,6 +653,7 @@ mod tests {
                 &profile,
                 Routing::EXCEPT_RUSSIAN,
                 &AndroidOptions::default(),
+                false,
             )
             .map(|_| ())
     }
@@ -563,7 +673,10 @@ mod tests {
                 proxy: true,
                 ..Default::default()
             };
-            assert_eq!(tunnel.prepare(&profile, Routing::All, &options), Err(error));
+            assert_eq!(
+                tunnel.prepare(&profile, Routing::All, &options, false),
+                Err(error)
+            );
             assert!(!tunnel.run(None));
         }
         assert_eq!(LIBRARY.with(|l| l.starts.load(SeqCst)), 0);
@@ -688,7 +801,11 @@ mod tests {
             let config = plan(&profile, Routing::All, &options).unwrap();
             assert!(config.config.expose().contains("127.0.0.1"));
             assert!(config.config.expose().contains("1080"));
-            assert!(!tunnel.prepare(&profile, Routing::All, &options).unwrap());
+            assert!(
+                !tunnel
+                    .prepare(&profile, Routing::All, &options, false)
+                    .unwrap()
+            );
             assert_eq!(tunnel.begin(), None);
             assert!(!tunnel.run(Some(7)));
             assert!(tunnel.run(None));
@@ -701,7 +818,7 @@ mod tests {
         }
         options.disable_xray = true;
         assert_eq!(
-            tunnel.prepare(&profile, Routing::All, &options),
+            tunnel.prepare(&profile, Routing::All, &options, false),
             Err(Error::Engine(engines::Error::Unsupported))
         );
     }
@@ -717,7 +834,7 @@ mod tests {
         };
         assert!(
             tunnel
-                .prepare(&profile, Routing::EXCEPT_RUSSIAN, &options)
+                .prepare(&profile, Routing::EXCEPT_RUSSIAN, &options, false)
                 .unwrap()
         );
         assert!(
@@ -735,7 +852,7 @@ mod tests {
         tunnel.end(None);
         options.excluded_apps = "org.example.app\nroute 0.0.0.0 0".into();
         assert_eq!(
-            tunnel.prepare(&profile, Routing::All, &options),
+            tunnel.prepare(&profile, Routing::All, &options, false),
             Err(Error::ExcludedApp)
         );
         assert_eq!(tunnel.begin(), None);
@@ -751,7 +868,11 @@ mod tests {
             proxy: true,
             ..Default::default()
         };
-        assert!(tunnel.prepare(profile, Routing::All, &options).unwrap());
+        assert!(
+            tunnel
+                .prepare(profile, Routing::All, &options, false)
+                .unwrap()
+        );
         assert_eq!(
             tunnel.begin().unwrap(),
             "mtu 1280\naddress 10.8.0.2 32\nroute 10.1.0.0 16\ndns 1.1.1.1\n"
@@ -763,7 +884,11 @@ mod tests {
         );
         tunnel.end(None);
         options.disable_awg = true;
-        assert!(tunnel.prepare(profile, Routing::All, &options).is_err());
+        assert!(
+            tunnel
+                .prepare(profile, Routing::All, &options, false)
+                .is_err()
+        );
     }
 
     #[test]
@@ -775,7 +900,7 @@ mod tests {
         let profile = config.into_profile(None).unwrap();
         let tunnel = tunnel("");
         tunnel
-            .prepare(&profile, Routing::All, &AndroidOptions::default())
+            .prepare(&profile, Routing::All, &AndroidOptions::default(), false)
             .unwrap();
         assert!(tunnel.run(Some(7)));
         assert!(matches!(tunnel.status(), Status::Connected { .. }));
@@ -857,5 +982,152 @@ mod tests {
             };
             assert_eq!(tunnel.status(), expected);
         }
+    }
+
+    fn retrying(tunnel: &Tunnel<Arc<Library>>, proxy: bool) {
+        let profile = bydlo_core::import::parse_link("socks://example.org:1234").unwrap();
+        let options = AndroidOptions {
+            proxy,
+            ..Default::default()
+        };
+        tunnel
+            .prepare(&profile, Routing::All, &options, true)
+            .unwrap();
+    }
+    fn crash(tunnel: &Tunnel<Arc<Library>>) {
+        let library = LIBRARY.with(Arc::clone);
+        lock(&library.sink).as_ref().unwrap()("stopped");
+        tunnel.watch();
+    }
+
+    #[test]
+    fn reconnects_as_often_as_the_desktop_and_reports_the_loss_once() {
+        let tunnel = tunnel("");
+        retrying(&tunnel, false);
+        let interface = tunnel.begin();
+        assert!(interface.is_some());
+        for attempt in 0..=engines::RECONNECT_ATTEMPTS {
+            assert_eq!(tunnel.begin(), interface);
+            assert!(tunnel.run(Some(7)));
+            crash(&tunnel);
+            let last = attempt == engines::RECONNECT_ATTEMPTS;
+            let pause = (!last).then_some(engines::RECONNECT_DELAY);
+            assert_eq!(tunnel.retry(), pause);
+            assert_eq!(tunnel.lost(), last);
+        }
+        assert!(!tunnel.lost());
+        assert_eq!(tunnel.begin(), None);
+        let failed = Status::Failed(engines::Error::Exited.into());
+        assert_eq!(tunnel.status(), failed);
+        assert_eq!(LIBRARY.with(|l| l.starts.load(SeqCst)), 4);
+    }
+
+    #[test]
+    fn no_attempt_without_the_setting_after_a_stop_or_a_refusal() {
+        let tunnel = tunnel("");
+        // The setting is off: the loss is still reported.
+        prepare(&tunnel, LINK).unwrap();
+        assert!(tunnel.run(Some(7)));
+        crash(&tunnel);
+        assert_eq!(tunnel.retry(), None);
+        assert!(tunnel.lost());
+        // Disconnected by the user, or the permission was revoked (`end` as well).
+        retrying(&tunnel, false);
+        assert!(tunnel.run(Some(7)));
+        tunnel.end(None);
+        assert_eq!(tunnel.retry(), None);
+        assert!(!tunnel.lost());
+        assert_eq!(tunnel.status(), Status::Idle);
+        // The same during the pause before an attempt.
+        retrying(&tunnel, false);
+        assert!(tunnel.run(Some(7)));
+        crash(&tunnel);
+        assert!(tunnel.retry().is_some());
+        tunnel.end(None);
+        assert_eq!(tunnel.begin(), None);
+        assert!(!tunnel.run(Some(7)) && !tunnel.lost());
+        // A connection that never worked is a failed start, not a loss.
+        LIBRARY.with(|l| l.code.store(3, SeqCst));
+        retrying(&tunnel, false);
+        assert!(!tunnel.run(Some(7)));
+        assert_eq!(tunnel.retry(), None);
+        assert!(!tunnel.lost());
+    }
+
+    #[test]
+    fn local_proxy_reconnects_until_it_is_stopped() {
+        let tunnel = tunnel("");
+        let library = LIBRARY.with(Arc::clone);
+        retrying(&tunnel, true);
+        std::thread::scope(|scope| {
+            // The fake library belongs to this thread, so the proxy runs here. The other thread
+            // always ends it, so a mistake fails the test instead of blocking it.
+            let user = scope.spawn(|| {
+                let started = |count| {
+                    let deadline = Instant::now() + Duration::from_secs(10);
+                    while library.starts.load(SeqCst) < count
+                        || !matches!(tunnel.status(), Status::Connected { .. })
+                    {
+                        if Instant::now() > deadline {
+                            return false;
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    true
+                };
+                let reconnected = started(1) && {
+                    lock(&library.sink).as_ref().unwrap()("stopped");
+                    started(2)
+                };
+                tunnel.end(None);
+                reconnected
+            });
+            tunnel.serve_proxy(|delay| assert_eq!(delay, engines::RECONNECT_DELAY));
+            assert!(user.join().unwrap());
+        });
+        assert_eq!(library.starts.load(SeqCst), 2);
+        assert!(!tunnel.lost());
+    }
+
+    #[test]
+    fn report_has_event_codes_but_no_server_key_or_raw_line() {
+        let tunnel = tunnel("");
+        prepare(&tunnel, LINK).unwrap();
+        assert!(tunnel.run(Some(7)));
+        let library = LIBRARY.with(Arc::clone);
+        for line in [
+            "ERROR dial tcp example.org:443: fake-secret",
+            "WARN 192.0.2.1 /data/user/0/config.json",
+            "stopped",
+        ] {
+            lock(&library.sink).as_ref().unwrap()(line);
+        }
+        tunnel.watch();
+        assert_eq!(tunnel.retry(), None);
+        let text = tunnel.report(true, false, true);
+        assert!(text.starts_with(&format!("BYDLO {}\nos=", crate::VERSION)));
+        assert!(text.contains("mode=tun mock=false safe_dev=true"));
+        assert!(text.contains("last_error=Some(Engine(Exited))"));
+        assert!(text.ends_with("events: Started Error Warning Stopped"));
+        for engine in ["sing-box", "xray", "amneziawg"] {
+            assert!(text.contains(&format!("engine.{engine}=")), "{text}");
+        }
+        assert!(!text.contains("unknown"), "{text}");
+        for private in [
+            "example.org",
+            "fake-secret",
+            "192.0.2.1",
+            "/data/",
+            "user",
+            "dial",
+        ] {
+            assert!(!text.contains(private), "{private}");
+        }
+        // A later disconnection keeps the last error.
+        prepare(&tunnel, LINK).unwrap();
+        tunnel.end(None);
+        let later = tunnel.report(true, false, true);
+        assert!(later.contains("last_error=Some(Engine(Exited))"));
+        assert!(later.contains("events: Started Error Warning Stopped"));
     }
 }

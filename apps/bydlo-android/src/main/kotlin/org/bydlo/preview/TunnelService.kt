@@ -4,6 +4,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.Context
 import android.content.Intent
 import android.graphics.drawable.Icon
 import android.net.VpnService
@@ -32,6 +33,8 @@ class TunnelService : VpnService() {
     @Volatile private var revoked = false
     private var retryDelay = 5_000L
     private var generation = 0
+    // A connection from the window waits for its next attempt without an interface.
+    private var waiting = false
 
     private fun reportManaged(value: Boolean) {
         managed = value
@@ -81,6 +84,7 @@ class TunnelService : VpnService() {
                 worker.execute {
                     if (revoked) return@execute finish(startId)
                     generation++
+                    waiting = false
                     if (systemStart) {
                         if (tunnel != null) {
                             start = startId
@@ -124,7 +128,7 @@ class TunnelService : VpnService() {
         timer.removeCallbacksAndMessages(null)
         worker.execute {
             if (managed) reportManaged(false)
-            if (tunnel != null) Native.end(Native.USER)
+            if (tunnel != null || waiting) Native.end(Native.USER)
         }
         super.onDestroy()
     }
@@ -135,10 +139,38 @@ class TunnelService : VpnService() {
         false
     }
 
+    // A connection from the window: Rust counts the attempts, as on the desktop.
+    private fun reconnectOrFinish(startId: Int) {
+        val delay = Native.retry()
+        if (delay < 0) {
+            if (Native.lost()) showLost(this)
+            return finish(startId)
+        }
+        start = startId
+        waiting = true
+        val ticket = generation
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION, notification(R.string.vpn_reconnecting))
+        timer.postDelayed({
+            worker.execute {
+                if (ticket != generation || revoked || tunnel != null) return@execute
+                waiting = false
+                // Never ask for the permission again in the background.
+                if (VpnService.prepare(this) != null) {
+                    Native.end(Native.PERMISSION)
+                    finish(startId)
+                } else {
+                    connect(startId)
+                }
+            }
+        }, delay)
+    }
+
     // Only retry engine failures. A missing profile, revoked permission or a bad
     // exclusion needs a user action, never a fallback profile or a consent dialog.
     private fun retryOrFinish(startId: Int) {
-        if (!managed || revoked) return finish(startId)
+        if (revoked) return finish(startId)
+        if (!managed) return reconnectOrFinish(startId)
         start = startId
         val ticket = generation
         getSystemService(NotificationManager::class.java)
@@ -188,6 +220,7 @@ class TunnelService : VpnService() {
         }
         retryDelay = 5_000L
         start = startId
+        getSystemService(NotificationManager::class.java).cancel(LOST)
         showConnected()
         Thread({
             Native.watch()
@@ -205,6 +238,7 @@ class TunnelService : VpnService() {
         start = startId
         if (tunnel == null) {
             generation++
+            waiting = false
             if (managed) reportManaged(false)
             stopSelf(startId)
         }
@@ -262,7 +296,7 @@ class TunnelService : VpnService() {
             .setContentText(getString(state))
             .setContentIntent(window())
             .setOngoing(true)
-        if (!managed && state == R.string.vpn_connected) {
+        if (!managed && state != R.string.vpn_connecting) {
             builder.addAction(Notification.Action.Builder(icon, getString(R.string.vpn_disconnect), stop).build())
         }
         return builder.build()
@@ -275,9 +309,34 @@ class TunnelService : VpnService() {
             current?.get()?.refreshMode()
         }
 
+        /** One message without the server, also for the local proxy of the window. */
+        fun showLost(context: Context) {
+            val manager = context.getSystemService(NotificationManager::class.java)
+            manager.createNotificationChannel(
+                NotificationChannel(
+                    LOST_CHANNEL, context.getString(R.string.vpn_lost_channel), NotificationManager.IMPORTANCE_DEFAULT,
+                ),
+            )
+            val window = PendingIntent.getActivity(
+                context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+            )
+            manager.notify(
+                LOST,
+                Notification.Builder(context, LOST_CHANNEL)
+                    .setSmallIcon(Icon.createWithResource(context, R.drawable.ic_vpn))
+                    .setContentTitle("BYDLO")
+                    .setContentText(context.getString(R.string.vpn_lost))
+                    .setContentIntent(window)
+                    .setAutoCancel(true)
+                    .build(),
+            )
+        }
+
         const val CONNECT = "org.bydlo.CONNECT"
         private const val DISCONNECT = "org.bydlo.DISCONNECT"
         private const val CHANNEL = "vpn"
         private const val NOTIFICATION = 1
+        private const val LOST_CHANNEL = "vpn-lost"
+        private const val LOST = 2
     }
 }

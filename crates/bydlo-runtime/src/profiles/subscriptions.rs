@@ -10,6 +10,7 @@ use crate::{
 use bydlo_core::{
     config_import::Warning,
     profile::{ImportedProfile, Secret},
+    transfer::valid_feed,
 };
 use bydlo_platform::{KeyStore, OsKeyring};
 use std::{
@@ -77,12 +78,8 @@ impl Profiles {
         };
         let (name, old, address) = match change {
             Change::Add(name, address) => {
-                if name.is_empty()
-                    || name.chars().count() > 80
-                    || name.chars().any(char::is_control)
-                    || name.contains("://")
+                if !valid_feed(&name, address.expose())
                     || self.subscription_names().any(|n| n == name)
-                    || address.expose().len() > 8192
                 {
                     return Err(Error::Invalid);
                 }
@@ -178,18 +175,21 @@ impl Profiles {
                 Some(kept.count())
             }
         };
+        let moved: Vec<_> = (0..ids.len()).map(successor).collect();
+        let successor = |old: usize| moved.get(old).copied().flatten();
         let active = match active {
             Some(old) => Some(successor(old).ok_or(ProfileError::Active)?),
             None => None,
         };
-        let selected = state
-            .settings
-            .selected
-            .as_ref()
-            .and_then(|id| ids.iter().position(|old| old == id))
-            .and_then(successor);
+        let follow = |saved: &Option<String>| {
+            let id = saved.as_ref()?;
+            successor(ids.iter().position(|old| old == id)?)
+        };
+        let selected = follow(&state.settings.selected);
+        // Without a successor Android's always-on VPN waits for a new manual connection.
+        let always_on = follow(&state.settings.last_android_vpn);
         if let Some(url) = address {
-            let saved = vault.append_batch(&batch, Some((&name, url.expose())));
+            let saved = vault.append_feed(&name, url.expose(), &batch);
             #[cfg(target_os = "linux")]
             if matches!(saved, Err(crate::vault::VaultError::Keyring))
                 && !state.settings.linux_key_file
@@ -207,10 +207,12 @@ impl Profiles {
             state.profiles.extend(saved);
             updated.extend(batch.into_iter().map(Arc::new));
         }
-        state.settings.selected = selected
-            .and_then(|i| state.profiles.get(i))
-            .map(|p| p.id.clone());
+        let id = |index: Option<usize>| Some(state.profiles.get(index?)?.id.clone());
+        let ids = (id(selected), id(always_on));
+        (state.settings.selected, state.settings.last_android_vpn) = ids;
         store.save_locked(&state).map_err(ProfileError::from)?;
+        #[cfg(target_os = "android")]
+        crate::vpn::profiles_changed(successor);
         // The commit succeeded. Retry optional cleanup on the next change.
         let _ = vault.compact_feeds(&live);
         let shown = match active.or(selected) {
@@ -516,6 +518,18 @@ mod tests {
         saved.select(&store, 2).unwrap();
         // The choice survives a restart and other saved settings.
         enable(&store);
+        let Loaded::Current(mut state) = store.load().unwrap() else {
+            panic!()
+        };
+        state.settings.last_android_vpn = state.settings.selected.clone();
+        store.save(&state).unwrap();
+        let always_on = |store: &Store| {
+            let Loaded::Current(state) = store.load().unwrap() else {
+                panic!()
+            };
+            let id = state.settings.last_android_vpn?;
+            state.profiles.iter().position(|p| p.id == id)
+        };
         let loaded = Profiles::load_with(&store, &keys).unwrap();
         assert_eq!(loaded.selected(&store), Some(2));
         assert!(manual.select(&store, 0).is_err(), "stale list");
@@ -527,6 +541,7 @@ mod tests {
         let round = loaded.refresh_with(&store, || &keys, &mut renamed, Some(2));
         let (updated, shown) = round.updated.unwrap();
         assert_eq!((shown, updated.selected(&store)), (1, Some(1)));
+        assert_eq!(always_on(&store), updated.selected(&store));
 
         // The provider dropped it: a connection keeps it, otherwise nothing is selected.
         let mut dropped = Client::new(Fake(Some("socks://example.com:1080#Three")));
@@ -537,6 +552,7 @@ mod tests {
         let (updated, _) = round.updated.unwrap();
         assert_eq!(updated.selected(&store), None);
         assert_eq!(store.settings().unwrap().selected, None);
+        assert_eq!(always_on(&store), None);
 
         // Deleting the chosen profile clears it, deleting another one does not.
         use crate::profiles::ProfileEdit;

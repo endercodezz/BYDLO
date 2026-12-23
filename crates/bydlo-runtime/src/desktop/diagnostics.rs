@@ -1,88 +1,55 @@
-//! Desktop diagnostics accept only structured events and typed engine errors.
+//! The report of the desktop app: the shared part, the helper and the component catalog.
 use super::Session;
 use crate::{
     components::{Id, Package},
-    engines::Error,
+    diagnostics::Diagnostics,
 };
-use bydlo_core::redaction::Event;
-use std::{collections::VecDeque, fmt::Write};
-use tokio::sync::broadcast::error::TryRecvError;
-
-const LIMIT: usize = 32;
-
-#[derive(Debug, Default)]
-pub struct Diagnostics {
-    events: VecDeque<Event>,
-    last_failure: Option<Error>,
-}
+use std::fmt::Write;
 
 impl Diagnostics {
-    fn push(&mut self, event: Event) {
-        if self.events.len() == LIMIT {
-            self.events.pop_front();
-        }
-        self.events.push_back(event);
-    }
-
     pub fn collect(&mut self, session: &mut Session) {
-        // Bound work per UI tick even when an engine is flooding its log channel.
-        for _ in 0..=128 {
-            match session.events.try_recv() {
-                Ok(event) => self.push(event),
-                Err(TryRecvError::Lagged(_)) => continue,
-                Err(TryRecvError::Empty | TryRecvError::Closed) => break,
-            }
-        }
-    }
-
-    pub fn failure(&mut self, error: Error) {
-        self.last_failure = Some(error);
+        self.receive(&mut session.events);
     }
 
     pub fn report(&self, device: bool, mock: bool, safe_dev: bool) -> String {
-        let mode = if device { "tun" } else { "proxy" };
-        let mut text = format!(
-            "BYDLO {}\nos={} arch={}\nmode={mode} mock={mock} safe_dev={safe_dev}\n",
-            crate::VERSION,
-            std::env::consts::OS,
-            std::env::consts::ARCH
-        );
-        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-        let helper = crate::engines::helper::verified_version();
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-        let helper: Option<&str> = None;
-        let _ = writeln!(
-            text,
-            "helper.last_verified={} expected={} ipc={}",
-            helper.unwrap_or("unknown"),
-            crate::VERSION,
-            bydlo_ipc::PROTOCOL_VERSION
-        );
-        for id in [
-            Id::SingBox,
-            Id::Xray,
-            Id::AmneziaWg,
-            Id::OpenVpn,
-            Id::Zapret2,
-            Id::FlowsealZapret,
-        ] {
-            if let Ok(package) = Package::current(id) {
-                let _ = writeln!(text, "catalog.{}={}", id.as_str(), package.version());
-            }
+        self.text(device, mock, safe_dev, versions)
+    }
+}
+
+fn versions(text: &mut String) {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    let helper = crate::engines::helper::verified_version();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    let helper: Option<&str> = None;
+    let _ = writeln!(
+        text,
+        "helper.last_verified={} expected={} ipc={}",
+        helper.unwrap_or("unknown"),
+        crate::VERSION,
+        bydlo_ipc::PROTOCOL_VERSION
+    );
+    for id in [
+        Id::SingBox,
+        Id::Xray,
+        Id::AmneziaWg,
+        Id::OpenVpn,
+        Id::Zapret2,
+        Id::FlowsealZapret,
+    ] {
+        if let Ok(package) = Package::current(id) {
+            let _ = writeln!(text, "catalog.{}={}", id.as_str(), package.version());
         }
-        let _ = writeln!(text, "last_error={:?}", self.last_failure);
-        text.push_str("events:");
-        for event in &self.events {
-            let _ = write!(text, " {event:?}");
-        }
-        text
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bydlo_core::{profile::Secret, redaction::engine_event};
+    use crate::{diagnostics::LIMIT, engines::Error};
+    use bydlo_core::{
+        profile::Secret,
+        redaction::{Event, engine_event},
+    };
 
     #[test]
     fn report_only_keeps_recent_event_codes() {

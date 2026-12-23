@@ -121,6 +121,16 @@ pub fn request_vpn() -> Result<(), KeyringUnavailable> {
     call(jni_str!("connectVpn"), &[]).map(drop)
 }
 
+/// Tell the user that the local proxy has ended. The text names no server.
+pub fn notify_lost() -> Result<(), KeyringUnavailable> {
+    call(jni_str!("notifyLost"), &[]).map(drop)
+}
+
+/// Start `ProxyService`. TgWsProxy needs no VPN consent.
+pub fn start_proxy() -> Result<(), KeyringUnavailable> {
+    call(jni_str!("startProxy"), &[]).map(drop)
+}
+
 /// Call a `byte[] name(byte[])` method of the activity.
 pub(crate) fn call(method: &JNIStr, input: &[u8]) -> Result<Vec<u8>, KeyringUnavailable> {
     context()?.call(method, input)

@@ -12,7 +12,7 @@ use bydlo_runtime::{
         Accent, EnginePaths, Language as AppLanguage, Loaded, Network, NetworkError, Settings,
         Store, StoreError, Theme, local_proxy,
     },
-    transfer::Secret,
+    transfer::{self, Appearance, Applied, Contents, Exclusions, Secret},
 };
 use slint::{ComponentHandle, Model};
 use std::{
@@ -224,8 +224,7 @@ impl Desktop {
                 ui.set_notice(Notice::LanguageSwitchFailed);
             }
         });
-        #[cfg(not(target_os = "android"))]
-        self.set_tg_port(bydlo_runtime::tg_ws::configured_port(p).to_string().into());
+        self.show_telegram(bydlo_runtime::tg_ws::Form::new(p));
         self.set_theme(p.theme as i32);
         self.set_accent_presets(
             Rc::new(slint::VecModel::from(
@@ -295,11 +294,90 @@ impl Desktop {
             self.set_notice(Notice::ThemeInvalid);
             return;
         }
+        self.show_appearance(&settings);
+        self.set_notice(Notice::ThemeImported);
+    }
+
+    /// Names and kinds only. The addresses of subscriptions stay in `contents`.
+    pub(super) fn show_transfer(&self, contents: &Contents) {
+        let preview = contents.preview();
+        let exclusions = transfer::usable(&preview.exclusions, self.get_android());
+        let (feed, excluded) = (self.get_log_subscription(), self.get_transfer_exclusion());
+        let rows = preview
+            .feeds
+            .into_iter()
+            .map(|(name, servers)| format!("{name} · {feed} · {servers}"))
+            .chain(
+                preview
+                    .profiles
+                    .into_iter()
+                    .map(|(name, protocol)| format!("{name} · {protocol}")),
+            )
+            .chain(
+                [&exclusions.domains, &exclusions.apps, &exclusions.packages]
+                    .into_iter()
+                    .flatten()
+                    .map(|name| format!("{name} · {excluded}")),
+            )
+            .map(slint::SharedString::from)
+            .collect::<Vec<_>>();
+        self.set_transfer_preview(Rc::new(slint::VecModel::from(rows)).into());
+        self.set_transfer_count(contents.count() as i32);
+        self.set_transfer_has_exclusions(!exclusions.is_empty());
+        self.set_transfer_has_appearance(preview.appearance);
+    }
+
+    /// Show a finished import. `count` is the number of profiles in the file. The settings
+    /// timer saves the new appearance and exclusions.
+    pub(super) fn finish_transfer(
+        &self,
+        applied: &Applied,
+        count: usize,
+        exclusions: &Exclusions,
+        look: Option<&Appearance>,
+        active: Option<usize>,
+    ) {
+        let selected = match active {
+            None if applied.added > 0 => applied.first,
+            _ => usize::try_from(self.get_selected()).unwrap_or_default(),
+        };
+        self.show_profiles(&applied.profiles, selected);
+        let mut settings = self.prefs();
+        if let Some(look) = look {
+            transfer::apply_appearance(&mut settings, look);
+            self.show_appearance(&settings);
+        }
+        let excluded = transfer::usable(exclusions, self.get_android());
+        let mut complete = true;
+        if !excluded.is_empty() {
+            complete = transfer::add_exclusions(&mut settings, &excluded, self.get_android());
+            let mut network = settings.network;
+            if let Some(options) = settings.android {
+                network.proxy_port = options.proxy_port;
+                self.set_excluded_apps(options.excluded_apps.into());
+            }
+            self.show_network(&network);
+        }
+        self.set_notice(if !complete {
+            Notice::EntriesSkipped
+        } else if count == 0 {
+            Notice::NetworkSaved
+        } else if applied.added == 0 {
+            Notice::DuplicateProfiles
+        } else if applied.added < count {
+            Notice::EntriesSkipped
+        } else if active.is_some() {
+            Notice::ProfilesAdded
+        } else {
+            Notice::None
+        });
+    }
+
+    fn show_appearance(&self, settings: &Settings) {
         self.set_theme(settings.theme as i32);
         self.apply_accent(settings.accent);
         self.set_tinted(settings.tinted);
         self.set_accent_invalid(false);
-        self.set_notice(Notice::ThemeImported);
     }
 
     fn apply_accent(&self, accent: Accent) {
@@ -561,6 +639,33 @@ impl Desktop {
                     Notice::LinkCopyFailed
                 });
             }
+        });
+    }
+
+    /// The report is made on request, shown, and copied exactly as shown (#837).
+    pub(super) fn bind_report(
+        &self,
+        report: impl Fn(bool, bool, bool) -> String + 'static,
+        copy: impl Fn(&str) -> bool + 'static,
+    ) {
+        let weak = self.as_weak();
+        self.on_preview_report(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let text = report(ui.get_device_active(), ui.get_mock(), ui.get_safe());
+            ui.set_diagnostic_text(text.into());
+        });
+        let weak = self.as_weak();
+        self.on_copy_report(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let text = ui.get_diagnostic_text();
+            if text.is_empty() {
+                return;
+            }
+            ui.set_notice(if copy(&text) {
+                Notice::ReportCopied
+            } else {
+                Notice::ReportCopyFailed
+            });
         });
     }
 

@@ -3,22 +3,25 @@
 //! imported profiles through the regular import path. No network, no logging of paths,
 //! passwords or contents.
 use crate::{
-    profiles::{ProfileError, Profiles, clone_profile},
-    storage::{Accent, Settings, Store, Theme, atomic},
+    profiles::{ProfileError, Profiles},
+    storage::{Accent, AndroidOptions, Settings, Store, Theme, atomic},
 };
 use bydlo_core::{
+    generate,
     import::Subscription,
     limits::IMPORT_BYTES,
     transfer::{self, Cost, NONCE, SALT},
 };
 pub use bydlo_core::{
     profile::Secret,
-    transfer::{Appearance, Contents, Error as FormatError, MAGIC, MIN_PASSWORD, Preview},
+    transfer::{
+        Appearance, Contents, Error as FormatError, Exclusions, MAGIC, MIN_PASSWORD, Preview,
+    },
 };
 /// Android: files, images and text through the activity.
 pub use bydlo_platform::documents;
 use bydlo_platform::{KeyStore, OsKeyring};
-use std::{fs::File, io::Read, path::Path};
+use std::{collections::BTreeSet, fs::File, io::Read, path::Path};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -32,9 +35,12 @@ pub enum Error {
     File,
     #[error("secure randomness unavailable")]
     Random,
+    /// The list is free text on Android. It must not be left out of a file silently.
+    #[error("invalid list of excluded Android apps")]
+    Packages,
 }
 
-/// Seal every saved profile (and optionally the appearance) into `path`. The previous file
+/// Seal every saved profile, subscription and exclusion (and optionally the appearance) into `path`. The previous file
 /// survives any failure: the bytes go to a temporary file first (lesson of 0.4 #334).
 pub fn export(
     store: &Store,
@@ -74,25 +80,23 @@ fn seal_with(
     if password.expose().chars().count() < MIN_PASSWORD {
         return Err(FormatError::WeakPassword.into());
     }
-    let profiles = Profiles::load_with(store, keys)?;
-    let appearance = if with_appearance {
-        let settings = store
-            .settings()
-            .map_err(|e| Error::Profiles(ProfileError::Store(e)))?;
-        Some(appearance(&settings))
-    } else {
-        None
-    };
+    let settings = store
+        .settings()
+        .map_err(|e| Error::Profiles(ProfileError::Store(e)))?;
+    let exclusions = exclusions(&settings)?;
+    let (profiles, feeds) = Profiles::export_with(store, keys)?;
     let contents = Contents {
-        profiles: profiles.items().map(clone_profile).collect(),
-        appearance,
+        profiles,
+        feeds,
+        exclusions,
+        appearance: with_appearance.then(|| appearance(&settings)),
     };
     let mut salt = [0; SALT];
     let mut nonce = [0; NONCE];
     getrandom::fill(&mut salt).map_err(|_| Error::Random)?;
     getrandom::fill(&mut nonce).map_err(|_| Error::Random)?;
     let bytes = transfer::seal(&contents, password, Cost::default(), salt, nonce)?;
-    Ok((bytes, contents.profiles.len()))
+    Ok((bytes, contents.count()))
 }
 
 /// Read and authenticate a file. Nothing is written until [`apply`].
@@ -119,7 +123,7 @@ pub struct Applied {
     pub added: usize,
 }
 
-/// Add the profiles of `contents`; existing ones are never replaced or removed.
+/// Add the profiles and subscriptions of `contents`; existing ones are never replaced or removed.
 /// `active` pins the selected profile like a regular import.
 pub fn apply(
     store: &Store,
@@ -137,7 +141,7 @@ pub(crate) fn apply_with(
     active: Option<usize>,
 ) -> Result<Applied, Error> {
     let before = current.items().count();
-    if contents.profiles.is_empty() {
+    if contents.count() == 0 {
         return Ok(Applied {
             profiles: current.clone(),
             first: before,
@@ -149,7 +153,7 @@ pub(crate) fn apply_with(
         skipped: Vec::new(),
         clash_warnings: Vec::new(),
     };
-    match current.import_with(store, keys, data, active) {
+    match current.import_transfer(store, keys, data, contents.feeds, active) {
         Ok((profiles, first)) => {
             let added = profiles.items().count() - first;
             Ok(Applied {
@@ -178,6 +182,62 @@ pub fn apply_appearance(settings: &mut Settings, appearance: &Appearance) {
         settings.accent = accent;
     }
     settings.tinted = appearance.tinted;
+}
+
+/// Lists for this platform: program names mean nothing on Android, packages nothing elsewhere.
+pub fn usable(exclusions: &Exclusions, android: bool) -> Exclusions {
+    let mut usable = exclusions.clone();
+    if android {
+        usable.apps.clear();
+    } else {
+        usable.packages.clear();
+    }
+    usable
+}
+
+/// Add transferred exclusions to the user's own. False, with nothing changed, when the result
+/// would be longer than BYDLO accepts.
+#[must_use]
+pub fn add_exclusions(settings: &mut Settings, exclusions: &Exclusions, android: bool) -> bool {
+    let new = usable(exclusions, android);
+    let network = &settings.network;
+    let join = |a: &BTreeSet<String>, b: &BTreeSet<String>| {
+        a.union(b).cloned().collect::<Vec<_>>().join(",")
+    };
+    let options = settings.android.clone().unwrap_or_default();
+    let (Some(domains), Some(apps), Some(old)) = (
+        generate::parse_domains(&join(&network.domains, &new.domains)),
+        generate::parse_apps(&join(&network.apps, &new.apps)),
+        generate::parse_packages(&options.excluded_apps),
+    ) else {
+        return false;
+    };
+    let packages = old
+        .union(&new.packages)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if generate::parse_packages(&packages).is_none() {
+        return false;
+    }
+    settings.network.domains = domains;
+    settings.network.apps = apps;
+    if !new.packages.is_empty() {
+        settings.android = Some(AndroidOptions {
+            excluded_apps: packages,
+            ..options
+        });
+    }
+    true
+}
+
+fn exclusions(settings: &Settings) -> Result<Exclusions, Error> {
+    let packages = settings.android.as_ref().map(|a| a.excluded_apps.as_str());
+    Ok(Exclusions {
+        domains: settings.network.domains.clone(),
+        apps: settings.network.apps.clone(),
+        packages: generate::parse_packages(packages.unwrap_or_default()).ok_or(Error::Packages)?,
+    })
 }
 
 fn appearance(settings: &Settings) -> Appearance {

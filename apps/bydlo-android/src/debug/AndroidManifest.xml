@@ -6,5 +6,6 @@
             <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON"
                 android:value="false" tools:replace="android:value" />
         </service>
+        <service android:name=".ProxyService" android:enabled="false" />
     </application>
 </manifest>

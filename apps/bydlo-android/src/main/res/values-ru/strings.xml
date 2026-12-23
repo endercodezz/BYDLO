@@ -3,4 +3,9 @@
     <string name="vpn_connecting">Подключение…</string>
     <string name="vpn_connected">Подключено</string>
     <string name="vpn_disconnect">Отключить</string>
+    <string name="vpn_reconnecting">Переподключение…</string>
+    <string name="vpn_lost_channel">Потеря соединения</string>
+    <string name="vpn_lost">Соединение с VPN потеряно.</string>
+    <string name="proxy_running">Локальный прокси для Telegram работает</string>
+    <string name="proxy_stop">Остановить</string>
 </resources>

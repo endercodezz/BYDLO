@@ -19,36 +19,16 @@ pub(super) fn bind(ui: &Desktop, policy: SafetyPolicy, state: Rc<RefCell<Vpn>>, 
     helper_action(ui, policy);
     restore_action(ui, policy);
     engine_files(ui);
-    let weak = ui.as_weak();
     let source = state.clone();
-    ui.on_preview_report(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        let report = source.borrow().diagnostics.report(
-            ui.get_device_active(),
-            ui.get_mock(),
-            ui.get_safe(),
-        );
-        ui.set_diagnostic_text(report.into());
-    });
+    ui.bind_report(
+        move |device, mock, safe| source.borrow().diagnostics.report(device, mock, safe),
+        copier(|clipboard, text: &str| clipboard.set_text(text)),
+    );
     let source = state.clone();
     ui.bind_share(
         move || source.borrow().profiles.clone(),
         copier(|clipboard, link: &Secret<String>| private(clipboard.set()).text(link.expose())),
     );
-    let weak = ui.as_weak();
-    let copy = copier(|clipboard, text: &str| clipboard.set_text(text));
-    ui.on_copy_report(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        let text = ui.get_diagnostic_text();
-        if text.is_empty() {
-            return;
-        }
-        ui.set_notice(if copy(&text) {
-            Notice::ReportCopied
-        } else {
-            Notice::ReportCopyFailed
-        });
-    });
     let weak = ui.as_weak();
     ui.on_toggle(move || {
         if let Some(ui) = weak.upgrade() {

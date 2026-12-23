@@ -83,11 +83,8 @@ use bydlo_core::{
     generate::{Mode, Routing},
     profile::Protocol,
 };
-use std::{num::NonZeroU16, path::Path, time::Duration};
+use std::{num::NonZeroU16, path::Path};
 use tokio::sync::{oneshot, watch};
-
-const RECONNECT_ATTEMPTS: u8 = 3;
-const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 
 impl Profiles {
     pub fn connect(
@@ -138,8 +135,12 @@ impl Profiles {
             engines::run_tracked(
                 engine,
                 &connection,
-                if prefs.retry { RECONNECT_ATTEMPTS } else { 0 },
-                RECONNECT_DELAY,
+                if prefs.retry {
+                    engines::RECONNECT_ATTEMPTS
+                } else {
+                    0
+                },
+                engines::RECONNECT_DELAY,
                 shutdown,
                 Some(first_start),
             )
@@ -209,7 +210,7 @@ pub struct SessionStats {
 }
 
 mod diagnostics;
-pub use diagnostics::Diagnostics;
+pub use crate::diagnostics::Diagnostics;
 
 impl Session {
     /// Current continuous connection. A reconnect starts a new engine and resets both totals.
