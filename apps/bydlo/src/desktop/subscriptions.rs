@@ -126,7 +126,8 @@ impl Subscriptions {
                 return;
             }
             let active = active(ui);
-            let original = ui.get_selected();
+            let original = ui.get_choice_revision();
+            let revision = ui.get_profiles_revision();
             let store = self.store.clone();
             let (schedule, waiting, finished) =
                 (schedule.clone(), running.clone(), finished.clone());
@@ -145,6 +146,7 @@ impl Subscriptions {
                             finished.replace(Some(Finished {
                                 profiles,
                                 shown,
+                                revision,
                                 selection: Some((original, positions)),
                                 stale: ui.get_loading() || ui.get_transfer_busy(),
                             }));
@@ -166,7 +168,9 @@ impl Subscriptions {
         finished: &Rc<RefCell<Option<Finished>>>,
         running: &Rc<Cell<bool>>,
     ) {
-        if done.stale {
+        // A complete import or edit may have started and finished between ticks.
+        let revision = ui.get_profiles_revision();
+        if done.stale || done.revision != revision {
             let (store, slot, waiting) = (self.store.clone(), finished.clone(), running.clone());
             let started = background(
                 ui,
@@ -180,6 +184,7 @@ impl Subscriptions {
                         slot.replace(Some(Finished {
                             profiles,
                             shown,
+                            revision,
                             selection: None,
                             stale: ui.get_loading() || ui.get_transfer_busy(),
                         }));
@@ -194,7 +199,12 @@ impl Subscriptions {
         }
         running.set(false);
         let choice = done.selection.and_then(|(original, positions)| {
-            changed_choice(original, ui.get_selected(), &positions)
+            changed_choice(
+                original,
+                ui.get_choice_revision(),
+                ui.get_selected(),
+                &positions,
+            )
         });
         ui.show_profiles(&done.profiles, done.shown);
         if let Some(index) = choice.filter(|_| !ui.get_system_vpn()) {
@@ -216,15 +226,21 @@ impl Subscriptions {
 struct Finished {
     profiles: Profiles,
     shown: usize,
+    revision: i32,
     selection: Option<(i32, Vec<Option<usize>>)>,
     stale: bool,
 }
 
-fn changed_choice(original: i32, current: i32, positions: &[Option<usize>]) -> Option<i32> {
+fn changed_choice(
+    original: i32,
+    revision: i32,
+    current: i32,
+    positions: &[Option<usize>],
+) -> Option<i32> {
     let index = usize::try_from(current).ok()?;
     match positions.get(index)? {
         None => Some(-1),
-        Some(next) if original != current => Some(*next as i32),
+        Some(next) if original != revision => Some(*next as i32),
         Some(_) => None,
     }
 }
@@ -265,8 +281,10 @@ fn background<T: Send + 'static>(
 #[test]
 fn late_selection_follows_the_server_instead_of_the_row() {
     let positions = [Some(0), None, Some(1)];
-    assert_eq!(changed_choice(0, 2, &positions), Some(1));
-    assert_eq!(changed_choice(0, 1, &positions), Some(-1));
-    assert_eq!(changed_choice(0, 0, &positions), None);
-    assert_eq!(changed_choice(1, 1, &positions), Some(-1));
+    assert_eq!(changed_choice(0, 1, 2, &positions), Some(1));
+    assert_eq!(changed_choice(0, 1, 1, &positions), Some(-1));
+    assert_eq!(changed_choice(0, 0, 0, &positions), None);
+    assert_eq!(changed_choice(1, 1, 1, &positions), Some(-1));
+    // A -> B -> A is still a new choice, even when A stayed at row zero.
+    assert_eq!(changed_choice(0, 2, 0, &positions), Some(0));
 }

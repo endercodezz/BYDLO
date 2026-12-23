@@ -455,6 +455,8 @@ export component Desktop inherits Window {
     callback edit-profile(int, string, bool);
     /// The user chose this profile. It is remembered (#772).
     callback profile-selected(int);
+    in-out property <int> choice-revision;
+    in-out property <int> profiles-revision;
     in-out property <bool> connect-at-start;
     in-out property <bool> auto-update;
     changed loading => { if root.loading { root.editing = -1; root.sharing = -1; } }
@@ -859,7 +861,7 @@ export component Desktop inherits Window {
                         ink: root.status-color;
                         canvas: root.canvas;
                         empty: root.offer-paste;
-                        enabled: root.can-toggle || (self.empty && !root.loading && !root.waiting && root.phase == Phase.idle);
+                        enabled: root.can-toggle || (self.empty && !root.loading && !root.waiting && (!root.android || root.transfer-available));
                         label: root.system-vpn ? @tr("Android VPN settings") :
                             root.loading && self.empty ? @tr("Profiles…") :
                             root.failed ? @tr("Retry") :
@@ -1429,7 +1431,6 @@ export component Desktop inherits Window {
                         Action {
                             label: @tr("Android VPN settings");
                             ink: root.highlight; outlined: true;
-                            enabled: root.transfer-available;
                             activate => { root.vpn-settings(); }
                         }
                     }

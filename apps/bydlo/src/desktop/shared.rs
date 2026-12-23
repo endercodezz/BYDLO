@@ -495,6 +495,8 @@ impl Desktop {
         let writing = Arc::new(Mutex::new(()));
         let weak = self.as_weak();
         self.on_profile_selected(move |index| {
+            let Some(ui) = weak.upgrade() else { return };
+            ui.set_choice_revision(ui.get_choice_revision().wrapping_add(1));
             let index = usize::try_from(index).ok();
             *latest.lock().unwrap_or_else(PoisonError::into_inner) = Some((current(), index));
             let (latest, writing, store) = (latest.clone(), writing.clone(), store.clone());
@@ -682,6 +684,7 @@ impl Desktop {
                 protocol: protocol.into(),
             })
             .collect::<Vec<_>>();
+        self.set_profiles_revision(self.get_profiles_revision().wrapping_add(1));
         self.set_profiles(Rc::new(slint::VecModel::from(rows)).into());
         self.set_selected(index as i32);
     }

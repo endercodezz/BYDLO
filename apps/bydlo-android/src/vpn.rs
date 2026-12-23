@@ -70,6 +70,7 @@ pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> sli
     refresh(ui);
 
     let weak = ui.as_weak();
+    let sync_status = refresh.clone();
     ui.on_toggle(move || {
         let Some(ui) = weak.upgrade() else { return };
         if managed() {
@@ -92,8 +93,9 @@ pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> sli
         let options = prefs.android.unwrap_or_default();
         let routing = Routing::Custom(&rules);
         vpn::connect(&profiles.borrow(), index, routing, &options, retry);
-        // Show the same failure again after another attempt.
+        // Apply the transition before another tap can select a different server.
         shown.set(None);
+        sync_status(&ui);
     });
 
     let weak = ui.as_weak();
