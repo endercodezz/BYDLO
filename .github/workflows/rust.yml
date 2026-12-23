@@ -126,7 +126,11 @@ jobs:
         run: |
           source scripts/env.sh
           packages=(-p bydlo-core -p bydlo-ipc -p bydlo-platform -p bydlo-runtime)
+          # ring, the TLS library of TgWsProxy, compiles C code for the target.
+          bin="$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin"
           for target in aarch64-linux-android x86_64-linux-android; do
+            key=${target//-/_}
+            export "CC_$key=$bin/clang" "CFLAGS_$key=--target=${target}26" "AR_$key=$bin/llvm-ar"
             cargo build --locked --lib --target "$target" "${packages[@]}"
             cargo clippy --locked --lib --target "$target" "${packages[@]}" -- -D warnings
           done
