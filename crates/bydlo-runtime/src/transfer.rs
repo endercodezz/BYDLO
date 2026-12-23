@@ -140,6 +140,15 @@ pub(crate) fn apply_with(
     contents: Contents,
     active: Option<usize>,
 ) -> Result<Applied, Error> {
+    // Reject an unfiltered import if a future Android caller skips the preview.
+    #[cfg(target_os = "android")]
+    let contents = {
+        let mut contents = contents;
+        if contents.remove_desktop_profiles() != 0 {
+            return Err(FormatError::Damaged.into());
+        }
+        contents
+    };
     let before = current.items().count();
     if contents.count() == 0 {
         return Ok(Applied {

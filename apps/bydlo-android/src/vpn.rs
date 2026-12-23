@@ -26,7 +26,7 @@ fn managed() -> bool {
 
 /// Wire the connect button to the VPN connection of this process. It may already be running
 /// from an earlier window. Returns the timer that follows it; keep it as long as the window.
-pub(crate) fn bind(ui: &Desktop, profiles: Rc<RefCell<Profiles>>) -> slint::Timer {
+pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> slint::Timer {
     if let Some(index) = vpn::active().and_then(|index| i32::try_from(index).ok()) {
         ui.set_selected(index);
     }
@@ -42,6 +42,7 @@ pub(crate) fn bind(ui: &Desktop, profiles: Rc<RefCell<Profiles>>) -> slint::Time
     });
     let shown = Rc::new(Cell::new(None));
     let last = shown.clone();
+    let elapsed = Cell::new(None);
     let refresh = move |ui: &Desktop| {
         let status = vpn::status();
         ui.set_system_vpn(managed());
@@ -52,7 +53,9 @@ pub(crate) fn bind(ui: &Desktop, profiles: Rc<RefCell<Profiles>>) -> slint::Time
         }
         if let Status::Connected { since } = status {
             let t = since.elapsed().as_secs();
-            ui.set_elapsed(format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60).into());
+            if elapsed.replace(Some(t)) != Some(t) {
+                ui.set_elapsed(format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60).into());
+            }
         }
         if last.replace(Some(status)) == Some(status) {
             return;
@@ -70,6 +73,7 @@ pub(crate) fn bind(ui: &Desktop, profiles: Rc<RefCell<Profiles>>) -> slint::Time
     refresh(ui);
 
     let weak = ui.as_weak();
+    let sync_status = refresh.clone();
     ui.on_toggle(move || {
         let Some(ui) = weak.upgrade() else { return };
         if managed() {
@@ -80,6 +84,7 @@ pub(crate) fn bind(ui: &Desktop, profiles: Rc<RefCell<Profiles>>) -> slint::Time
             vpn::disconnect();
             return;
         }
+        let Some(profiles) = &profiles else { return };
         let Ok(index) = usize::try_from(ui.get_selected()) else {
             return;
         };
@@ -91,8 +96,9 @@ pub(crate) fn bind(ui: &Desktop, profiles: Rc<RefCell<Profiles>>) -> slint::Time
         let options = prefs.android.unwrap_or_default();
         let routing = Routing::Custom(&rules);
         vpn::connect(&profiles.borrow(), index, routing, &options, retry);
-        // Show the same failure again after another attempt.
+        // Apply the transition before another tap can select a different server.
         shown.set(None);
+        sync_status(&ui);
     });
 
     let weak = ui.as_weak();
@@ -101,7 +107,9 @@ pub(crate) fn bind(ui: &Desktop, profiles: Rc<RefCell<Profiles>>) -> slint::Time
         slint::TimerMode::Repeated,
         Duration::from_millis(250),
         move || {
-            if let Some(ui) = weak.upgrade() {
+            if super::window_visible()
+                && let Some(ui) = weak.upgrade()
+            {
                 refresh(&ui);
             }
         },
@@ -172,9 +180,39 @@ extern "system" fn Java_org_bydlo_preview_Native_begin<'l>(
 extern "system" fn Java_org_bydlo_preview_Native_run<'l>(
     _env: EnvUnowned<'l>,
     _this: JObject<'l>,
+    session: jlong,
     tun: jint,
 ) -> jboolean {
-    vpn::run(tun)
+    vpn::run(session, tun)
+}
+
+#[allow(unsafe_code, non_snake_case)]
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_bydlo_preview_Native_managedRetryMs<'l>(
+    _env: EnvUnowned<'l>,
+    _this: JObject<'l>,
+    previous: jlong,
+    connected: jlong,
+) -> jlong {
+    vpn::managed_retry_ms(previous, connected)
+}
+
+#[allow(unsafe_code, non_snake_case)]
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_bydlo_preview_Native_session<'l>(
+    _env: EnvUnowned<'l>,
+    _this: JObject<'l>,
+) -> jlong {
+    vpn::session()
+}
+
+#[allow(unsafe_code, non_snake_case)]
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_bydlo_preview_Native_cancelStart<'l>(
+    _env: EnvUnowned<'l>,
+    _this: JObject<'l>,
+) {
+    vpn::cancel_start();
 }
 
 #[allow(unsafe_code, non_snake_case)]
@@ -182,8 +220,9 @@ extern "system" fn Java_org_bydlo_preview_Native_run<'l>(
 extern "system" fn Java_org_bydlo_preview_Native_watch<'l>(
     _env: EnvUnowned<'l>,
     _this: JObject<'l>,
+    session: jlong,
 ) {
-    vpn::watch();
+    vpn::watch(session);
 }
 
 /// Milliseconds before the next attempt, or -1 when the connection has ended.
@@ -192,8 +231,9 @@ extern "system" fn Java_org_bydlo_preview_Native_watch<'l>(
 extern "system" fn Java_org_bydlo_preview_Native_retry<'l>(
     _env: EnvUnowned<'l>,
     _this: JObject<'l>,
+    session: jlong,
 ) -> jlong {
-    vpn::retry()
+    vpn::retry(session)
         .and_then(|delay| jlong::try_from(delay.as_millis()).ok())
         .unwrap_or(-1)
 }
@@ -204,8 +244,9 @@ extern "system" fn Java_org_bydlo_preview_Native_retry<'l>(
 extern "system" fn Java_org_bydlo_preview_Native_lost<'l>(
     _env: EnvUnowned<'l>,
     _this: JObject<'l>,
+    session: jlong,
 ) -> jboolean {
-    vpn::lost()
+    vpn::lost(session)
 }
 
 #[allow(unsafe_code, non_snake_case)]

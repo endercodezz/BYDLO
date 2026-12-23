@@ -191,12 +191,15 @@ impl Runner for Desktop {
 }
 impl Process for Tree {
     async fn wait(&mut self) -> Result<(), Error> {
-        // Poll the leader without leaving a blocking waiter behind when stop wins.
+        // Keep readiness/version checks responsive, then reduce idle polling.
+        // Do not reap the process group leader until stop_tree.
+        let mut delay = Duration::from_millis(50);
         loop {
             if self.exited()? {
                 return Ok(());
             }
-            sleep(Duration::from_millis(150)).await;
+            sleep(delay).await;
+            delay = (delay * 2).min(Duration::from_millis(500));
         }
     }
     async fn stop_tree(&mut self) -> Result<(), Error> {

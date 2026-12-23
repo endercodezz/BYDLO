@@ -296,6 +296,17 @@ impl<K: KeyStore> Vault<K> {
         saved: &[SavedProfile],
         feeds: &mut Vec<crate::profiles::Source>,
     ) -> Result<Vec<ImportedProfile>, VaultError> {
+        self.unlock_with_feeds(saved, feeds, |_, _| {})
+    }
+
+    /// Visit only live subscriptions from the same snapshot as the profiles.
+    /// Do not attach their secret addresses to the long-lived UI model.
+    pub(crate) fn unlock_with_feeds(
+        &self,
+        saved: &[SavedProfile],
+        feeds: &mut Vec<crate::profiles::Source>,
+        mut visit: impl FnMut(&str, &str),
+    ) -> Result<Vec<ImportedProfile>, VaultError> {
         if saved.is_empty() {
             return Ok(Vec::new());
         }
@@ -309,6 +320,7 @@ impl<K: KeyStore> Vault<K> {
                 if !feed.members.iter().all(|id| ids.contains(id)) {
                     return Err(VaultError::Invalid);
                 }
+                visit(&feed.name, &feed.address);
                 feeds.push(crate::profiles::Source {
                     name: feed.name.clone(),
                     members: feed.members.clone(),

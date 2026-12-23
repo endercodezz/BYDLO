@@ -3,6 +3,7 @@
 use super::{Error, Event, State, Streams};
 use crate::safety::{GuardedAction, SafetyPolicy};
 use bydlo_core::{profile::Secret, redaction::engine_event};
+use std::sync::{Arc, atomic::AtomicBool};
 use tokio::sync::{broadcast, watch};
 
 /// Receives raw engine lines.
@@ -25,14 +26,28 @@ const NO_TUN: i32 = -1;
 /// The C API of the library. Tests replace it with a fake.
 pub trait Native {
     /// Returns a result code, or `None` if the configuration cannot be passed to C.
-    fn start(&self, engine: i32, config: &str, tun: i32, sink: Sink) -> Option<i32>;
+    fn start(
+        &self,
+        engine: i32,
+        config: &str,
+        tun: i32,
+        sink: Sink,
+        cancelled: Arc<AtomicBool>,
+    ) -> Option<i32>;
     fn stop(&self) -> i32;
 }
 
 #[cfg(target_os = "android")]
 impl Native for &'static bydlo_platform::android::engines::EngineLibrary {
-    fn start(&self, engine: i32, config: &str, tun: i32, sink: Sink) -> Option<i32> {
-        (**self).start(engine, config, tun, sink)
+    fn start(
+        &self,
+        engine: i32,
+        config: &str,
+        tun: i32,
+        sink: Sink,
+        cancelled: Arc<AtomicBool>,
+    ) -> Option<i32> {
+        (**self).start(engine, config, tun, sink, cancelled)
     }
     fn stop(&self) -> i32 {
         (**self).stop()
@@ -85,6 +100,16 @@ impl<N: Native> LibraryEngine<N> {
         config: &Secret<String>,
         tun: Option<i32>,
     ) -> Result<(), Error> {
+        self.start_cancellable(kind, config, tun, Arc::default())
+    }
+
+    pub(crate) fn start_cancellable(
+        &mut self,
+        kind: LibraryKind,
+        config: &Secret<String>,
+        tun: Option<i32>,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<(), Error> {
         self.policy.ensure_allowed(GuardedAction::StartEngine)?;
         if !matches!(
             *self.streams.state.borrow(),
@@ -93,7 +118,7 @@ impl<N: Native> LibraryEngine<N> {
             return Err(Error::Busy);
         }
         self.streams.state.send_replace(State::Starting);
-        let result = self.launch(kind, config, tun);
+        let result = self.launch(kind, config, tun, cancelled);
         self.streams.state.send_if_modified(|state| {
             // The engine may already have failed on its own between its start and this line.
             let current = *state == State::Starting;
@@ -113,6 +138,7 @@ impl<N: Native> LibraryEngine<N> {
         kind: LibraryKind,
         config: &Secret<String>,
         tun: Option<i32>,
+        cancelled: Arc<AtomicBool>,
     ) -> Result<(), Error> {
         if self.native.is_none() {
             self.native = (self.load)();
@@ -130,10 +156,18 @@ impl<N: Native> LibraryEngine<N> {
             let _ = logs.send(event);
         });
         let tun = tun.unwrap_or(NO_TUN);
-        match native.start(kind as i32, config.expose(), tun, sink) {
+        match native.start(kind as i32, config.expose(), tun, sink, cancelled) {
             Some(OK) => Ok(()),
             Some(BUSY) => Err(Error::Busy),
             _ => Err(Error::Process),
+        }
+    }
+
+    /// A failure event already reached the diagnostic stream. Release the native
+    /// instance without replacing the original failure or logging a second stop.
+    pub(crate) fn release_failed(&self) {
+        if let Some(native) = &self.native {
+            native.stop();
         }
     }
 
@@ -175,7 +209,14 @@ mod tests {
 
     struct Fake;
     impl Native for Fake {
-        fn start(&self, engine: i32, config: &str, tun: i32, sink: Sink) -> Option<i32> {
+        fn start(
+            &self,
+            engine: i32,
+            config: &str,
+            tun: i32,
+            sink: Sink,
+            _: Arc<AtomicBool>,
+        ) -> Option<i32> {
             CALLS.with_borrow_mut(|calls| calls.push(format!("start {engine} {config} {tun}")));
             SINK.set(Some(sink));
             Some(CODE.get())

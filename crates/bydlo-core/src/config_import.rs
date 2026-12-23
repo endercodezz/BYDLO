@@ -42,7 +42,9 @@ pub fn clash(input: &str) -> Result<Clash, ConfigError> {
         list.warnings.push(Warning::ExtraSections)
     }
     for (i, p) in proxies.iter().enumerate() {
-        if let Some((profile, extra)) = proxy(p) {
+        if let Some((profile, extra)) = proxy(p)
+            && crate::generate::supports_link(&profile)
+        {
             list.profiles.push(profile);
             if extra {
                 list.warnings.push(Warning::Options(i + 1))

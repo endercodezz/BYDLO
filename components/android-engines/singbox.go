@@ -19,7 +19,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func startSingBox(config string, tunFd int, log logSink) (io.Closer, error) {
+func startSingBox(config string, tunFd int, log logSink, cancelled func() bool) (io.Closer, error) {
 	ctx := include.Context(context.Background())
 	ctx = service.ContextWith[adapter.PlatformInterface](ctx, vpnService{tunFd})
 	options, err := json.UnmarshalExtendedContext[option.Options](ctx, []byte(config))
@@ -39,7 +39,7 @@ func startSingBox(config string, tunFd int, log logSink) (io.Closer, error) {
 	}
 	for _, endpoint := range instance.Endpoint().Endpoints() {
 		if vpn, ok := endpoint.(adapter.OpenVPNEndpoint); ok {
-			if err := waitOpenVPN(ctx, vpn); err != nil {
+			if err := waitOpenVPN(ctx, vpn, cancelled); err != nil {
 				running.Close()
 				return nil, err
 			}
@@ -54,10 +54,16 @@ const openVPNTimeout = 45 * time.Second
 
 // waitOpenVPN waits for the tunnel: sing-box itself reports success before it contacts the
 // server, so a wrong password would look like a connection.
-func waitOpenVPN(ctx context.Context, vpn adapter.OpenVPNEndpoint) error {
+func waitOpenVPN(ctx context.Context, vpn adapter.OpenVPNEndpoint, cancelled func() bool) error {
 	ctx, cancel := context.WithTimeout(ctx, openVPNTimeout)
 	defer cancel()
+	// Only poll during the initial handshake. The running service sleeps on events.
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
 	for {
+		if cancelled() {
+			return context.Canceled
+		}
 		// Take the channel before the state, so no change is missed.
 		updated := vpn.StatusUpdated()
 		status := vpn.OpenVPNStatus()
@@ -73,7 +79,7 @@ func waitOpenVPN(ctx context.Context, vpn adapter.OpenVPNEndpoint) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-updated:
-		case <-time.After(time.Second):
+		case <-tick.C:
 			// The data channel becomes ready without a status update.
 		}
 	}

@@ -74,12 +74,19 @@ pub(crate) fn bind(
     let weak = ui.as_weak();
     timer.start(
         slint::TimerMode::Repeated,
-        Duration::from_millis(250),
+        Duration::from_millis(500),
         move || {
             let Some(ui) = weak.upgrade() else { return };
+            if !super::window_visible() {
+                return;
+            }
             let (status, client_failed, domains_failed) = service::status();
-            ui.set_tg_client_failed(client_failed);
-            ui.set_tg_domains_failed(domains_failed);
+            if ui.get_tg_client_failed() != client_failed {
+                ui.set_tg_client_failed(client_failed);
+            }
+            if ui.get_tg_domains_failed() != domains_failed {
+                ui.set_tg_domains_failed(domains_failed);
+            }
             // Saving the settings also makes the tool busy, but only while it is stopped.
             let again = asked.take();
             if shown.replace(status) == status && !again {

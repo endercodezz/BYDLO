@@ -10,6 +10,8 @@ package main
 
 // The line is valid only during the call. It is raw engine output: redact it before use.
 typedef void (*bydlo_log_fn)(const char *line);
+typedef int32_t (*bydlo_cancelled_fn)(void);
+static inline int32_t bydlo_cancelled(bydlo_cancelled_fn check) { return check(); }
 
 static inline void bydlo_call_log(bydlo_log_fn log, const char *line) { log(line); }
 */
@@ -56,14 +58,21 @@ var (
 	// access serialises start and stop: callers may use different threads.
 	access  sync.Mutex
 	running io.Closer
+
+	// A stopped engine can still have a pending log callback. Drain it before
+	// replacing the Rust sink, and drop subsequent events from this instance.
+	output struct {
+		sync.RWMutex
+		current uint64
+	}
 )
 
 // bydlo_engines_start runs one engine and blocks until it is ready or has failed.
 // The library duplicates tun_fd; the caller keeps its own descriptor and closes it.
 //
 //export bydlo_engines_start
-func bydlo_engines_start(engine C.int32_t, config *C.char, tunFd C.int32_t, log C.bydlo_log_fn) C.int32_t {
-	if config == nil || log == nil {
+func bydlo_engines_start(engine C.int32_t, config *C.char, tunFd C.int32_t, log C.bydlo_log_fn, check C.bydlo_cancelled_fn) C.int32_t {
+	if config == nil || log == nil || check == nil {
 		return resultInvalid
 	}
 	access.Lock()
@@ -71,12 +80,25 @@ func bydlo_engines_start(engine C.int32_t, config *C.char, tunFd C.int32_t, log 
 	if running != nil {
 		return resultBusy
 	}
+	cancelled := func() bool { return C.bydlo_cancelled(check) != 0 }
+	if cancelled() {
+		return resultFailed
+	}
+	output.Lock()
+	output.current++
+	id := output.current
+	output.Unlock()
 	lines := logSink(func(line string) {
+		output.RLock()
+		defer output.RUnlock()
+		if output.current != id {
+			return
+		}
 		text := C.CString(line)
 		C.bydlo_call_log(log, text)
 		C.free(unsafe.Pointer(text))
 	})
-	instance, err := start(int(engine), C.GoString(config), int(tunFd), lines)
+	instance, err := start(int(engine), C.GoString(config), int(tunFd), lines, cancelled)
 	if err != nil {
 		lines.errorf("start: %v", err)
 		if errors.Is(err, errInvalid) {
@@ -94,6 +116,9 @@ func bydlo_engines_start(engine C.int32_t, config *C.char, tunFd C.int32_t, log 
 func bydlo_engines_stop() C.int32_t {
 	access.Lock()
 	defer access.Unlock()
+	output.Lock()
+	output.current++
+	output.Unlock()
 	if running == nil {
 		return resultOK
 	}
@@ -118,7 +143,7 @@ var version = sync.OnceValue(func() *C.char {
 		"github.com/amnezia-vpn/amneziawg-go/v3": "amneziawg-go",
 	}
 	// Xray tags do not follow Go module versions, so go.mod holds a commit instead.
-	lines := []string{"xray v" + core.Version()}
+	lines := []string{"bydlo-abi 2", "xray v" + core.Version()}
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, dep := range info.Deps {
 			if name, known := names[dep.Path]; known {
@@ -131,14 +156,14 @@ var version = sync.OnceValue(func() *C.char {
 
 var errInvalid = errors.New("invalid engine or TUN descriptor")
 
-func start(engine int, config string, tunFd int, log logSink) (instance io.Closer, err error) {
+func start(engine int, config string, tunFd int, log logSink, cancelled func() bool) (instance io.Closer, err error) {
 	if tunFd < noTun || engine == engineAmneziaWG && tunFd == noTun {
 		return nil, errInvalid
 	}
 	err = guard(func() (err error) {
 		switch engine {
 		case engineSingBox:
-			instance, err = startSingBox(config, tunFd, log)
+			instance, err = startSingBox(config, tunFd, log, cancelled)
 		case engineXray:
 			instance, err = startXray(config, tunFd)
 		case engineAmneziaWG:
