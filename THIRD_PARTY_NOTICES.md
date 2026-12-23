@@ -12,6 +12,7 @@ BYDLO распространяется по лицензии GPL-3.0-or-later.
 по GPL-3.0-only. В составе графической сборки используется GPLv3.
 Трей реализован через tray-icon (MIT OR Apache-2.0) и ksni (Unlicense),
 буфер обмена через arboard (MIT OR Apache-2.0), выбор файла через rfd (MIT).
+QR-код профиля строит [qrcode](https://github.com/kennytm/qrcode-rust) (MIT OR Apache-2.0).
 Для разбора ответов StatsService Xray используются [prost и prost-derive](https://github.com/tokio-rs/prost) (Apache-2.0).
 Helper на Linux управляет маршрутами и правилами через [netlink-packet-route, netlink-packet-core
 и netlink-sys](https://github.com/rust-netlink) (MIT), а настройками systemd-resolved —
