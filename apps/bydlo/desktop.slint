@@ -1288,7 +1288,38 @@ export component Desktop inherits Window {
             if root.page == 2 : ScrollView {
                 VerticalLayout {
                     padding: root.margin; spacing: 5px; alignment: start;
-                    Text { text: root.pages[2]; color: root.ink; font-size: 18px; font-weight: 500; }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        Text {
+                            text: root.pages[2]; color: root.ink; font-size: 18px; font-weight: 500;
+                            vertical-alignment: center; horizontal-stretch: 1;
+                        }
+                        Action {
+                            horizontal-stretch: 0;
+                            label: root.update-state == UpdateState.checking ? @tr("Checking GitHub…") : @tr("Check for updates");
+                            ink: root.highlight; outlined: true;
+                            enabled: !root.mock && !root.safe && root.update-state != UpdateState.checking;
+                            activate => { root.check-updates(); }
+                        }
+                    }
+                    if root.update-state == UpdateState.current : Text {
+                        text: @tr("No newer version available."); color: root.ink; wrap: word-wrap;
+                    }
+                    if root.update-state == UpdateState.failed : Text {
+                        text: @tr("Could not check for updates on GitHub. Check your connection and try again later.");
+                        color: root.danger; wrap: word-wrap;
+                    }
+                    if root.update-state == UpdateState.available || root.update-state == UpdateState.open-failed : VerticalLayout {
+                        spacing: 6px;
+                        Text { text: @tr("BYDLO {} is available.", root.update-version); color: root.ink; wrap: word-wrap; }
+                        Action {
+                            label: @tr("Open release on GitHub"); ink: root.highlight; outlined: true;
+                            activate => { root.open-release(); }
+                        }
+                        if root.update-state == UpdateState.open-failed : Text {
+                            text: @tr("Could not open the browser."); color: root.danger; wrap: word-wrap;
+                        }
+                    }
                     SectionLabel { text: @tr("General"); color: root.muted; }
                     HorizontalLayout {
                         height: 40px;
@@ -1659,30 +1690,6 @@ export component Desktop inherits Window {
                     }
                     Rectangle { height: 1px; background: root.line; }
                     SectionLabel { text: @tr("Privacy"); color: root.muted; }
-                    Action {
-                        label: root.update-state == UpdateState.checking ? @tr("Checking GitHub…") : @tr("Check for updates");
-                        ink: root.highlight; outlined: true;
-                        enabled: !root.mock && !root.safe && root.update-state != UpdateState.checking;
-                        activate => { root.check-updates(); }
-                    }
-                    if root.update-state == UpdateState.current : Text {
-                        text: @tr("No newer version available."); color: root.ink; wrap: word-wrap;
-                    }
-                    if root.update-state == UpdateState.failed : Text {
-                        text: @tr("Could not check for updates on GitHub. Check your connection and try again later.");
-                        color: root.danger; wrap: word-wrap;
-                    }
-                    if root.update-state == UpdateState.available || root.update-state == UpdateState.open-failed : VerticalLayout {
-                        spacing: 6px;
-                        Text { text: @tr("BYDLO {} is available.", root.update-version); color: root.ink; wrap: word-wrap; }
-                        Action {
-                            label: @tr("Open release on GitHub"); ink: root.highlight; outlined: true;
-                            activate => { root.open-release(); }
-                        }
-                        if root.update-state == UpdateState.open-failed : Text {
-                            text: @tr("Could not open the browser."); color: root.danger; wrap: word-wrap;
-                        }
-                    }
                     SwitchRow {
                         label: @tr("Refresh subscriptions automatically");
                         ink: root.ink; accent: root.accent-color; checked <=> root.auto-update;

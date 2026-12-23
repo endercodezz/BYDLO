@@ -460,6 +460,19 @@ fn mock_desktop_session() {
     assert_eq!((add.size().width, add.size().height), (48., 48.));
     ui.set_page(2);
     snapshot(&ui, 29, 380., 720.);
+    // The update check sits next to the page title, visible without scrolling and in full.
+    let check = i_slint_backend_testing::ElementHandle::find_by_accessible_label(
+        &ui,
+        "Проверить обновления",
+    )
+    .next()
+    .unwrap();
+    let (place, size) = (check.absolute_position(), check.size());
+    assert!(place.y + size.height < 120., "{place:?}");
+    assert!(
+        place.x > 100. && place.x + size.width <= 380.,
+        "{place:?} {size:?}"
+    );
     // .bydlo transfer sheets (#700): export form and import preview.
     ui.set_transfer_step(1);
     snapshot(&ui, 40, 380., 720.);
