@@ -780,8 +780,8 @@ msgid "Export profiles"
 msgstr "Экспорт профилей"
 
 msgctxt "Desktop"
-msgid "The file contains every profile with its keys and passwords. Anyone who has the file and its password can use them. Keep the password separate from the file."
-msgstr "Файл содержит все профили с ключами и паролями. Любой, у кого есть файл и его пароль, сможет ими пользоваться. Храните пароль отдельно от файла."
+msgid "The file contains every profile with its keys and passwords, the subscription addresses and the exclusions. Anyone who has the file and its password can use them. Keep the password separate from the file."
+msgstr "Файл содержит все профили с ключами и паролями, адреса подписок и исключения. Любой, у кого есть файл и его пароль, сможет ими пользоваться. Храните пароль отдельно от файла."
 
 msgctxt "Desktop"
 msgid "Enter the password that was set during export."
@@ -808,8 +808,8 @@ msgid "The file has no profiles."
 msgstr "В файле нет профилей."
 
 msgctxt "Desktop"
-msgid "Profiles in the file: {}. Existing profiles are kept; identical ones are skipped."
-msgstr "Профилей в файле: {}. Имеющиеся профили сохранятся, совпадающие будут пропущены."
+msgid "Profiles in the file: {}. Existing profiles, subscriptions and exclusions are kept; identical ones are skipped."
+msgstr "Профилей в файле: {}. Имеющиеся профили, подписки и исключения сохранятся, одинаковые будут пропущены."
 
 msgctxt "Desktop"
 msgid "Include theme and accent"
@@ -1426,3 +1426,11 @@ msgstr "Вернуть встроенный"
 msgctxt "Desktop"
 msgid "Use the bundled {}"
 msgstr "Вернуть встроенный {}"
+
+msgctxt "Desktop"
+msgid "outside the VPN"
+msgstr "мимо VPN"
+
+msgctxt "Desktop"
+msgid "The file changes what goes outside the VPN. Disconnect to import it."
+msgstr "Файл меняет список того, что идёт мимо VPN. Отключитесь, чтобы импортировать его."

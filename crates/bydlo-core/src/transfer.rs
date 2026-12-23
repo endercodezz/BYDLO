@@ -1,10 +1,11 @@
-//! `.bydlo` transfer files (ADR-0014): every profile with its secrets, optionally the appearance,
-//! sealed with a key derived from the user's password. No I/O: randomness comes from the caller.
+//! `.bydlo` transfer files (ADR-0014): every profile with its secrets, the subscriptions with their
+//! addresses, the exclusions and optionally the appearance, sealed with a key derived from the user's password. No I/O: randomness comes from the caller.
 //!
 //! Layout: `BYDLO-transfer` · format version (u8) · Argon2id memory KiB, iterations,
 //! lanes (u32 LE each) · salt (16) · nonce (24) · XChaCha20-Poly1305 ciphertext of the JSON body.
 //! The whole header is the AEAD associated data.
 use crate::{
+    generate::{Rules, parse_packages},
     limits::IMPORT_BYTES,
     profile::{Credentials, ImportedProfile, Profile, Protocol, Secret},
 };
@@ -14,12 +15,15 @@ use chacha20poly1305::{
     aead::{Aead, Payload},
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
 
 pub const MAGIC: &[u8] = b"BYDLO-transfer";
-/// Envelope and body format understood by this release.
-pub const FORMAT: u8 = 1;
+/// Envelope and body format written by this release. Version 1 has neither subscriptions nor
+/// exclusions and is still read.
+pub const FORMAT: u8 = 2;
+const OLDEST: u8 = 1;
 pub const SALT: usize = 16;
 pub const NONCE: usize = 24;
 const HEADER: usize = MAGIC.len() + 1 + 12 + SALT + NONCE;
@@ -29,6 +33,10 @@ pub const MIN_PASSWORD: usize = 8;
 const MAX_MEMORY_KIB: u32 = 256 * 1024;
 const MAX_ITERATIONS: u32 = 10;
 const MAX_LANES: u32 = 4;
+const MAX_PROFILES: usize = 4096;
+const MAX_FEEDS: usize = 256;
+const MAX_NAME: usize = 80;
+const MAX_ADDRESS: usize = 8192;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum Error {
@@ -76,22 +84,89 @@ pub struct Appearance {
     pub tinted: bool,
 }
 
+/// A subscription with the servers of its last download.
+#[allow(missing_debug_implementations)] // The address often holds an access key.
+pub struct Feed {
+    pub name: String,
+    pub address: Secret<Zeroizing<String>>,
+    pub profiles: Vec<ImportedProfile>,
+}
+
+/// The rules for a subscription that the user adds or a file brings.
+pub fn valid_feed(name: &str, address: &str) -> bool {
+    !name.trim().is_empty()
+        && name.trim() == name
+        && name.chars().count() <= MAX_NAME
+        && !name.chars().any(char::is_control)
+        && !name.contains("://")
+        && address.len() <= MAX_ADDRESS
+        && !address.chars().any(char::is_whitespace)
+        && url::Url::parse(address).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+        })
+}
+
+/// Traffic outside the VPN. Program names and Android packages do not fit the other platform,
+/// so each has its own list.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Exclusions {
+    pub domains: BTreeSet<String>,
+    pub apps: BTreeSet<String>,
+    pub packages: BTreeSet<String>,
+}
+impl Exclusions {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    fn valid(&self) -> bool {
+        let rules = Rules {
+            domains: self.domains.clone(),
+            apps: self.apps.clone(),
+            dns: None,
+        };
+        let packages: Vec<_> = self.packages.iter().map(String::as_str).collect();
+        rules.valid() && parse_packages(&packages.join(",")).as_ref() == Some(&self.packages)
+    }
+}
+
 #[allow(missing_debug_implementations)] // ADR-0005: holds secrets.
 #[derive(Default)]
 pub struct Contents {
+    /// Profiles outside subscriptions.
     pub profiles: Vec<ImportedProfile>,
+    pub feeds: Vec<Feed>,
+    pub exclusions: Exclusions,
     pub appearance: Option<Appearance>,
 }
 
-/// What an import shows before anything is written: names and protocols only.
+/// What an import shows before anything is written: names and protocols only. A subscription
+/// has its name and the number of servers, never the address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
     pub profiles: Vec<(String, &'static str)>,
+    pub feeds: Vec<(String, usize)>,
+    pub exclusions: Exclusions,
     pub appearance: bool,
 }
 impl Contents {
+    /// Every profile, those of subscriptions included.
+    pub fn count(&self) -> usize {
+        self.profiles.len() + self.feeds.iter().map(|f| f.profiles.len()).sum::<usize>()
+    }
+
     pub fn preview(&self) -> Preview {
         Preview {
+            feeds: self
+                .feeds
+                .iter()
+                .map(|feed| (feed.name.clone(), feed.profiles.len()))
+                .collect(),
+            exclusions: self.exclusions.clone(),
             profiles: self
                 .profiles
                 .iter()
@@ -104,7 +179,7 @@ impl Contents {
                         .unwrap_or(&profile.host)
                         .chars()
                         .filter(|c| !c.is_control())
-                        .take(80)
+                        .take(MAX_NAME)
                         .collect();
                     (name, protocol_label(&profile.protocol))
                 })
@@ -139,8 +214,40 @@ pub fn protocol_label(protocol: &Protocol) -> &'static str {
 struct Body {
     version: u8,
     profiles: Vec<Entry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    subscriptions: Vec<FeedEntry>,
+    #[serde(default, skip_serializing_if = "Exclusions::is_empty")]
+    exclusions: Exclusions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     appearance: Option<Appearance>,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeedEntry {
+    name: String,
+    address: String,
+    profiles: Vec<Entry>,
+}
+impl Drop for FeedEntry {
+    fn drop(&mut self) {
+        self.address.zeroize();
+    }
+}
+impl FeedEntry {
+    fn into_feed(mut self) -> Result<Feed, Error> {
+        // A subscription is identified by its servers, so an empty one cannot exist.
+        if self.profiles.is_empty() || !valid_feed(&self.name, &self.address) {
+            return Err(Error::Damaged);
+        }
+        Ok(Feed {
+            name: std::mem::take(&mut self.name),
+            address: Secret::new(Zeroizing::new(std::mem::take(&mut self.address))),
+            profiles: profiles(std::mem::take(&mut self.profiles))?,
+        })
+    }
+}
+fn profiles(entries: Vec<Entry>) -> Result<Vec<ImportedProfile>, Error> {
+    entries.into_iter().map(Entry::into_profile).collect()
 }
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -253,10 +360,10 @@ impl Entry {
     }
 }
 
-fn header(cost: Cost, salt: &[u8; SALT], nonce: &[u8; NONCE]) -> Vec<u8> {
+fn header(version: u8, cost: Cost, salt: &[u8; SALT], nonce: &[u8; NONCE]) -> Vec<u8> {
     let mut out = Vec::with_capacity(HEADER);
     out.extend_from_slice(MAGIC);
-    out.push(FORMAT);
+    out.push(version);
     for value in [cost.memory_kib, cost.iterations, cost.lanes] {
         out.extend_from_slice(&value.to_le_bytes());
     }
@@ -289,11 +396,21 @@ pub fn seal(
     let body = Body {
         version: FORMAT,
         profiles: contents.profiles.iter().map(Entry::new).collect(),
+        subscriptions: contents
+            .feeds
+            .iter()
+            .map(|feed| FeedEntry {
+                name: feed.name.clone(),
+                address: feed.address.expose().to_string(),
+                profiles: feed.profiles.iter().map(Entry::new).collect(),
+            })
+            .collect(),
+        exclusions: contents.exclusions.clone(),
         appearance: contents.appearance.clone(),
     };
     let json = crate::secret_json::to_vec(&body).map_err(|_| Error::Damaged)?;
     drop(body);
-    let aad = header(cost, &salt, &nonce);
+    let aad = header(FORMAT, cost, &salt, &nonce);
     let sealed = cipher(password, cost, &salt)?
         .encrypt(
             (&nonce).into(),
@@ -317,6 +434,7 @@ pub fn check(bytes: &[u8]) -> Result<(), Error> {
 
 /// Parts of a file after a valid header; `aad` is the header itself.
 struct Parsed<'a> {
+    version: u8,
     cost: Cost,
     salt: &'a [u8],
     nonce: &'a [u8],
@@ -333,7 +451,7 @@ fn parse_header(bytes: &[u8]) -> Result<Parsed<'_>, Error> {
     if version > FORMAT {
         return Err(Error::Future);
     }
-    if version != FORMAT {
+    if version < OLDEST {
         return Err(Error::NotTransfer);
     }
     let (numbers, rest) = rest.split_at_checked(12).ok_or(Error::Damaged)?;
@@ -356,6 +474,7 @@ fn parse_header(bytes: &[u8]) -> Result<Parsed<'_>, Error> {
     let (salt, rest) = rest.split_at_checked(SALT).ok_or(Error::Damaged)?;
     let (nonce, sealed) = rest.split_at_checked(NONCE).ok_or(Error::Damaged)?;
     Ok(Parsed {
+        version,
         cost,
         salt,
         nonce,
@@ -367,6 +486,7 @@ fn parse_header(bytes: &[u8]) -> Result<Parsed<'_>, Error> {
 /// Authenticate and validate a transfer file. Nothing is returned on any error.
 pub fn open(bytes: &[u8], password: &Secret<String>) -> Result<Contents, Error> {
     let Parsed {
+        version,
         cost,
         salt,
         nonce,
@@ -385,7 +505,13 @@ pub fn open(bytes: &[u8], password: &Secret<String>) -> Result<Contents, Error> 
     if body.version > FORMAT {
         return Err(Error::Future);
     }
-    if body.version != FORMAT || body.profiles.len() > 4096 {
+    let count = body.subscriptions.iter().map(|f| f.profiles.len());
+    if body.version != version
+        || body.subscriptions.len() > MAX_FEEDS
+        || body.profiles.len() + count.sum::<usize>() > MAX_PROFILES
+        || !body.exclusions.valid()
+        || (version == 1 && !(body.subscriptions.is_empty() && body.exclusions.is_empty()))
+    {
         return Err(Error::Damaged);
     }
     if let Some(appearance) = &body.appearance
@@ -393,17 +519,15 @@ pub fn open(bytes: &[u8], password: &Secret<String>) -> Result<Contents, Error> 
     {
         return Err(Error::Damaged);
     }
-    let Body {
-        profiles,
-        appearance,
-        ..
-    } = body;
     Ok(Contents {
-        profiles: profiles
+        profiles: profiles(body.profiles)?,
+        feeds: body
+            .subscriptions
             .into_iter()
-            .map(Entry::into_profile)
+            .map(FeedEntry::into_feed)
             .collect::<Result<_, _>>()?,
-        appearance,
+        exclusions: body.exclusions,
+        appearance: body.appearance,
     })
 }
 

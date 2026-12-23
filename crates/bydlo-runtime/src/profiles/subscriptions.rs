@@ -10,6 +10,7 @@ use crate::{
 use bydlo_core::{
     config_import::Warning,
     profile::{ImportedProfile, Secret},
+    transfer::valid_feed,
 };
 use bydlo_platform::{KeyStore, OsKeyring};
 use std::{
@@ -77,12 +78,8 @@ impl Profiles {
         };
         let (name, old, address) = match change {
             Change::Add(name, address) => {
-                if name.is_empty()
-                    || name.chars().count() > 80
-                    || name.chars().any(char::is_control)
-                    || name.contains("://")
+                if !valid_feed(&name, address.expose())
                     || self.subscription_names().any(|n| n == name)
-                    || address.expose().len() > 8192
                 {
                     return Err(Error::Invalid);
                 }
@@ -189,7 +186,7 @@ impl Profiles {
             .and_then(|id| ids.iter().position(|old| old == id))
             .and_then(successor);
         if let Some(url) = address {
-            let saved = vault.append_batch(&batch, Some((&name, url.expose())));
+            let saved = vault.append_feed(&name, url.expose(), &batch);
             #[cfg(target_os = "linux")]
             if matches!(saved, Err(crate::vault::VaultError::Keyring))
                 && !state.settings.linux_key_file

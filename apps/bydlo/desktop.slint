@@ -526,6 +526,11 @@ export component Desktop inherits Window {
     in property <bool> transfer-wrong;
     in property <[string]> transfer-preview;
     in property <bool> transfer-has-appearance;
+    /// Profiles in the file, those of subscriptions included.
+    in property <int> transfer-count;
+    in property <bool> transfer-has-exclusions;
+    out property <string> transfer-exclusion: @tr("outside the VPN");
+    private property <bool> transfer-blocked: transfer-step == 3 && transfer-has-exclusions && phase != Phase.idle;
     // Desktop: real profiles only (not Mock or Safe Dev). Android: the share sheet as well.
     in property <bool> transfer-available;
     in property <bool> migration-pending;
@@ -1960,7 +1965,7 @@ export component Desktop inherits Window {
                     color: root.ink; font-size: 16px; font-weight: 600;
                 }
                 if root.transfer-step == 1 : Text {
-                    text: @tr("The file contains every profile with its keys and passwords. Anyone who has the file and its password can use them. Keep the password separate from the file.");
+                    text: @tr("The file contains every profile with its keys and passwords, the subscription addresses and the exclusions. Anyone who has the file and its password can use them. Keep the password separate from the file.");
                     color: root.muted; wrap: word-wrap; font-size: 13px;
                 }
                 if root.transfer-step == 2 : Text {
@@ -1991,8 +1996,12 @@ export component Desktop inherits Window {
                 }
                 if root.transfer-step == 3 : Text {
                     text: root.transfer-preview.length == 0 ? @tr("The file has no profiles.")
-                        : @tr("Profiles in the file: {}. Existing profiles are kept; identical ones are skipped.", root.transfer-preview.length);
+                        : @tr("Profiles in the file: {}. Existing profiles, subscriptions and exclusions are kept; identical ones are skipped.", root.transfer-count);
                     color: root.muted; wrap: word-wrap; font-size: 13px;
+                }
+                if root.transfer-blocked : Text {
+                    text: @tr("The file changes what goes outside the VPN. Disconnect to import it.");
+                    color: root.danger; wrap: word-wrap; font-size: 13px;
                 }
                 if root.transfer-step == 3 : ScrollView {
                     height: min(180px, root.transfer-preview.length * 22px + 4px);
@@ -2034,7 +2043,7 @@ export component Desktop inherits Window {
                         width: root.share-available ? 116px : 130px; ink: root.highlight; outlined: self.enabled;
                         label: root.transfer-step == 1 ? @tr("Export…") : root.transfer-step == 2 ? @tr("Open") : @tr("Import");
                         enabled: !root.transfer-busy && (root.transfer-step == 1 ? transfer-box.strong && transfer-box.matching
-                            : root.transfer-step == 2 ? first.text != "" : root.transfer-preview.length > 0);
+                            : root.transfer-step == 2 ? first.text != "" : root.transfer-preview.length > 0 && !root.transfer-blocked);
                         activate => {
                             if root.transfer-step == 1 {
                                 root.export-transfer(first.text, appearance.checked);

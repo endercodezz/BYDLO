@@ -155,22 +155,7 @@ fn plan(
 
 fn exclude_apps(interface: &mut String, apps: &str) -> Result<(), Error> {
     // Package names must never introduce extra Builder commands.
-    if apps.len() > 4096 {
-        return Err(Error::ExcludedApp);
-    }
-    for name in apps
-        .split(',')
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-    {
-        if !name.contains('.')
-            || !name.split('.').all(|part| {
-                part.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
-                    && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
-            })
-        {
-            return Err(Error::ExcludedApp);
-        }
+    for name in generate::parse_packages(apps).ok_or(Error::ExcludedApp)? {
         let _ = writeln!(interface, "exclude {name}");
     }
     Ok(())

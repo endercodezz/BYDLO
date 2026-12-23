@@ -4,13 +4,12 @@ use crate::{
     storage::{Loaded, Store, StoreError, writer_lock},
     vault::{Vault, VaultError},
 };
-use bydlo_core::{import::Subscription, profile::ImportedProfile};
+use bydlo_core::{import::Subscription, profile::ImportedProfile, transfer::Feed};
 use std::sync::Arc;
 
 #[cfg(target_os = "linux")]
 pub(crate) mod key_file;
 
-#[cfg(not(target_os = "android"))]
 pub mod subscriptions;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -144,7 +143,92 @@ pub(crate) fn clone_profile(p: &ImportedProfile) -> ImportedProfile {
     }
 }
 
+/// A subscription name that is still free: "Name", "Name (2)", …
+fn free_name(name: &str, taken: &[String]) -> String {
+    let free = |name: &str| !taken.iter().any(|used| used == name);
+    if free(name) {
+        return name.to_owned();
+    }
+    let short: String = name.chars().take(70).collect();
+    (2..)
+        .map(|n| format!("{} ({n})", short.trim_end()))
+        .find(|name| free(name))
+        .unwrap_or_default()
+}
+
+/// What an import adds.
+#[derive(Default)]
+struct Batch {
+    loose: Option<Subscription>,
+    feeds: Vec<Feed>,
+}
+
+/// Every saved profile, split for a transfer file.
+pub(crate) type Export = (Vec<ImportedProfile>, Vec<Feed>);
+
 impl Profiles {
+    /// Read everything under one lock, so subscriptions and profiles belong together.
+    pub(crate) fn export_with(
+        store: &Store,
+        keys: impl bydlo_platform::KeyStore,
+    ) -> Result<Export, ProfileError> {
+        let _guard = writer_lock(store.directory()).map_err(StoreError::Io)?;
+        let Loaded::Current(state) = store.load_locked()? else {
+            return Err(ProfileError::Recovery);
+        };
+        #[cfg(target_os = "linux")]
+        let keys = key_file::select(store, keys, state.settings.linux_key_file);
+        let vault = Vault::new(store, keys);
+        finish_delete(store, &vault, &state)?;
+        let mut sources = Vec::new();
+        let items = vault.unlock_all(&state.profiles, &mut sources)?;
+        let mut feeds = sources
+            .iter()
+            .map(|source| {
+                let id = source.members.first().ok_or(ProfileError::Changed)?;
+                Ok(Feed {
+                    name: source.name.clone(),
+                    address: vault.feed_address(id)?,
+                    profiles: Vec::new(),
+                })
+            })
+            .collect::<Result<Vec<_>, ProfileError>>()?;
+        let mut loose = Vec::new();
+        for (saved, item) in state.profiles.iter().zip(items) {
+            match sources.iter().position(|s| s.members.contains(&saved.id)) {
+                Some(i) => feeds[i].profiles.push(item),
+                None => loose.push(item),
+            }
+        }
+        Ok((loose, feeds))
+    }
+
+    /// Add the profiles and subscriptions of a transfer file in one commit. Nothing existing
+    /// is replaced: a known address is skipped, a taken name gets a number.
+    pub(crate) fn import_transfer(
+        &self,
+        store: &Store,
+        keys: impl bydlo_platform::KeyStore,
+        loose: Subscription,
+        feeds: Vec<Feed>,
+        active: Option<usize>,
+    ) -> Result<(Self, usize), ProfileError> {
+        let batch = Batch {
+            loose: (!loose.profiles.is_empty()).then_some(loose),
+            feeds,
+        };
+        Self::append_batch(store, keys, batch, self.pinned(active)?)
+    }
+
+    fn pinned(
+        &self,
+        active: Option<usize>,
+    ) -> Result<Option<(usize, &ImportedProfile)>, ProfileError> {
+        active
+            .map(|i| Ok((i, self.0.get(i).ok_or(ProfileError::Changed)?.as_ref())))
+            .transpose()
+    }
+
     pub fn load(store: &Store) -> Result<Self, ProfileError> {
         Self::load_with(store, bydlo_platform::OsKeyring)
     }
@@ -170,11 +254,7 @@ impl Profiles {
         data: Subscription,
         active: Option<usize>,
     ) -> Result<(Self, usize), ProfileError> {
-        let pinned = match active {
-            Some(i) => Some((i, self.0.get(i).ok_or(ProfileError::Changed)?.as_ref())),
-            None => None,
-        };
-        Self::read_or_append(store, keys, Some(data), pinned)
+        Self::read_or_append(store, keys, Some(data), self.pinned(active)?)
     }
 
     /// Pass no store for in-memory desktop sessions. Indices refer to this snapshot.
@@ -278,6 +358,19 @@ impl Profiles {
         data: Option<Subscription>,
         pinned: Option<(usize, &ImportedProfile)>,
     ) -> Result<(Self, usize), ProfileError> {
+        let batch = Batch {
+            loose: data,
+            feeds: Vec::new(),
+        };
+        Self::append_batch(store, keys, batch, pinned)
+    }
+
+    fn append_batch(
+        store: &Store,
+        keys: impl bydlo_platform::KeyStore,
+        batch: Batch,
+        pinned: Option<(usize, &ImportedProfile)>,
+    ) -> Result<(Self, usize), ProfileError> {
         let _guard = writer_lock(store.directory()).map_err(StoreError::Io)?;
         let Loaded::Current(mut state) = store.load_locked()? else {
             return Err(ProfileError::Recovery);
@@ -298,11 +391,40 @@ impl Profiles {
         {
             return Err(ProfileError::Changed);
         }
-        if let Some(data) = data {
-            let new = additions(items.iter(), data)?;
+        let mut incoming = batch.feeds;
+        if !incoming.is_empty() {
+            let mut known = std::collections::HashSet::new();
+            for source in &feeds {
+                let id = source.members.first().ok_or(ProfileError::Changed)?;
+                known.insert(vault.feed_address(id)?.expose().to_string());
+            }
+            incoming.retain(|feed| known.insert(feed.address.expose().to_string()));
+            for address in known {
+                drop(zeroize::Zeroizing::new(address));
+            }
+            if incoming.is_empty() && batch.loose.is_none() {
+                return Err(ProfileError::Duplicate);
+            }
+            let mut taken: Vec<_> = feeds.iter().map(|source| source.name.clone()).collect();
+            for feed in &mut incoming {
+                feed.name = free_name(&feed.name, &taken);
+                taken.push(feed.name.clone());
+            }
+        }
+        let asked = batch.loose.is_some() || !incoming.is_empty();
+        let new = match batch.loose.map(|data| additions(items.iter(), data)) {
+            Some(Err(ProfileError::Duplicate)) if !incoming.is_empty() => Vec::new(),
+            Some(new) => new?,
+            None => Vec::new(),
+        };
+        let added = new.len() + incoming.iter().map(|f| f.profiles.len()).sum::<usize>();
+        if index + added > MAX_PROFILES {
+            return Err(ProfileError::Limit);
+        }
+        if asked {
             // A crash between the writes can leave unreferenced encrypted records,
             // never public profiles with missing secrets. Preserve backup bindings.
-            let appended = vault.append_locked(&new);
+            let appended = vault.append_transfer(&new, &incoming);
             #[cfg(target_os = "linux")]
             if matches!(appended, Err(VaultError::Keyring))
                 && !state.settings.linux_key_file
@@ -311,9 +433,12 @@ impl Profiles {
             {
                 return Err(ProfileError::OfferKeyFile);
             }
-            state.profiles.extend(appended?);
+            let (saved, sources) = appended?;
+            state.profiles.extend(saved);
             store.save_locked(&state)?;
             items.extend(new);
+            items.extend(incoming.into_iter().flat_map(|feed| feed.profiles));
+            feeds.extend(sources);
         }
         Ok((
             Self(items.into_iter().map(Arc::new).collect(), feeds),

@@ -15,7 +15,7 @@ use bydlo_runtime::{
         documents::{Event, Kind, Opened},
     },
 };
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, ModelRc};
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 use zeroize::Zeroizing;
 
@@ -72,14 +72,7 @@ pub(crate) fn active(ui: &Desktop) -> Option<usize> {
 
 /// Show what an import contains and wait for the user's answer.
 pub(crate) fn preview(ui: &Desktop, pending: &RefCell<Pending>, contents: Contents) {
-    let rows = contents
-        .preview()
-        .profiles
-        .into_iter()
-        .map(|(name, protocol)| format!("{name} · {protocol}").into())
-        .collect::<Vec<slint::SharedString>>();
-    ui.set_transfer_preview(ModelRc::new(VecModel::from(rows)));
-    ui.set_transfer_has_appearance(contents.appearance.is_some());
+    ui.show_transfer(&contents);
     pending.borrow_mut().contents = Some(contents);
     ui.set_transfer_step(3);
 }
@@ -123,6 +116,7 @@ fn export_notice(error: Error) -> Notice {
     match error {
         Error::Profiles(e) => profile_error(e),
         Error::File => Notice::TransferWriteFailed,
+        Error::Packages => Notice::InvalidApps,
         Error::Format(_) | Error::Random => Notice::ProfileStorageFailed,
     }
 }
@@ -273,13 +267,18 @@ pub(crate) fn bind(
     let saved = profiles.clone();
     ui.on_apply_transfer(move |with_appearance| {
         let Some(ui) = weak.upgrade() else { return };
+        // The exclusions on screen must be those of the running connection.
+        if ui.get_phase() != Phase::Idle && ui.get_transfer_has_exclusions() {
+            return;
+        }
         let Some(mut contents) = state.borrow_mut().contents.take() else {
             ui.set_transfer_step(0);
             return;
         };
         ui.set_transfer_preview(ModelRc::default());
         let appearance = contents.appearance.take().filter(|_| with_appearance);
-        let count = contents.profiles.len();
+        let count = contents.count();
+        let exclusions = std::mem::take(&mut contents.exclusions);
         let active = active(&ui);
         let current = saved.borrow().clone();
         let store = data.clone();
@@ -293,26 +292,11 @@ pub(crate) fn bind(
                 ui.set_transfer_step(0);
                 match result {
                     Ok(applied) => {
-                        let selected = match active {
-                            None if applied.added > 0 => applied.first,
-                            _ => usize::try_from(ui.get_selected()).unwrap_or_default(),
-                        };
-                        ui.show_profiles(&applied.profiles, selected);
-                        if let Some(appearance) = &appearance {
-                            let mut settings = ui.prefs();
-                            transfer::apply_appearance(&mut settings, appearance);
-                            if ui.show_settings(&settings).is_err() {
-                                ui.set_notice(Notice::LanguageSwitchFailed);
-                            }
-                        }
+                        let look = appearance.as_ref();
+                        ui.finish_transfer(&applied, count, &exclusions, look, active);
                         *saved.borrow_mut() = applied.profiles;
                         if active.is_none() && applied.added > 0 {
                             ui.invoke_profile_selected(ui.get_selected());
-                        }
-                        if applied.added == 0 && count > 0 {
-                            ui.set_notice(Notice::DuplicateProfiles);
-                        } else if applied.added < count {
-                            ui.set_notice(Notice::EntriesSkipped);
                         }
                     }
                     Err(Error::Profiles(e)) => ui.set_notice(profile_error(e)),

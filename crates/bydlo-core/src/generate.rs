@@ -11,7 +11,7 @@ pub use device::{
     DEVICE_DNS, android_openvpn, android_tun, android_vpn, device_dns, linux_tun, mac_tun,
     windows_tun, windows_xray,
 };
-pub use rules::{Rules, parse_apps, parse_dns, parse_domains};
+pub use rules::{Rules, parse_apps, parse_dns, parse_domains, parse_packages};
 use serde_json::{Value, json};
 use std::num::NonZeroU16;
 use thiserror::Error;

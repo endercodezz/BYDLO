@@ -200,6 +200,12 @@ impl Record {
         })
     }
 }
+fn new_id() -> Result<String, VaultError> {
+    let mut id = [0; 16];
+    getrandom::fill(&mut id).map_err(|_| VaultError::Random)?;
+    Ok(format!("{:032x}", u128::from_le_bytes(id)))
+}
+
 // Every revision owns fresh IDs. Restoring state.bak selects its original feeds.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -276,7 +282,6 @@ impl<K: KeyStore> Vault<K> {
         Ok(key)
     }
 
-    #[cfg(not(target_os = "android"))]
     pub(crate) fn feed_address(&self, id: &str) -> Result<Secret<Zeroizing<String>>, VaultError> {
         let data = self.profiles()?;
         let feed = data
@@ -321,14 +326,6 @@ impl<K: KeyStore> Vault<K> {
                     .unlock(&item.profile)
             })
             .collect()
-    }
-
-    /// One encryption for the entire import, under the public state's writer lock.
-    pub(crate) fn append_locked(
-        &self,
-        inputs: &[ImportedProfile],
-    ) -> Result<Vec<SavedProfile>, VaultError> {
-        self.append_batch(inputs, None)
     }
 
     /// A failed state publication can leave records with the original 0.4 IDs.
@@ -378,28 +375,59 @@ impl<K: KeyStore> Vault<K> {
         Ok(saved.len() - initial)
     }
 
-    pub(crate) fn append_batch(
+    /// One new revision of a subscription.
+    pub(crate) fn append_feed(
         &self,
+        name: &str,
+        address: &str,
         inputs: &[ImportedProfile],
-        feed: Option<(&str, &str)>,
     ) -> Result<Vec<SavedProfile>, VaultError> {
+        Ok(self.append_all(&[], [(name, address, inputs)])?.0)
+    }
+
+    /// Profiles outside subscriptions first, then every subscription with its own.
+    /// One encryption for the entire import, under the public state's writer lock.
+    pub(crate) fn append_transfer(
+        &self,
+        loose: &[ImportedProfile],
+        feeds: &[bydlo_core::transfer::Feed],
+    ) -> Result<(Vec<SavedProfile>, Vec<crate::profiles::Source>), VaultError> {
+        let feeds = feeds
+            .iter()
+            .map(|f| (f.name.as_str(), f.address.expose().as_str(), &*f.profiles));
+        self.append_all(loose, feeds)
+    }
+
+    fn append_all<'a>(
+        &self,
+        loose: &[ImportedProfile],
+        feeds: impl IntoIterator<Item = (&'a str, &'a str, &'a [ImportedProfile])>,
+    ) -> Result<(Vec<SavedProfile>, Vec<crate::profiles::Source>), VaultError> {
         let mut data = self.profiles_or_default()?;
-        let mut saved = Vec::with_capacity(inputs.len());
-        for input in inputs {
-            let mut id = [0; 16];
-            getrandom::fill(&mut id).map_err(|_| VaultError::Random)?;
-            let id = format!("{:032x}", u128::from_le_bytes(id));
-            saved.push(data.insert(id, input)?);
+        let mut saved = Vec::new();
+        for input in loose {
+            saved.push(data.insert(new_id()?, input)?);
         }
-        if let Some((name, address)) = feed {
+        let mut sources = Vec::new();
+        for (name, address, inputs) in feeds {
+            let mut members = Vec::with_capacity(inputs.len());
+            for input in inputs {
+                let id = new_id()?;
+                members.push(id.clone());
+                saved.push(data.insert(id, input)?);
+            }
             data.feeds.push(Feed {
                 name: name.into(),
                 address: address.into(),
-                members: saved.iter().map(|s| s.id.clone()).collect(),
+                members: members.clone(),
+            });
+            sources.push(crate::profiles::Source {
+                name: name.into(),
+                members,
             });
         }
         self.save_records(&data)?;
-        Ok(saved)
+        Ok((saved, sources))
     }
 
     pub(crate) fn remove_locked(&self, id: &str) -> Result<(), VaultError> {
@@ -415,7 +443,6 @@ impl<K: KeyStore> Vault<K> {
     }
 
     // Only after state.json and state.bak have both been published.
-    #[cfg(not(target_os = "android"))]
     pub(crate) fn compact_feeds(
         &self,
         live: &std::collections::HashSet<String>,

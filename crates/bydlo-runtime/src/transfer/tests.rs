@@ -225,3 +225,125 @@ fn appearance_round_trips_into_settings() {
         (Theme::Dark, Accent::JADE, true)
     );
 }
+
+fn feed(name: &str, address: &str, links: &str) -> transfer::Feed {
+    transfer::Feed {
+        name: name.into(),
+        address: Secret::new(zeroize::Zeroizing::new(address.into())),
+        profiles: parse_subscription(links).unwrap().profiles,
+    }
+}
+
+#[test]
+fn subscriptions_move_with_their_addresses_and_replace_nothing() {
+    const ADDRESS: &str = "https://example.org/list?token=feed-secret";
+    let (dir, store, keys, current) = device("socks://example.org:1080#Home");
+    let contents = |feeds| Contents {
+        feeds,
+        ..Contents::default()
+    };
+    let servers = "socks://example.com:1080#One\nsocks://example.com:1081#Two";
+    let source = contents(vec![feed("Provider", ADDRESS, servers)]);
+    let applied = apply_with(&store, &keys, &current, source, None).unwrap();
+    assert_eq!((applied.first, applied.added), (1, 2));
+    let file = dir.path().join("all.bydlo");
+    assert_eq!(
+        export_with(&store, &keys, &file, &password(PASSWORD), false).unwrap(),
+        3
+    );
+    for name in ["all.bydlo", "state.json", "secrets.bin"] {
+        let bytes = std::fs::read(dir.path().join(name)).unwrap();
+        assert!(!String::from_utf8_lossy(&bytes).contains("feed-secret"));
+    }
+    let opened = || open(&file, &password(PASSWORD)).unwrap();
+    assert_eq!(opened().preview().feeds, [("Provider".to_owned(), 2)]);
+
+    // The other device has a different subscription with the same name.
+    let (_other, store2, keys2, own) = device("socks://example.org:1080#Home");
+    let mine = contents(vec![feed(
+        "Provider",
+        "https://example.net/mine",
+        "socks://example.net:1080#Mine",
+    )]);
+    let own = apply_with(&store2, &keys2, &own, mine, None)
+        .unwrap()
+        .profiles;
+    let applied = apply_with(&store2, &keys2, &own, opened(), Some(0)).unwrap();
+    assert_eq!((applied.first, applied.added), (2, 2));
+    let names: Vec<_> = applied.profiles.subscription_names().collect();
+    assert_eq!(names, ["Provider", "Provider (2)"]);
+    let (loose, feeds) = Profiles::export_with(&store2, &keys2).unwrap();
+    assert_eq!(loose.len(), 1);
+    let addresses: Vec<_> = feeds.iter().map(|f| f.address.expose().as_str()).collect();
+    assert_eq!(addresses, ["https://example.net/mine", ADDRESS]);
+    assert_eq!(feeds[1].profiles.len(), 2);
+    // The same file again adds nothing, and the saved list equals the one on screen.
+    let again = apply_with(&store2, &keys2, &applied.profiles, opened(), None).unwrap();
+    assert_eq!(again.added, 0);
+    let saved = Profiles::load_with(&store2, &keys2).unwrap();
+    assert!(saved.items().eq(again.profiles.items()));
+    assert_eq!(saved.subscription_names().count(), 2);
+}
+
+#[test]
+fn exclusions_are_added_to_the_lists_of_the_platform() {
+    let (dir, store, keys, _) = device("");
+    let list = |items: &[&str]| {
+        items
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect::<BTreeSet<_>>()
+    };
+    let mut settings = Settings::default();
+    settings.network.domains = list(&["bank.example"]);
+    settings.network.apps = list(&["game.exe"]);
+    settings.android = Some(AndroidOptions {
+        excluded_apps: "org.example.bank".into(),
+        ..AndroidOptions::default()
+    });
+    store.save_desktop(settings.clone()).unwrap();
+    let file = dir.path().join("all.bydlo");
+    export_with(&store, &keys, &file, &password(PASSWORD), false).unwrap();
+    let moved = open(&file, &password(PASSWORD)).unwrap().exclusions;
+    assert_eq!(moved.packages, list(&["org.example.bank"]));
+
+    let mut desktop = Settings::default();
+    desktop.network.domains = list(&["local.example"]);
+    assert!(add_exclusions(&mut desktop, &moved, false));
+    assert_eq!(
+        desktop.network.domains,
+        list(&["bank.example", "local.example"])
+    );
+    assert_eq!(desktop.network.apps, list(&["game.exe"]));
+    assert!(desktop.android.is_none());
+    let mut phone = Settings {
+        android: Some(AndroidOptions {
+            excluded_apps: "com.example.mine".into(),
+            proxy: true,
+            ..AndroidOptions::default()
+        }),
+        ..Settings::default()
+    };
+    assert!(add_exclusions(&mut phone, &moved, true));
+    assert!(phone.network.apps.is_empty());
+    let options = phone.android.unwrap();
+    assert!(options.proxy);
+    assert_eq!(options.excluded_apps, "com.example.mine, org.example.bank");
+
+    // Too many entries change nothing.
+    let mut full = Settings::default();
+    full.network.domains = (0..500).map(|n| format!("d{n}.example")).collect();
+    let before = full.clone();
+    assert!(!add_exclusions(&mut full, &moved, false));
+    assert_eq!(full, before);
+    // An unreadable list stops the export instead of leaving the list out.
+    settings.android = Some(AndroidOptions {
+        excluded_apps: "not a package".into(),
+        ..AndroidOptions::default()
+    });
+    store.save_desktop(settings).unwrap();
+    assert!(matches!(
+        export_with(&store, &keys, &file, &password(PASSWORD), false),
+        Err(Error::Packages)
+    ));
+}
