@@ -23,8 +23,8 @@ AmneziaWG, OpenVPN и Zapret — helper) сверяет размер и SHA-256 
 |---|---|
 | Windows | sing-box, Xray, AmneziaWG, OpenVPN (MSI распаковывается без запуска), на x64 также zapret2 и стратегии Flowseal |
 | Linux | sing-box, Xray, AmneziaWG, zapret2; OpenVPN — системный пакет |
-| macOS | sing-box, Xray, AmneziaWG и OpenVPN с OpenSSL (Apple Silicon) |
-| Android | sing-box, Xray и AmneziaWG одной библиотекой внутри APK, OpenVPN внутри sing-box ([ADR-0016](adr/0016-android-go-engines.md)); в тестовой сборке она не запускается |
+| macOS | sing-box, Xray; на Apple Silicon также AmneziaWG и OpenVPN с OpenSSL |
+| Android | sing-box, Xray и AmneziaWG одной библиотекой внутри APK, OpenVPN внутри sing-box ([ADR-0016](adr/0016-android-go-engines.md)); в Mock APK она не запускается |
 
 «Настройки → Компоненты» показывает версии и лицензии с пометкой «В комплекте» или «Нет в этой сборке».
 Из командной строки то же самое показывает:
@@ -38,9 +38,9 @@ AmneziaWG, OpenVPN и Zapret — helper) сверяет размер и SHA-256 
 
 ## Свой путь к бинарнику
 
-[ADR-0013](adr/0013-bundled-engines.md) предусматривает выбор своего пути к sing-box или Xray
-в «Дополнительно». Такой файл не проверяется по SHA-256, помечается
-как `Binary::Custom` и не запускается helper в режиме «Всё устройство» (ADR-0004).
+В «Настройки → Дополнительно» можно выбрать свой файл sing-box или Xray. Он не проверяется
+по SHA-256 и работает только в режиме «Прокси», helper его не получает. Правила — в
+[ADR-0013](adr/0013-bundled-engines.md), порядок действий — в [DESKTOP.md](DESKTOP.md#свои-файлы-движков).
 
 ## Для разработчиков
 

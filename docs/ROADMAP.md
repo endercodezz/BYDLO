@@ -5,17 +5,11 @@
 
 ## Что осталось сделать
 
-- **Объём и документация.** Сверить приложение с обязательным объёмом [#753](https://github.com/endercodezz/BYDLO/issues/753), обновить матрицу
-  совместимости и инструкции [#762](https://github.com/endercodezz/BYDLO/issues/762), устранить противоречия в ADR [#763](https://github.com/endercodezz/BYDLO/issues/763).
-- **Надёжность и безопасность.** Согласовать таймауты приложения и helper [#756](https://github.com/endercodezz/BYDLO/issues/756), обеспечить
-  обнуление памяти `Secret<T>` [#757](https://github.com/endercodezz/BYDLO/issues/757), запускать фаззинг импорта в CI [#760](https://github.com/endercodezz/BYDLO/issues/760).
-- **Платформы.** Завершить поддержку Android по ADR-0012 [#676](https://github.com/endercodezz/BYDLO/issues/676) и подготовить пакеты Linux
-  с helper (.deb, .rpm и AUR) [#689](https://github.com/endercodezz/BYDLO/issues/689).
-- **Серверы и подписки.** Измерять задержку по кнопке [#770](https://github.com/endercodezz/BYDLO/issues/770), запоминать сервер и подключаться
-  при запуске [#772](https://github.com/endercodezz/BYDLO/issues/772), обновлять подписки по явной настройке [#777](https://github.com/endercodezz/BYDLO/issues/777), делиться ссылкой и QR-кодом [#778](https://github.com/endercodezz/BYDLO/issues/778).
-- **Настройки.** В «Дополнительно» вынести порт
-  локального прокси и DNS [#773](https://github.com/endercodezz/BYDLO/issues/773), свои JSON-конфигурации [#783](https://github.com/endercodezz/BYDLO/issues/783), пути к sing-box и Xray [#784](https://github.com/endercodezz/BYDLO/issues/784),
-  исключения доменов и приложений [#785](https://github.com/endercodezz/BYDLO/issues/785).
+- **Android и TgWsProxy.** Часть функций ADR-0006 ещё не доведена до приложения. Они отмечены 🔜
+  в [матрице совместимости](COMPATIBILITY.md): переподключение, уведомление о потере соединения, подписки по ссылке,
+  TgWsProxy и диагностический отчёт на Android, расширенные настройки TgWsProxy на десктопе.
+  Состав сверяется в [#753](https://github.com/endercodezz/BYDLO/issues/753).
+- **Ручная проверка.** Пройти [чек-лист](TESTING.md#ручной-чек-лист-релиза) для всего, что отмечено 🧩.
 
 ## Порядок выпуска
 
