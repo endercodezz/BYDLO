@@ -814,7 +814,7 @@ mod linux_proxy_tests {
         path: &Path,
         values: &Rc<RefCell<Vec<String>>>,
         remaining: Option<usize>,
-    ) -> Lease<LinuxUser<Tools>> {
+    ) -> Result<Lease<LinuxUser<Tools>>, super::Error> {
         let tool = RefCell::new(Tools {
             values: values.clone(),
             remaining,
@@ -825,10 +825,9 @@ mod linux_proxy_tests {
                 tool,
                 notify: false,
             },
-        )
-        .unwrap();
-        lease.validate_proxy_journal().unwrap();
-        lease
+        )?;
+        lease.validate_proxy_journal()?;
+        Ok(lease)
     }
 
     #[test]
@@ -855,7 +854,8 @@ mod linux_proxy_tests {
                         let targets = Proxy::targets(desktop, NonZeroU16::new(2080).unwrap());
                         {
                             let mut lease =
-                                open(dir.path(), &values, (!rollback).then_some(interrupted));
+                                open(dir.path(), &values, (!rollback).then_some(interrupted))
+                                    .unwrap();
                             if rollback {
                                 lease.apply(targets).unwrap();
                                 lease.notify();
@@ -865,7 +865,7 @@ mod linux_proxy_tests {
                                 assert!(lease.apply(targets).is_err());
                             }
                         }
-                        let mut reopened = open(dir.path(), &values, None);
+                        let mut reopened = open(dir.path(), &values, None).unwrap();
                         assert!(reopened.restore().unwrap().retry.is_empty());
                         assert_eq!(*values.borrow(), original);
                         assert!(reopened.journal.changes.is_empty());
@@ -873,7 +873,7 @@ mod linux_proxy_tests {
                 }
                 let dir = tempfile::tempdir().unwrap();
                 let values = Rc::new(RefCell::new(original.clone()));
-                let mut lease = open(dir.path(), &values, None);
+                let mut lease = open(dir.path(), &values, None).unwrap();
                 lease
                     .apply(Proxy::targets(desktop, NonZeroU16::new(2080).unwrap()))
                     .unwrap();
@@ -901,17 +901,17 @@ mod linux_proxy_tests {
         };
         let values = Rc::new(RefCell::new(before.values.clone()));
         values.borrow_mut()[1].clone_from(&applied.values[1]);
-        let mut lease = open(dir.path(), &values, None);
+        let mut lease = open(dir.path(), &values, None).unwrap();
         lease.journal.changes.push(Change {
             before: before.clone(),
             applied,
         });
         lease.save().unwrap();
         drop(lease);
-        let mut restarted = open(dir.path(), &values, Some(0));
+        let mut restarted = open(dir.path(), &values, Some(0)).unwrap();
         assert_eq!(restarted.restore().unwrap().retry.len(), 2);
         drop(restarted);
-        open(dir.path(), &values, None).restore().unwrap();
+        open(dir.path(), &values, None).unwrap().restore().unwrap();
         assert_eq!(*values.borrow(), before.values);
     }
 }
