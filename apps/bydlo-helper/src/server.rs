@@ -119,9 +119,9 @@ where
     };
     let result = converse(&mut stream, policy, &mut session).await;
     // A rollback can take seconds, so it must not hold up the other clients.
-    let services = session.services.clone();
-    let connection = session.connection.clone();
-    let _ = tokio::task::spawn_blocking(move || Session::close(&services, &connection)).await;
+    // Move the guard itself: Drop is the only close, never a second lock on
+    // the IPC thread. Cancellation during converse still drops the guard.
+    let _ = tokio::task::spawn_blocking(move || drop(session)).await;
     result
 }
 
@@ -363,6 +363,25 @@ mod tests {
             slice = rest;
         }
         responses
+    }
+
+    #[tokio::test]
+    async fn closing_client_does_not_block_the_ipc_thread() {
+        let services = Arc::new(Mutex::new(Slow::default()));
+        let (mut first, first_task) = client(&services).await;
+        let (mut second, second_task) = client(&services).await;
+        let log = services.lock().unwrap().log.clone();
+        send(&mut second, start("slow")).await;
+        started(&log).await;
+        first.shutdown().await.unwrap();
+        // The second client is holding the service lock. Only the IPC thread can
+        // observe its disconnect and cancel the operation.
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert!(!first_task.is_finished());
+        drop(second);
+        let _ = second_task.await.unwrap();
+        let _ = first_task.await.unwrap();
+        assert_eq!(*log.lock().unwrap(), ["start", "rollback"]);
     }
 
     #[tokio::test]

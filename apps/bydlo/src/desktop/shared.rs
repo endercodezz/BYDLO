@@ -3,7 +3,7 @@
 use super::generated::{AccentPreset, Desktop, Language, Notice, Phase, ProfileRow, StorageState};
 use bydlo_runtime::{
     color::{self, Rgb},
-    latency::{Cancel, Latency, Progress},
+    latency::{Latency, Progress, WindowCheck},
     network::RequestLog,
     profiles::{ProfileEdit, ProfileError, Profiles},
     safety::SafetyPolicy,
@@ -19,6 +19,110 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex, PoisonError},
 };
+
+/// One settings writer per window. Only successful snapshots are acknowledged.
+pub(super) struct Preferences {
+    store: Arc<Store>,
+    saved: Option<Settings>,
+    pub(super) task: Option<std::thread::JoinHandle<Option<Settings>>>,
+    retry_at: Option<std::time::Instant>,
+    failures: u32,
+}
+
+impl Preferences {
+    pub(super) fn new(store: Arc<Store>, saved: Option<Settings>) -> Self {
+        Self {
+            store,
+            saved,
+            task: None,
+            retry_at: None,
+            failures: 0,
+        }
+    }
+
+    fn completed(&mut self, saved: Option<Settings>, now: std::time::Instant) -> bool {
+        if let Some(settings) = saved {
+            self.saved = Some(settings);
+            self.failures = 0;
+            self.retry_at = None;
+            true
+        } else {
+            // A failure can occur after publication. Recheck even if the user undid the change.
+            self.saved = None;
+            let delay = (1u64 << self.failures.min(6)).min(60);
+            self.failures = self.failures.saturating_add(1);
+            self.retry_at = Some(now + std::time::Duration::from_secs(delay));
+            false
+        }
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.task.is_some() || self.retry_at.is_some()
+    }
+
+    pub(super) fn poll(&mut self, ui: &Desktop) {
+        let now = std::time::Instant::now();
+        if self.task.as_ref().is_some_and(|job| !job.is_finished()) {
+            return;
+        }
+        if let Some(job) = self.task.take()
+            && !self.completed(job.join().ok().flatten(), now)
+        {
+            ui.set_notice(Notice::PreferencesSaveFailed);
+        }
+        if ui.get_storage_state() != StorageState::Ready || self.retry_at.is_some_and(|t| now < t) {
+            return;
+        }
+        let current = ui.prefs();
+        if self.saved.as_ref() == Some(&current) {
+            return;
+        }
+        let store = self.store.clone();
+        match std::thread::Builder::new()
+            .name("bydlo-settings".into())
+            .spawn(move || store.save_desktop(current.clone()).ok().map(|()| current))
+        {
+            Ok(job) => self.task = Some(job),
+            Err(_) => {
+                self.completed(None, now);
+                ui.set_notice(Notice::PreferencesSaveFailed);
+            }
+        }
+    }
+
+    pub(super) fn finish(&mut self, ui: &Desktop) -> Result<(), StoreError> {
+        if let Some(job) = self.task.take() {
+            let _ = job.join();
+        }
+        if ui.get_storage_state() == StorageState::Ready {
+            self.store.save_desktop(ui.prefs())?;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn settings_retry_only_acknowledges_a_successful_snapshot() {
+    let store = Arc::new(Store::at("unused".into()));
+    let mut writer = Preferences::new(store, Some(Settings::default()));
+    let now = std::time::Instant::now();
+    assert!(!writer.completed(None, now));
+    assert!(writer.saved.is_none());
+    assert_eq!(
+        writer.retry_at,
+        Some(now + std::time::Duration::from_secs(1))
+    );
+    for _ in 0..10 {
+        writer.completed(None, now);
+    }
+    assert_eq!(
+        writer.retry_at,
+        Some(now + std::time::Duration::from_secs(60))
+    );
+    assert!(writer.completed(Some(Settings::default()), now));
+    assert_eq!(writer.retry_at, None);
+    assert!(writer.saved.is_some());
+}
 
 impl Desktop {
     pub(super) fn read_settings(&self, store: &Store) -> Option<Settings> {
@@ -531,10 +635,10 @@ impl Desktop {
     ) {
         self.set_latency_available(self.get_mock() || !self.get_safe());
         let weak = self.as_weak();
-        let running = std::cell::RefCell::new(Cancel::default());
+        let running = WindowCheck::default();
         self.on_check_latency(move || {
             let Some(ui) = weak.upgrade() else { return };
-            running.borrow().cancel();
+            running.cancel();
             if ui.get_checking() {
                 ui.set_checking(false);
                 return;
@@ -548,8 +652,7 @@ impl Desktop {
             ui.set_latency(Rc::new(slint::VecModel::from(rows)).into());
             ui.set_checking(true);
             let round = ui.get_latency_round();
-            let cancel = Cancel::default();
-            running.replace(cancel.clone());
+            let cancel = running.begin();
             let (window, stop) = (ui.as_weak(), cancel.clone());
             let started = profiles.check_latency(policy, log.clone(), cancel, move |progress| {
                 let stop = stop.clone();

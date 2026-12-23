@@ -1,7 +1,13 @@
 //! Current user's desktop proxy on Linux: GNOME-family `gsettings` and KDE
 //! `kioslaverc`. Only the HTTP and HTTPS proxy and the proxy mode are touched;
 //! ignore lists, PAC addresses, SOCKS and authentication stay as they are.
-use std::{io, num::NonZeroU16, process::Command, process::Stdio};
+use std::{io, num::NonZeroU16};
+#[cfg(target_os = "linux")]
+use std::{
+    io::Read,
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
 
 /// Proxy settings backend of a desktop session.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,20 +83,60 @@ pub trait Tool {
     fn run(&mut self, program: &str, args: &[&str]) -> io::Result<String>;
 }
 
-/// The session's own `gsettings`, `kreadconfig` and `kwriteconfig` from `PATH`.
-#[derive(Debug, Default)]
-pub struct System;
+/// Shared by all key reads, writes and notifications in one operation.
+#[cfg(target_os = "linux")]
+pub const BUDGET: Duration = Duration::from_secs(3);
+
+#[cfg(target_os = "linux")]
+#[derive(Debug)]
+pub struct System(Instant);
+
+#[cfg(target_os = "linux")]
+impl Default for System {
+    fn default() -> Self {
+        Self(Instant::now() + BUDGET)
+    }
+}
+
+#[cfg(target_os = "linux")]
 impl Tool for System {
     fn run(&mut self, program: &str, args: &[&str]) -> io::Result<String> {
-        let output = Command::new(program)
+        if Instant::now() >= self.0 {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        let mut child = Command::new(program)
             .args(args)
             .stdin(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .output()?;
-        if !output.status.success() {
-            return Err(io::Error::other("settings tool failed"));
+            .spawn()?;
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) if status.success() => break,
+                Ok(Some(_)) => return Err(io::Error::other("settings tool failed")),
+                Ok(None) if Instant::now() < self.0 => {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                result => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(result
+                        .err()
+                        .unwrap_or_else(|| io::ErrorKind::TimedOut.into()));
+                }
+            }
         }
-        String::from_utf8(output.stdout).map_err(|_| io::ErrorKind::InvalidData.into())
+        // All supported values fit into a pipe. Do not wait for an inherited
+        // descriptor, and reject tools producing more than a single value.
+        let pipe = child.stdout.take().ok_or(io::ErrorKind::BrokenPipe)?;
+        rustix::fs::fcntl_setfl(&pipe, rustix::fs::OFlags::NONBLOCK)?;
+        let mut value = String::new();
+        pipe.take((MAX_VALUE + 2) as u64)
+            .read_to_string(&mut value)?;
+        if value.len() > MAX_VALUE + 1 {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        Ok(value)
     }
 }
 
@@ -155,14 +201,6 @@ pub fn validate(desktop: Desktop, values: &[String]) -> io::Result<()> {
     }
 }
 
-pub fn read(desktop: Desktop) -> io::Result<Vec<String>> {
-    read_with(&mut System, desktop)
-}
-
-pub fn write(desktop: Desktop, values: &[String]) -> io::Result<()> {
-    write_with(&mut System, desktop, values)
-}
-
 /// Plasma 6 first; Plasma 5 ships only the unversioned-5 tools.
 fn kde(tool: &mut impl Tool, base: &str, args: &[&str]) -> io::Result<String> {
     match tool.run(&format!("{base}6"), args) {
@@ -173,28 +211,78 @@ fn kde(tool: &mut impl Tool, base: &str, args: &[&str]) -> io::Result<String> {
     }
 }
 
-pub fn read_with(tool: &mut impl Tool, desktop: Desktop) -> io::Result<Vec<String>> {
-    let values = match desktop {
-        Desktop::Gnome => GNOME
-            .iter()
-            .map(|(schema, key)| {
-                tool.run("gsettings", &["get", schema, key])
-                    .map(|out| out.trim().to_owned())
-            })
-            .collect::<io::Result<Vec<_>>>()?,
-        Desktop::Kde => KDE
-            .iter()
-            .map(|key| {
-                let args = ["--file", "kioslaverc", "--group", KDE_GROUP, "--key", key];
-                kde(tool, "kreadconfig", &args)
-                    .map(|out| out.strip_suffix('\n').unwrap_or(&out).to_owned())
-            })
-            .collect::<io::Result<Vec<_>>>()?,
-    };
+pub fn read_key(tool: &mut impl Tool, desktop: Desktop, index: usize) -> io::Result<String> {
+    match desktop {
+        Desktop::Gnome => {
+            let &(schema, key) = GNOME.get(index).ok_or(io::ErrorKind::InvalidInput)?;
+            tool.run("gsettings", &["get", schema, key])
+                .map(|out| out.trim().to_owned())
+        }
+        Desktop::Kde => {
+            let &key = KDE.get(index).ok_or(io::ErrorKind::InvalidInput)?;
+            let args = ["--file", "kioslaverc", "--group", KDE_GROUP, "--key", key];
+            kde(tool, "kreadconfig", &args)
+                .map(|out| out.strip_suffix('\n').unwrap_or(&out).to_owned())
+        }
+    }
+}
+
+#[cfg(test)]
+fn read_with(tool: &mut impl Tool, desktop: Desktop) -> io::Result<Vec<String>> {
+    let values = (0..desktop.len())
+        .map(|i| read_key(tool, desktop, i))
+        .collect::<io::Result<Vec<_>>>()?;
     validate(desktop, &values)?;
     Ok(values)
 }
 
+pub fn write_key(
+    tool: &mut impl Tool,
+    desktop: Desktop,
+    values: &[String],
+    index: usize,
+) -> io::Result<()> {
+    validate(desktop, values)?;
+    let value = values
+        .get(index)
+        .ok_or(io::ErrorKind::InvalidInput)?
+        .as_str();
+    match desktop {
+        Desktop::Gnome => {
+            let (schema, key) = GNOME[index];
+            tool.run("gsettings", &["set", schema, key, value])?;
+        }
+        Desktop::Kde => {
+            let mut args = vec![
+                "--file",
+                "kioslaverc",
+                "--group",
+                KDE_GROUP,
+                "--key",
+                KDE[index],
+            ];
+            args.push(if value.is_empty() { "--delete" } else { value });
+            kde(tool, "kwriteconfig", &args)?;
+        }
+    }
+
+    Ok(())
+}
+
+pub fn notify_kde(tool: &mut impl Tool) {
+    // Running KIO applications reload on this signal; new ones read the file.
+    let _ = tool.run(
+        "dbus-send",
+        &[
+            "--type=signal",
+            "/KIO/Scheduler",
+            "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
+            "string:",
+        ],
+    );
+}
+
+#[cfg(test)]
 /// Turning the proxy on writes the mode last; turning it off writes it first,
 /// so a partial write never points the session at a half-written server.
 pub fn write_with(tool: &mut impl Tool, desktop: Desktop, values: &[String]) -> io::Result<()> {
@@ -207,37 +295,10 @@ pub fn write_with(tool: &mut impl Tool, desktop: Desktop, values: &[String]) -> 
         order.insert(0, 0);
     }
     for index in order {
-        let value = values[index].as_str();
-        match desktop {
-            Desktop::Gnome => {
-                let (schema, key) = GNOME[index];
-                tool.run("gsettings", &["set", schema, key, value])?;
-            }
-            Desktop::Kde => {
-                let mut args = vec![
-                    "--file",
-                    "kioslaverc",
-                    "--group",
-                    KDE_GROUP,
-                    "--key",
-                    KDE[index],
-                ];
-                args.push(if value.is_empty() { "--delete" } else { value });
-                kde(tool, "kwriteconfig", &args)?;
-            }
-        }
+        write_key(tool, desktop, values, index)?;
     }
     if desktop == Desktop::Kde {
-        // Running KIO applications reload on this signal; new ones read the file.
-        let _ = tool.run(
-            "dbus-send",
-            &[
-                "--type=signal",
-                "/KIO/Scheduler",
-                "org.kde.KIO.Scheduler.reparseSlaveConfiguration",
-                "string:",
-            ],
-        );
+        notify_kde(tool);
     }
     Ok(())
 }

@@ -411,7 +411,7 @@ impl Package {
             managed = under(&self.directory(data)?, &self.layout()?.executable)?;
             &managed
         };
-        if !path.is_file() {
+        if !path.is_file() || (custom.is_none() && path.metadata()?.len() == 0) {
             return Err(Error::Missing);
         }
         let path = path.canonicalize()?;
@@ -456,13 +456,18 @@ impl Package {
         let _lock = component_lock(data)?;
         let dest = self.directory(data)?;
         let parent = dest.parent().ok_or(Error::Unsupported)?;
-        if !dest.try_exists()? {
-            fs::create_dir_all(parent)?;
-            let stage = tempfile::tempdir_in(parent)?;
-            self.extract(stage.path(), bytes)?;
-            fs::rename(stage.path(), &dest)?;
-        }
-        let binary = self.resolve(data, None)?;
+        // A previous install can lose its executable even when the digest directory
+        // still exists. Build the entire replacement before moving anything aside.
+        let binary = match self.resolve(data, None) {
+            Err(Error::Missing) => {
+                fs::create_dir_all(parent)?;
+                let stage = tempfile::tempdir_in(parent)?;
+                self.extract(stage.path(), bytes)?;
+                publish_release(stage.path(), &dest)?;
+                self.resolve(data, None)?
+            }
+            result => result?,
+        };
         self.prune_releases(parent, |path| fs::remove_dir_all(path));
         Ok(binary)
     }
@@ -559,6 +564,30 @@ impl Package {
         }
         Ok(())
     }
+}
+
+/// Called under the component lock with a verified staging directory and catalog path.
+fn publish_release(stage: &Path, dest: &Path) -> Result<(), Error> {
+    reject_link(dest)?;
+    if !dest.try_exists()? {
+        fs::rename(stage, dest)?;
+        return Ok(());
+    }
+    if !dest.is_dir() {
+        return Err(Error::Archive);
+    }
+    let backup = tempfile::tempdir_in(dest.parent().ok_or(Error::Unsupported)?)?;
+    let previous = backup.path().join("previous");
+    fs::rename(dest, &previous)?;
+    if let Err(error) = fs::rename(stage, dest) {
+        if let Err(rollback) = fs::rename(&previous, dest) {
+            // Never delete the old tree if even rollback failed.
+            let _ = backup.keep();
+            return Err(rollback.into());
+        }
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 /// Destination of an archive member below the layout prefix, if it is accepted.

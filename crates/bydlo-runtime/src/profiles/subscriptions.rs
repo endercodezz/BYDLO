@@ -9,7 +9,7 @@ use crate::{
 };
 use bydlo_core::{
     config_import::Warning,
-    profile::{ImportedProfile, Secret},
+    profile::{ImportedProfile, Protocol, Secret},
     transfer::valid_feed,
 };
 use bydlo_platform::{KeyStore, OsKeyring};
@@ -130,7 +130,12 @@ impl Profiles {
             let Ok(Parsed::Ready(data)) = parse_text(text, None) else {
                 return Err(Error::Invalid);
             };
+            // Desktop JSON is an explicit local import, never a subscription revision.
             if data.profiles.is_empty()
+                || data
+                    .profiles
+                    .iter()
+                    .any(|p| matches!(p.profile.protocol, Protocol::Custom { .. }))
                 || !data.skipped.is_empty()
                 || data
                     .clash_warnings
@@ -259,7 +264,11 @@ pub struct Schedule {
 }
 impl Schedule {
     pub fn due(&mut self, settings: &Settings, now: Instant) -> bool {
-        if !settings.auto_update_subscriptions {
+        self.due_enabled(settings.auto_update_subscriptions, now)
+    }
+
+    pub fn due_enabled(&mut self, enabled: bool, now: Instant) -> bool {
+        if !enabled {
             *self = Self::default();
             return false;
         }
@@ -622,7 +631,13 @@ mod tests {
             None,
             Some(""),
             Some("invalid"),
+            Some(r#"{"outbounds":[{"type":"direct"}]}"#),
             Some("socks://example.net:1080\ninvalid"),
+            Some(
+                r#"proxies:
+  - {type: trojan, server: a.example.org, port: 443, password: sample, network: tcp}
+  - {type: trojan, server: b.example.org, port: 443, password: sample, network: grpc}"#,
+            ),
         ] {
             let result = saved.change_with(
                 &store,

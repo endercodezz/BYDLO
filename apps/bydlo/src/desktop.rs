@@ -17,7 +17,7 @@ use bydlo_runtime::{
     desktop,
     network::Client,
     safety::{EngineMode, SafetyPolicy},
-    storage::{Settings, Store, StoreError},
+    storage::{Settings, Store},
 };
 use slint::{CloseRequestResponse, ComponentHandle};
 use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
@@ -96,34 +96,6 @@ fn tray_events(ui: &Desktop) -> impl FnMut(&Desktop) + use<> {
     }
 }
 
-type SaveTask = tokio::task::JoinHandle<Result<(), StoreError>>;
-
-fn preferences(
-    mut prefs: Settings,
-    data: Arc<Store>,
-    pending: Rc<RefCell<Option<SaveTask>>>,
-) -> impl FnMut(&Desktop) {
-    move |ui| {
-        let current = ui.prefs();
-        let mut saving = pending.borrow_mut();
-        if let Some(task) = saving.take_if(|task| task.is_finished())
-            && !matches!(tokio::runtime::Handle::current().block_on(task), Ok(Ok(())))
-        {
-            ui.set_notice(Notice::PreferencesSaveFailed);
-        }
-        if ui.get_storage_state() == generated::StorageState::Ready
-            && saving.is_none()
-            && prefs != current
-        {
-            prefs = current.clone();
-            let store = data.clone();
-            *saving = Some(tokio::task::spawn_blocking(move || {
-                store.save_desktop(current)
-            }));
-        }
-    }
-}
-
 pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>> {
     let runtime = Runtime::new()?;
     let _guard = runtime.enter();
@@ -195,8 +167,12 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
     let state = vpn.clone();
     let telegram = tg.clone();
     let timer = slint::Timer::default();
-    let writes = Rc::new(RefCell::new(None));
-    let mut save = preferences(ui.prefs(), store.clone(), writes.clone());
+    let writes = Rc::new(RefCell::new(shared::Preferences::new(
+        store.clone(),
+        Some(ui.prefs()),
+    )));
+    let save = writes.clone();
+    let mut visible = true;
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(200),
@@ -208,8 +184,14 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
             zap(&ui);
             tools::poll(&ui, &telegram);
             poll_tray(&ui);
-            save(&ui);
-            refresh_journal(&ui);
+            let shown = ui.window().is_visible();
+            if visible || shown || save.borrow().pending() {
+                save.borrow_mut().poll(&ui);
+            }
+            visible = shown;
+            if shown && ui.get_journal_visible() {
+                refresh_journal(&ui);
+            }
         },
     );
 
@@ -217,12 +199,7 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
     timer.stop();
     vpn.borrow_mut().stop(&runtime);
     tools::stop(&tg, &runtime);
-    if let Some(task) = writes.borrow_mut().take() {
-        let _ = runtime.block_on(task);
-    }
-    if ui.get_storage_state() == generated::StorageState::Ready {
-        store.save_desktop(ui.prefs())?;
-    }
+    writes.borrow_mut().finish(&ui)?;
     result?;
     Ok(())
 }

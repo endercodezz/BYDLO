@@ -181,21 +181,24 @@ impl Profiles {
         let vault = Vault::new(store, keys);
         finish_delete(store, &vault, &state)?;
         let mut sources = Vec::new();
-        let items = vault.unlock_all(&state.profiles, &mut sources)?;
-        let mut feeds = sources
+        let mut feeds = Vec::new();
+        let items = vault.unlock_with_feeds(&state.profiles, &mut sources, |name, address| {
+            feeds.push(Feed {
+                name: name.to_owned(),
+                address: bydlo_core::profile::Secret::new(zeroize::Zeroizing::new(
+                    address.to_owned(),
+                )),
+                profiles: Vec::new(),
+            });
+        })?;
+        let members: std::collections::HashMap<_, _> = sources
             .iter()
-            .map(|source| {
-                let id = source.members.first().ok_or(ProfileError::Changed)?;
-                Ok(Feed {
-                    name: source.name.clone(),
-                    address: vault.feed_address(id)?,
-                    profiles: Vec::new(),
-                })
-            })
-            .collect::<Result<Vec<_>, ProfileError>>()?;
+            .enumerate()
+            .flat_map(|(index, source)| source.members.iter().map(move |id| (id, index)))
+            .collect();
         let mut loose = Vec::new();
         for (saved, item) in state.profiles.iter().zip(items) {
-            match sources.iter().position(|s| s.members.contains(&saved.id)) {
+            match members.get(&saved.id).copied() {
                 Some(i) => feeds[i].profiles.push(item),
                 None => loose.push(item),
             }
@@ -389,23 +392,32 @@ impl Profiles {
         finish_delete(store, &vault, &state)?;
         // Validate the current bindings before publishing any additional record.
         let mut feeds = Vec::new();
-        let mut items = vault.unlock_all(&state.profiles, &mut feeds)?;
+        let mut incoming = batch.feeds;
+        let mut addresses = Vec::new();
+        let mut items = vault.unlock_with_feeds(&state.profiles, &mut feeds, |_, address| {
+            if !incoming.is_empty() {
+                addresses.push(zeroize::Zeroizing::new(address.to_owned()));
+            }
+        })?;
         if let Some((i, active)) = pinned
             && items.get(i) != Some(active)
         {
             return Err(ProfileError::Changed);
         }
-        let mut incoming = batch.feeds;
         if !incoming.is_empty() {
-            let mut known = std::collections::HashSet::new();
-            for source in &feeds {
-                let id = source.members.first().ok_or(ProfileError::Changed)?;
-                known.insert(vault.feed_address(id)?.expose().to_string());
-            }
-            incoming.retain(|feed| known.insert(feed.address.expose().to_string()));
-            for address in known {
-                drop(zeroize::Zeroizing::new(address));
-            }
+            // Borrow the addresses while deciding which subscriptions to keep.
+            let mut known: std::collections::HashSet<_> =
+                addresses.iter().map(|address| address.as_str()).collect();
+            let keep: Vec<_> = incoming
+                .iter()
+                .map(|feed| known.insert(feed.address.expose().as_str()))
+                .collect();
+            drop(known);
+            incoming = incoming
+                .into_iter()
+                .zip(keep)
+                .filter_map(|(feed, keep)| keep.then_some(feed))
+                .collect();
             if incoming.is_empty() && batch.loose.is_none() {
                 return Err(ProfileError::Duplicate);
             }

@@ -105,3 +105,16 @@ proxies:
     );
     assert!(!format!("{:?}", list.warnings).contains("private"));
 }
+
+#[test]
+fn clash_skips_transports_rejected_by_both_generators() {
+    let list = clash(r#"
+proxies:
+  - {type: vless, server: a.example.org, port: 443, uuid: 12345678-1234-4123-8123-123456789abc, network: grpc}
+  - {type: ss, server: b.example.org, port: 443, cipher: aes-256-gcm, password: sample, tls: true}
+  - {type: trojan, server: c.example.org, port: 443, password: sample, network: tcp}
+"#).unwrap();
+    assert_eq!(list.profiles.len(), 1);
+    assert_eq!(list.profiles[0].profile.host, "c.example.org");
+    assert_eq!(list.warnings, [Warning::Skipped(1), Warning::Skipped(2)]);
+}

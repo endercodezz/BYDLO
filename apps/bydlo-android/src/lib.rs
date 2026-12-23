@@ -21,6 +21,33 @@ mod generated {
 }
 use generated::{Desktop, Metrics, Notice, Phase, ProfileRow};
 
+// Only UI polling depends on visibility. Services and pending settings writes
+// must keep their own lifecycle.
+#[cfg(target_os = "android")]
+static VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "android")]
+#[allow(unsafe_code, non_snake_case)]
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_bydlo_preview_Native_windowVisible<'l>(
+    _env: jni::EnvUnowned<'l>,
+    _this: jni::objects::JObject<'l>,
+    visible: jni::sys::jboolean,
+) {
+    VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn window_visible() -> bool {
+    #[cfg(target_os = "android")]
+    {
+        VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        true
+    }
+}
+
 mod import;
 #[cfg(target_os = "android")]
 mod proxy;
@@ -98,7 +125,7 @@ fn storage(
     let schedule = slint::Timer::default();
     schedule.start(
         slint::TimerMode::Repeated,
-        std::time::Duration::from_millis(500),
+        std::time::Duration::from_secs(1),
         move || {
             if let Some(ui) = weak.upgrade() {
                 refresh(&ui);
@@ -173,7 +200,8 @@ fn simulate(ui: &Desktop) {
 #[unsafe(no_mangle)]
 fn android_main(app: slint::android::AndroidApp) {
     // Storage and the secret store report their own errors when opened.
-    let ready = bydlo_runtime::init_android(&app).is_ok();
+    let activity = bydlo_runtime::init_android(&app).ok();
+    let ready = activity.is_some();
     if slint::android::init(app).is_err() {
         return;
     }
@@ -205,9 +233,12 @@ fn android_main(app: slint::android::AndroidApp) {
         let journal = slint::Timer::default();
         journal.start(
             slint::TimerMode::Repeated,
-            std::time::Duration::from_millis(500),
+            std::time::Duration::from_secs(1),
             move || {
-                if let Some(ui) = weak.upgrade() {
+                if window_visible()
+                    && let Some(ui) = weak.upgrade()
+                    && ui.get_journal_visible()
+                {
                     refresh(&ui);
                 }
             },

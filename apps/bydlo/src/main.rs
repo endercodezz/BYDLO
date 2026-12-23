@@ -77,7 +77,14 @@ fn recover(policy: SafetyPolicy, manual: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    if manual && report.restored.is_empty() && report.skipped.is_empty() && report.retry.is_empty()
+    if manual && report.helper_busy {
+        eprintln!(
+            "Служба BYDLO занята. Повторите восстановление позже. / BYDLO Helper is busy. Retry recovery later."
+        );
+    } else if manual
+        && report.restored.is_empty()
+        && report.skipped.is_empty()
+        && report.retry.is_empty()
     {
         println!("Нечего восстанавливать / Nothing to restore");
     }

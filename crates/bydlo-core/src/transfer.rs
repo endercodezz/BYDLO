@@ -34,7 +34,6 @@ const MAX_MEMORY_KIB: u32 = 256 * 1024;
 const MAX_ITERATIONS: u32 = 10;
 const MAX_LANES: u32 = 4;
 const MAX_PROFILES: usize = 4096;
-const MAX_FEEDS: usize = 256;
 const MAX_NAME: usize = 80;
 const MAX_ADDRESS: usize = 8192;
 
@@ -157,6 +156,20 @@ impl Contents {
     /// Every profile, those of subscriptions included.
     pub fn count(&self) -> usize {
         self.profiles.len() + self.feeds.iter().map(|f| f.profiles.len()).sum::<usize>()
+    }
+
+    /// ADR-0017: desktop JSON is never imported on Android, including from subscriptions.
+    /// The caller displays the skipped count before the user accepts the rest.
+    pub fn remove_desktop_profiles(&mut self) -> usize {
+        let before = self.count();
+        let supported =
+            |item: &ImportedProfile| !matches!(item.profile.protocol, Protocol::Custom { .. });
+        self.profiles.retain(supported);
+        self.feeds.retain_mut(|feed| {
+            feed.profiles.retain(supported);
+            !feed.profiles.is_empty()
+        });
+        before - self.count()
     }
 
     pub fn preview(&self) -> Preview {
@@ -409,7 +422,9 @@ pub fn seal(
         appearance: contents.appearance.clone(),
     };
     let json = crate::secret_json::to_vec(&body).map_err(|_| Error::Damaged)?;
-    drop(body);
+    // Validate the exact body before an export can replace an existing file.
+    into_contents(body, FORMAT)?;
+    validate_cost(cost)?;
     let aad = header(FORMAT, cost, &salt, &nonce);
     let sealed = cipher(password, cost, &salt)?
         .encrypt(
@@ -442,6 +457,16 @@ struct Parsed<'a> {
     aad: &'a [u8],
 }
 
+fn validate_cost(cost: Cost) -> Result<(), Error> {
+    if cost.memory_kib > MAX_MEMORY_KIB
+        || cost.iterations > MAX_ITERATIONS
+        || !(1..=MAX_LANES).contains(&cost.lanes)
+    {
+        return Err(Error::Params);
+    }
+    Ok(())
+}
+
 fn parse_header(bytes: &[u8]) -> Result<Parsed<'_>, Error> {
     if bytes.len() > IMPORT_BYTES {
         return Err(Error::TooLarge);
@@ -465,12 +490,7 @@ fn parse_header(bytes: &[u8]) -> Result<Parsed<'_>, Error> {
         iterations: number(1),
         lanes: number(2),
     };
-    if cost.memory_kib > MAX_MEMORY_KIB
-        || cost.iterations > MAX_ITERATIONS
-        || !(1..=MAX_LANES).contains(&cost.lanes)
-    {
-        return Err(Error::Params);
-    }
+    validate_cost(cost)?;
     let (salt, rest) = rest.split_at_checked(SALT).ok_or(Error::Damaged)?;
     let (nonce, sealed) = rest.split_at_checked(NONCE).ok_or(Error::Damaged)?;
     Ok(Parsed {
@@ -502,12 +522,17 @@ pub fn open(bytes: &[u8], password: &Secret<String>) -> Result<Contents, Error> 
             .map_err(|_| Error::Password)?,
     );
     let body: Body = serde_json::from_slice(&json).map_err(|_| Error::Damaged)?;
+    into_contents(body, version)
+}
+
+fn into_contents(body: Body, version: u8) -> Result<Contents, Error> {
     if body.version > FORMAT {
         return Err(Error::Future);
     }
+    // Every accepted subscription has at least one profile. The total profile
+    // limit therefore bounds both subscriptions and individual servers.
     let count = body.subscriptions.iter().map(|f| f.profiles.len());
     if body.version != version
-        || body.subscriptions.len() > MAX_FEEDS
         || body.profiles.len() + count.sum::<usize>() > MAX_PROFILES
         || !body.exclusions.valid()
         || (version == 1 && !(body.subscriptions.is_empty() && body.exclusions.is_empty()))

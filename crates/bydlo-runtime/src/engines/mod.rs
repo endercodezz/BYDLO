@@ -237,7 +237,10 @@ impl<R: Runner> Supervisor<R> {
             policy,
             streams: Streams::default(),
             start_limit: Duration::from_secs(15),
+            #[cfg(target_os = "linux")]
+            stop_limit: Duration::from_secs(5) + bydlo_platform::desktop_proxy::BUDGET,
             // On macOS the helper also restores the system proxy.
+            #[cfg(not(target_os = "linux"))]
             stop_limit: Duration::from_secs(5)
                 + if cfg!(target_os = "macos") {
                     limits::APP_STATUS + limits::app(limits::PROXY)
