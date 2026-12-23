@@ -24,7 +24,7 @@ tempfile = "3"
 # Linux device mode: routes and rules over netlink instead of shelling out to iproute2,
 # systemd-resolved over D-Bus (zbus is already in the tree through the desktop tray).
 [target.'cfg(target_os = "linux")'.dependencies]
-netlink-packet-core = "0.9"
+netlink-packet-core = "1.0"
 netlink-packet-route = "0.34"
 netlink-sys = "0.9"
 # SIGTERM before SIGKILL, so the engine removes what it set up itself. Already in the tree.
