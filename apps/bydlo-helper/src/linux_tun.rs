@@ -304,6 +304,9 @@ impl<H: Host> Platform for Linux<H> {
             None => false,
         }
     }
+    fn dns_unchanged(&self) -> bool {
+        H::environment().dns == DnsMode::Untouched
+    }
     fn plan(
         &self,
         engine: TunEngine,
@@ -756,6 +759,37 @@ mod tests {
         };
         assert!(device.config.borrow().is_none());
         assert!(device.link.starts_with("bydlo") && device.link.len() == 13);
+    }
+
+    #[test]
+    fn start_reports_a_dns_manager_it_cannot_change() {
+        use crate::dispatch::Connection;
+        use bydlo_ipc::{PROTOCOL_VERSION, Request, Response};
+        let original = ENVIRONMENT.with(Cell::get);
+        for (dns, answer) in [
+            (DnsMode::Resolved, Response::Done),
+            (DnsMode::File, Response::Done),
+            (DnsMode::Untouched, Response::DnsUnchanged),
+        ] {
+            ENVIRONMENT.with(|e| e.set(Environment { ipv6: true, dns }));
+            let host = FakeHost::default();
+            let dir = tempfile::tempdir().unwrap();
+            let mut net = Network::open(dir.path(), backend(&host), policy()).unwrap();
+            let mut client = Connection::default();
+            let mut ask = |request| client.handle(&policy(), &mut net, &request).0;
+            ask(Request::Hello {
+                protocol: PROTOCOL_VERSION,
+            });
+            let start = Request::StartTun {
+                engine: TunEngine::SingBox,
+                version: "test".into(),
+                config: config(Engine::SingBox),
+            };
+            assert_eq!(ask(start), answer);
+            assert_eq!(ask(Request::StopTun {}), Response::Done);
+            assert!(clean(&host.0.borrow()));
+        }
+        ENVIRONMENT.with(|e| e.set(original));
     }
 
     #[test]

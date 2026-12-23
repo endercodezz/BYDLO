@@ -11,7 +11,10 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PersistableBundle
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.system.Os
 import java.io.InputStream
@@ -30,7 +33,6 @@ class MainActivity : NativeActivity() {
     private val results = DocumentInbox()
     private val saved = AtomicReference<ByteArray?>()
     @Volatile private var awaitingSave = false
-    @Volatile private var saving: ByteArray? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         // NativeActivity loads Slint through JNI in super.onCreate.
@@ -55,7 +57,8 @@ class MainActivity : NativeActivity() {
 
     override fun onDestroy() {
         results.close()
-        saving = null
+        // Android may recreate the window while the save dialog is open: keep the file for it.
+        if (isFinishing) saving = null
         super.onDestroy()
     }
 
@@ -133,8 +136,9 @@ class MainActivity : NativeActivity() {
 
     private fun saveDocument(file: ByteArray, mime: String, title: String): ByteArray {
         // Rust clears its array after the call; keep a copy until the user picks a place.
-        awaitingSave = true
+        saved.set(null)
         saving = file.copyOf()
+        awaitingSave = true
         val create = Intent(Intent.ACTION_CREATE_DOCUMENT)
             .addCategory(Intent.CATEGORY_OPENABLE)
             .setType(mime)
@@ -276,19 +280,25 @@ class MainActivity : NativeActivity() {
             SAVE -> {
                 val file = saving
                 saving = null
-                if (resultCode != RESULT_OK || uri == null || file == null) {
-                    saved.set(byteArrayOf(5))
+                // A recreated window did not ask for this file, so its Rust code expects no reply.
+                val reply = if (awaitingSave) saved else null
+                if (resultCode != RESULT_OK || uri == null) {
+                    reply?.set(byteArrayOf(5))
                     return
                 }
-                val resolver = applicationContext.contentResolver
-                val reply = saved
+                val context = applicationContext
                 Thread {
-                    val ok = try {
-                        resolver.openOutputStream(uri, "wt")?.use { it.write(file) } != null
-                    } catch (e: Exception) {
-                        false
+                    val ok = file != null && write(context.contentResolver, uri, file)
+                    // The process was restarted and the content is gone.
+                    if (file == null) deleteEmpty(context.contentResolver, uri)
+                    if (reply != null) {
+                        reply.set(byteArrayOf(if (ok) 2 else 3))
+                    } else {
+                        val message = if (ok) R.string.document_saved else R.string.document_not_saved
+                        Handler(Looper.getMainLooper()).post {
+                            Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                        }
                     }
-                    reply.set(byteArrayOf(if (ok) 2 else 3))
                 }.start()
             }
         }
@@ -338,6 +348,9 @@ class MainActivity : NativeActivity() {
     }
 
     private companion object {
+        // The file for the open save dialog. It outlives a recreated window.
+        @Volatile private var saving: ByteArray? = null
+
         const val SAVE = 2
         const val CONSENT = 3
         const val NOTIFY = 4
@@ -353,6 +366,22 @@ class MainActivity : NativeActivity() {
         const val MIME = "application/octet-stream"
         // IMPORT_BYTES in bydlo-core.
         const val LIMIT = 8 * 1024 * 1024
+    }
+}
+
+private fun write(resolver: ContentResolver, uri: Uri, file: ByteArray): Boolean = try {
+    resolver.openOutputStream(uri, "wt")?.use { it.write(file) } != null
+} catch (e: Exception) {
+    false
+}
+
+// The user may have picked an existing file: never delete one with content.
+private fun deleteEmpty(resolver: ContentResolver, uri: Uri) {
+    try {
+        val size = resolver.openFileDescriptor(uri, "r")?.use { it.statSize }
+        if (size == 0L) DocumentsContract.deleteDocument(resolver, uri)
+    } catch (e: Exception) {
+        // The provider does not support it. The message still says that nothing was saved.
     }
 }
 

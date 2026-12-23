@@ -11,7 +11,7 @@ use thiserror::Error;
 pub mod limits;
 
 /// Protocol version. Bumped on every incompatible message change; app and helper must match.
-pub const PROTOCOL_VERSION: u32 = 3;
+pub const PROTOCOL_VERSION: u32 = 4;
 /// Largest accepted frame body. Generated configs and Zapret lists fit well below it.
 pub const MAX_FRAME: usize = 1024 * 1024;
 
@@ -130,10 +130,19 @@ pub enum Activity {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "result", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Response {
-    Hello { protocol: u32, version: String },
-    Status { activity: Activity },
+    Hello {
+        protocol: u32,
+        version: String,
+    },
+    Status {
+        activity: Activity,
+    },
     Done,
-    Refused { reason: Refusal },
+    /// Device mode started, but another program manages the system DNS and it stays unchanged.
+    DnsUnchanged,
+    Refused {
+        reason: Refusal,
+    },
 }
 
 #[derive(Debug, Error)]

@@ -42,7 +42,7 @@ pub(super) fn bind(ui: &Desktop, policy: SafetyPolicy, state: Rc<RefCell<Vpn>>, 
 }
 
 /// On Linux the clipboard owner must stay alive after setting the selection.
-fn copier<T: ?Sized>(
+pub(super) fn copier<T: ?Sized>(
     set: impl Fn(&mut arboard::Clipboard, &T) -> Result<(), arboard::Error>,
 ) -> impl Fn(&T) -> bool {
     let clipboard = RefCell::new(None);
@@ -56,7 +56,7 @@ fn copier<T: ?Sized>(
 }
 
 /// Ask clipboard managers and cloud synchronization to leave an access key alone.
-fn private(set: arboard::Set<'_>) -> arboard::Set<'_> {
+pub(super) fn private(set: arboard::Set<'_>) -> arboard::Set<'_> {
     #[cfg(windows)]
     {
         use arboard::SetExtWindows;
@@ -172,6 +172,9 @@ impl Vpn {
             self.session = None;
             self.previous = None;
             ui.set_phase(Phase::Idle);
+            if ui.get_notice() == Notice::DnsUnchanged {
+                ui.set_notice(Notice::None);
+            }
             let error = match result {
                 Ok(Ok(())) => return,
                 Ok(Err(Error::Missing(_))) => Notice::EngineMissing,
@@ -202,6 +205,9 @@ impl Vpn {
             };
             if phase != ui.get_phase() {
                 ui.set_phase(phase);
+                if phase == Phase::Connected && session.dns_unchanged() {
+                    ui.set_notice(Notice::DnsUnchanged);
+                }
             }
             if phase != Phase::Connected {
                 self.previous = None;

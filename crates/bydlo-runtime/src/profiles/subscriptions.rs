@@ -1,5 +1,5 @@
 //! User actions and the opt-in schedule use the same code. No state writer lock during HTTP.
-use super::{MAX_PROFILES, ProfileError, Profiles, Source, additions};
+use super::{MAX_PROFILES, ProfileError, Profiles, Source, additions, finish_delete};
 use crate::{
     IMPORT_BYTES,
     import::{Parsed, parse_text},
@@ -75,12 +75,19 @@ impl Profiles {
         change: Change,
         positions: &mut [Option<usize>],
     ) -> Result<(Self, usize), Error> {
-        let Loaded::Current(snapshot) = store.load().map_err(ProfileError::from)? else {
+        // Not held during the download below.
+        let guard = writer_lock(store.directory())
+            .map_err(StoreError::Io)
+            .map_err(ProfileError::from)?;
+        let Loaded::Current(snapshot) = store.load_locked().map_err(ProfileError::from)? else {
             return Err(ProfileError::Recovery.into());
         };
         #[cfg(target_os = "linux")]
         let keys = super::key_file::select(store, keys, snapshot.settings.linux_key_file);
         let vault = Vault::new(store, keys);
+        // Until then the vault lists a member that state.json no longer has.
+        finish_delete(store, &vault, &snapshot)?;
+        drop(guard);
         let remove = matches!(change, Change::Remove(_));
         let refresh = matches!(change, Change::Refresh(_) | Change::Scheduled(..));
         let (trigger, active) = match change {
@@ -408,6 +415,42 @@ mod tests {
         let empty = Profiles::load_with(&store, &keys).unwrap();
         assert_eq!(empty.subscription_names().next(), None);
         assert_eq!(empty.labels().len(), 0);
+    }
+
+    #[test]
+    fn a_refresh_finishes_an_interrupted_deletion_of_a_member() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().into());
+        let keys = Keys::default();
+        let mut client = Client::new(Fake(Some(
+            "socks://example.org:1080#One\nsocks://example.net:1080#Two",
+        )));
+        let (original, _) = Profiles::default()
+            .change_with(&store, &keys, Some(&mut client), Change::add("A", URL))
+            .unwrap();
+        // The deletion of the first member reached state.json, but not the vault.
+        let Loaded::Current(mut state) = store.load().unwrap() else {
+            panic!()
+        };
+        let removed = state.profiles.remove(0);
+        let pending = dir.path().join(crate::profiles::PENDING_DELETE);
+        fs::write(&pending, &removed.id).unwrap();
+        store.save(&state).unwrap();
+        let remaining = Profiles(
+            vec![original.0[1].clone()],
+            vec![Source {
+                name: "A".into(),
+                members: vec![state.profiles[0].id.clone()],
+            }],
+        );
+        let mut refresh = Client::new(Fake(Some(NEW)));
+        let (updated, _) = remaining
+            .change_with(&store, &keys, Some(&mut refresh), Change::Refresh(0))
+            .unwrap();
+        assert!(!pending.exists());
+        assert_eq!(updated.labels().len(), 1);
+        let loaded = Profiles::load_with(&store, &keys).unwrap();
+        assert!(loaded.items().eq(updated.items()));
     }
 
     #[test]

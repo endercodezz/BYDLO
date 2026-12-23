@@ -117,6 +117,18 @@ impl PartialEq for Step {
 }
 impl Eq for Step {}
 
+/// Whether a session uses IPv4 and IPv6. A routed family counts even without an address:
+/// its traffic must stay inside the tunnel instead of leaving through the normal network.
+pub fn families(addresses: &[Prefix], routes: &[Prefix]) -> (bool, bool) {
+    let used = |ipv4| {
+        addresses
+            .iter()
+            .chain(routes)
+            .any(|p| p.ip.is_ipv4() == ipv4)
+    };
+    (used(true), used(false))
+}
+
 fn routed(routes: &[Prefix], ip: IpAddr) -> bool {
     routes
         .iter()

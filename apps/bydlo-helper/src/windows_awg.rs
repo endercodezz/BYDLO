@@ -10,7 +10,7 @@ use bydlo_core::{
     profile::Secret,
 };
 use bydlo_helper::{
-    awg::{Bypass, Os, read_set_reply, set_request},
+    awg::{Bypass, Os, families, read_set_reply, set_request},
     cancel,
 };
 use bydlo_ipc::limits;
@@ -39,6 +39,11 @@ use windows_sys::Win32::{
 const PIPE: &str = r"\\.\pipe\ProtectedPrefix\Administrators\AmneziaWG\";
 /// Low interface metric so the tunnel's DNS servers are preferred while it is up.
 const METRIC: u32 = 5;
+/// Windows attaches IPv4 and IPv6 to a new adapter shortly after creating it.
+const FAMILY_WAIT: Duration = Duration::from_secs(1);
+
+/// Any public address, only looked up in the routing table.
+const PUBLIC_IPV6: Ipv6Addr = Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 1);
 
 struct Running {
     name: String,
@@ -128,6 +133,35 @@ fn bypass_row(route: &Bypass) -> MIB_IPFORWARD_ROW2 {
         route.interface,
     )
 }
+/// Read only: the route Windows uses for `destination` right now.
+fn system_route(destination: IpAddr) -> io::Result<Option<Bypass>> {
+    let target = sockaddr(destination);
+    let mut row = MIB_IPFORWARD_ROW2::default();
+    let mut source = SOCKADDR_INET::default();
+    // SAFETY: read only; every pointer is valid for the call or null where optional.
+    let code = unsafe {
+        GetBestRoute2(
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            &target,
+            0,
+            &mut row,
+            &mut source,
+        )
+    };
+    if code == ERROR_NOT_FOUND {
+        return Ok(None);
+    }
+    check(code)?;
+    let gateway = ip_of(&row.NextHop).unwrap_or_else(|| unspecified(destination));
+    Ok(Some(Bypass {
+        destination,
+        gateway,
+        // SAFETY: Value is the plain 64-bit view of the LUID union.
+        interface: unsafe { row.InterfaceLuid.Value },
+    }))
+}
 fn luid(name: &str) -> io::Result<Option<u64>> {
     let alias: Vec<u16> = name.encode_utf16().chain([0]).collect();
     let mut luid = NET_LUID_LH::default();
@@ -190,8 +224,19 @@ impl WindowsAwg {
     ) -> io::Result<()> {
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;
         let luid = luid(name)?.ok_or(io::ErrorKind::NotFound)?;
-        let ipv4 = addresses.iter().any(|a| a.ip.is_ipv4());
-        let ipv6 = addresses.iter().any(|a| a.ip.is_ipv6());
+        let (ipv4, mut ipv6) = families(addresses, routes);
+        // Without an own address IPv6 may be turned off in Windows. Then nothing can leave
+        // through it, but an adapter without IPv6 on a system that has it would leak.
+        if ipv6 && !addresses.iter().any(|a| a.ip.is_ipv6()) && !Self::attached(luid, AF_INET6)? {
+            if matches!(system_route(PUBLIC_IPV6.into()), Ok(Some(_))) {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            ipv6 = false;
+        }
+        if ipv4 && !addresses.iter().any(|a| a.ip.is_ipv4()) {
+            // IPv4 cannot be turned off: a missing interface fails below.
+            Self::attached(luid, AF_INET)?;
+        }
         for address in addresses {
             let mut row = MIB_UNICASTIPADDRESS_ROW::default();
             // SAFETY: row is a valid, writable MIB_UNICASTIPADDRESS_ROW.
@@ -210,7 +255,7 @@ impl WindowsAwg {
                 Self::metric(luid, family)?;
             }
         }
-        // Routes of a family without an address on this adapter cannot carry traffic.
+        // As in WireGuard for Windows, a route needs no address of its family on the adapter.
         for route in routes
             .iter()
             .filter(|r| if r.ip.is_ipv4() { ipv4 } else { ipv6 })
@@ -241,6 +286,24 @@ impl WindowsAwg {
             .position(|c| *c == 0)
             .ok_or(io::ErrorKind::InvalidData)?;
         String::from_utf16(&alias[..end]).map_err(|_| io::ErrorKind::InvalidData.into())
+    }
+    /// Wait briefly until the adapter has an interface of this family.
+    fn attached(luid: u64, family: u16) -> io::Result<bool> {
+        let deadline = Instant::now() + FAMILY_WAIT;
+        loop {
+            cancel::check()?;
+            let mut row = MIB_IPINTERFACE_ROW::default();
+            // SAFETY: row is a valid, writable MIB_IPINTERFACE_ROW for each call. No mutation.
+            unsafe { InitializeIpInterfaceEntry(&mut row) };
+            row.Family = family;
+            row.InterfaceLuid = NET_LUID_LH { Value: luid };
+            match unsafe { GetIpInterfaceEntry(&mut row) } {
+                NO_ERROR => return Ok(true),
+                ERROR_NOT_FOUND if Instant::now() >= deadline => return Ok(false),
+                ERROR_NOT_FOUND => std::thread::sleep(Duration::from_millis(40)),
+                code => return Err(io::Error::from_raw_os_error(code as i32)),
+            }
+        }
     }
     fn metric(luid: u64, family: u16) -> io::Result<()> {
         let mut row = MIB_IPINTERFACE_ROW::default();
@@ -281,32 +344,7 @@ impl WindowsAwg {
 
 impl Os for WindowsAwg {
     fn best_route(&self, destination: IpAddr) -> io::Result<Option<Bypass>> {
-        let target = sockaddr(destination);
-        let mut row = MIB_IPFORWARD_ROW2::default();
-        let mut source = SOCKADDR_INET::default();
-        // SAFETY: read only; every pointer is valid for the call or null where optional.
-        let code = unsafe {
-            GetBestRoute2(
-                std::ptr::null(),
-                0,
-                std::ptr::null(),
-                &target,
-                0,
-                &mut row,
-                &mut source,
-            )
-        };
-        if code == ERROR_NOT_FOUND {
-            return Ok(None);
-        }
-        check(code)?;
-        let gateway = ip_of(&row.NextHop).unwrap_or_else(|| unspecified(destination));
-        Ok(Some(Bypass {
-            destination,
-            gateway,
-            // SAFETY: Value is the plain 64-bit view of the LUID union.
-            interface: unsafe { row.InterfaceLuid.Value },
-        }))
+        system_route(destination)
     }
     fn route_present(&self, route: &Bypass) -> io::Result<bool> {
         let mut row = bypass_row(route);

@@ -16,6 +16,7 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    sync::Semaphore,
     time::timeout,
 };
 
@@ -23,6 +24,10 @@ use tokio::{
 const IDLE: Duration = Duration::from_secs(300);
 /// Status does not wait for a running operation, only for a short one.
 const STATUS_WAIT: Duration = Duration::from_millis(200);
+/// Pause after a failed accept, so a persistent error (e.g. no free descriptors) cannot spin.
+const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+/// The app keeps one connection per session. Past the limit a new client is closed at once.
+const MAX_CLIENTS: usize = 32;
 
 /// One client. The guard also runs when the server is stopped during an operation: it cancels
 /// a start, waits for its rollback and then ends what this client still owns.
@@ -266,6 +271,19 @@ async fn retry_recovery<S: Services + Send + 'static>(
     }
 }
 
+#[cfg(any(unix, test))]
+async fn next_client<T, F>(mut accept: impl FnMut() -> F) -> T
+where
+    F: Future<Output = io::Result<T>>,
+{
+    loop {
+        match accept().await {
+            Ok(client) => return client,
+            Err(_) => tokio::time::sleep(ACCEPT_RETRY).await,
+        }
+    }
+}
+
 #[cfg(unix)]
 async fn accept<S: Services + Send + 'static>(
     owner: Owner,
@@ -289,18 +307,21 @@ async fn accept<S: Services + Send + 'static>(
     let listener = UnixListener::bind(SOCKET)?;
     std::fs::set_permissions(SOCKET, std::fs::Permissions::from_mode(0o600))?;
     std::os::unix::fs::chown(SOCKET, Some(uid), None)?;
+    let clients = Arc::new(Semaphore::new(MAX_CLIENTS));
     loop {
-        let Ok((stream, _)) = listener.accept().await else {
-            continue;
-        };
+        let (stream, _) = next_client(|| listener.accept()).await;
         let admitted = stream
             .peer_cred()
             .is_ok_and(|cred| owner.admits(&cred.uid().to_string()));
         if !admitted {
             continue;
         }
+        let Ok(permit) = Arc::clone(&clients).try_acquire_owned() else {
+            continue;
+        };
         let services = Arc::clone(&services);
         tokio::spawn(async move {
+            let _permit = permit;
             let _ = run(stream, policy, services).await;
         });
     }
@@ -314,17 +335,23 @@ async fn accept<S: Services + Send + 'static>(
 ) -> io::Result<()> {
     let sddl = format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{})", owner.as_str());
     let mut first = true;
+    let clients = Arc::new(Semaphore::new(MAX_CLIENTS));
     loop {
         let server = windows::create_pipe(bydlo_ipc::WINDOWS_PIPE, &sddl, first)?;
         first = false;
         if server.connect().await.is_err() {
+            tokio::time::sleep(ACCEPT_RETRY).await;
             continue;
         }
         if !windows::client_sid(&server).is_ok_and(|sid| owner.admits(&sid)) {
             continue;
         }
+        let Ok(permit) = Arc::clone(&clients).try_acquire_owned() else {
+            continue;
+        };
         let services = Arc::clone(&services);
         tokio::spawn(async move {
+            let _permit = permit;
             let _ = run(server, policy, services).await;
         });
     }
@@ -540,6 +567,23 @@ mod tests {
         assert_eq!(*log.lock().unwrap(), ["start", "rollback"]);
         assert!(begun.elapsed() < limits::START_WAIT / 2);
         assert_eq!(services.lock().unwrap().activity(), Activity::Idle);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failing_accept_pauses_and_then_recovers() {
+        let begun = tokio::time::Instant::now();
+        let mut attempts = 0;
+        let client = next_client(|| {
+            attempts += 1;
+            std::future::ready(if attempts <= 3 {
+                Err(io::Error::from(io::ErrorKind::Other))
+            } else {
+                Ok("client")
+            })
+        })
+        .await;
+        assert_eq!((client, attempts), ("client", 4));
+        assert_eq!(begun.elapsed(), ACCEPT_RETRY * 3);
     }
 
     #[tokio::test]

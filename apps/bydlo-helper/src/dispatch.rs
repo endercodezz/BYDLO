@@ -12,6 +12,10 @@ pub trait Services {
         true
     }
     fn activity(&self) -> Activity;
+    /// The running device mode left the system DNS as it was.
+    fn dns_unchanged(&self) -> bool {
+        false
+    }
     fn start_tun(
         &mut self,
         engine: TunEngine,
@@ -169,6 +173,9 @@ impl Connection {
             Request::Hello { .. } | Request::Status {} => Err(Refusal::Failed),
         };
         match result {
+            Ok(()) if matches!(request, Request::StartTun { .. }) && services.dns_unchanged() => {
+                (Response::DnsUnchanged, Next::Continue)
+            }
             Ok(()) => (Response::Done, Next::Continue),
             Err(reason) => refused(reason),
         }

@@ -14,6 +14,10 @@ pub trait Platform: Backend {
     fn alive(&self) -> bool {
         true
     }
+    /// The platform cannot point the system DNS at the tunnel.
+    fn dns_unchanged(&self) -> bool {
+        false
+    }
     fn plan(
         &self,
         engine: TunEngine,
@@ -88,6 +92,9 @@ impl<B: Platform> Services for Network<B> {
     }
     fn activity(&self) -> Activity {
         self.activity
+    }
+    fn dns_unchanged(&self) -> bool {
+        self.activity == Activity::Tun && self.lease.backend().dns_unchanged()
     }
     fn start_tun(
         &mut self,

@@ -23,12 +23,15 @@ pub(crate) struct Traffic {
 pub(crate) struct Meter {
     pub(crate) started: Option<Instant>,
     pub(crate) traffic: Option<Traffic>,
+    /// The helper left the system DNS as it was.
+    pub(crate) dns_unchanged: bool,
 }
 impl Meter {
     pub(crate) fn running() -> Self {
         Self {
             started: Some(Instant::now()),
             traffic: None,
+            dns_unchanged: false,
         }
     }
 }
