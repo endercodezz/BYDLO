@@ -143,6 +143,12 @@ class MainActivity : NativeActivity() {
         return ByteArray(0)
     }
 
+    @Suppress("unused")
+    fun notifyLost(@Suppress("UNUSED_PARAMETER") input: ByteArray): ByteArray {
+        TunnelService.showLost(this)
+        return ByteArray(0)
+    }
+
     // Called from Rust after its safety check. Android asks for the VPN consent once.
     @Suppress("unused")
     fun connectVpn(@Suppress("UNUSED_PARAMETER") input: ByteArray): ByteArray {

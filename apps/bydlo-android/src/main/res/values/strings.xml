@@ -3,4 +3,7 @@
     <string name="vpn_connecting">Connecting…</string>
     <string name="vpn_connected">Connected</string>
     <string name="vpn_disconnect">Disconnect</string>
+    <string name="vpn_reconnecting">Reconnecting…</string>
+    <string name="vpn_lost_channel">Lost connection</string>
+    <string name="vpn_lost">VPN connection lost.</string>
 </resources>

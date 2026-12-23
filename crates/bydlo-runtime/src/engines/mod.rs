@@ -35,6 +35,7 @@ mod shared;
 pub use bydlo_core::generate::Error as ConfigError;
 use shared::Streams;
 pub use shared::{Connection, Engine, Error, MockEngine, Own, State};
+pub(crate) use shared::{RECONNECT_ATTEMPTS, RECONNECT_DELAY};
 
 /// Only a component ID and generated config may cross the privileged boundary (#558).
 #[allow(missing_debug_implementations)]

@@ -1395,7 +1395,7 @@ export component Desktop inherits Window {
                         text: @tr("Disconnect to change these settings.");
                         color: root.muted; wrap: word-wrap; font-size: 13px;
                     }
-                    if !root.android : SwitchRow {
+                    SwitchRow {
                         label: @tr("Reconnect on failure");
                         ink: root.ink; accent: root.accent-color; checked <=> root.retry; enabled: root.phase == Phase.idle;
                     }

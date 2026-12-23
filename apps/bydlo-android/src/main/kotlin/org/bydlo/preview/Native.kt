@@ -30,5 +30,11 @@ object Native {
     /** Returns when the engine no longer runs, for any reason. */
     external fun watch()
 
+    /** After watch(): milliseconds before the next attempt, or -1 when the connection has ended. */
+    external fun retry(): Long
+
+    /** True once for a connection that worked and then failed for good. */
+    external fun lost(): Boolean
+
     external fun end(reason: Int)
 }

@@ -3,4 +3,7 @@
     <string name="vpn_connecting">Подключение…</string>
     <string name="vpn_connected">Подключено</string>
     <string name="vpn_disconnect">Отключить</string>
+    <string name="vpn_reconnecting">Переподключение…</string>
+    <string name="vpn_lost_channel">Потеря соединения</string>
+    <string name="vpn_lost">Соединение с VPN потеряно.</string>
 </resources>
