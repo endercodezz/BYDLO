@@ -5,9 +5,6 @@
 
 ## Что осталось сделать
 
-- **Android и TgWsProxy.** Часть функций ADR-0006 ещё не доведена до приложения. Они отмечены 🔜
-  в [матрице совместимости](COMPATIBILITY.md): переподключение, уведомление о потере соединения, подписки по ссылке,
-  TgWsProxy и диагностический отчёт на Android ([#834](https://github.com/endercodezz/BYDLO/issues/834), [#835](https://github.com/endercodezz/BYDLO/issues/835), [#836](https://github.com/endercodezz/BYDLO/issues/836), [#837](https://github.com/endercodezz/BYDLO/issues/837)), расширенные настройки TgWsProxy на десктопе ([#838](https://github.com/endercodezz/BYDLO/issues/838)).
 - **Ручная проверка.** Пройти [чек-лист](TESTING.md#ручной-чек-лист-релиза) для всего, что отмечено 🧩.
 
 ## Порядок выпуска
