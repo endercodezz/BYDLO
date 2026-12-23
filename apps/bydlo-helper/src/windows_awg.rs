@@ -249,7 +249,7 @@ impl WindowsAwg {
         row.Family = family;
         row.InterfaceLuid = NET_LUID_LH { Value: luid };
         check(unsafe { GetIpInterfaceEntry(&mut row) })?;
-        row.UseAutomaticMetric = false;
+        row.UseAutomaticMetric = 0;
         row.Metric = METRIC;
         row.SitePrefixLength = 0;
         check(unsafe { SetIpInterfaceEntry(&mut row) })
