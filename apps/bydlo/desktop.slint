@@ -29,6 +29,11 @@ export enum Notice {
     telegram-stopped,
     telegram-changed,
     telegram-saved,
+    telegram-listen,
+    telegram-node,
+    telegram-tls,
+    telegram-domains,
+    telegram-foreign,
 
     report-copied,
     report-copy-failed,
@@ -110,6 +115,17 @@ export struct ComponentRow {
     name: string,
     details: string,
     bundled: bool,
+}
+
+export struct TelegramForm {
+    port: string,
+    listen: string,
+    node: string,
+    tls: string,
+    workers: string,
+    domains: string,
+    refresh: bool,
+    tcp: bool,
 }
 
 export struct ProfileRow {
@@ -221,6 +237,24 @@ component SwitchRow inherits Command {
             }
         }
     }
+}
+
+/// A text setting with its explanation.
+component TelegramField inherits VerticalLayout {
+    in property <string> label;
+    in property <string> details;
+    in property <string> hint;
+    in property <bool> enabled: true;
+    in property <color> ink;
+    in property <color> muted;
+    in-out property <string> text;
+    spacing: 4px;
+    Text { text: root.label; color: root.ink; wrap: word-wrap; font-size: 13px; }
+    LineEdit {
+        text <=> root.text; enabled: root.enabled; placeholder-text: root.hint;
+        accessible-label: root.label;
+    }
+    Text { text: root.details; color: root.muted; wrap: word-wrap; font-size: 12px; }
 }
 
 /// Compact mode switch beside the connect button: "Proxy" or "Whole device".
@@ -467,9 +501,31 @@ export component Desktop inherits Window {
     in property <Phase> phase;
     in property <bool> loading;
     in property <bool> tool-busy;
-    in property <string> tg-port;
-    in-out property <string> tg-draft;
+    /// Saved TgWsProxy settings and the values being edited (ADR-0009).
+    in property <TelegramForm> tg-saved: { port: "1443", tcp: true };
+    in-out property <string> tg-port;
+    in-out property <string> tg-listen;
+    in-out property <string> tg-node;
+    in-out property <string> tg-tls;
+    in-out property <string> tg-workers;
+    in-out property <string> tg-domains;
+    in-out property <bool> tg-refresh;
+    in-out property <bool> tg-tcp;
+    private property <bool> tg-dirty: tg-port != tg-saved.port || tg-listen != tg-saved.listen || tg-node != tg-saved.node
+        || tg-tls != tg-saved.tls || tg-workers != tg-saved.workers || tg-domains != tg-saved.domains
+        || tg-refresh != tg-saved.refresh || tg-tcp != tg-saved.tcp;
+    public function reset-telegram() {
+        root.tg-port = root.tg-saved.port;
+        root.tg-listen = root.tg-saved.listen;
+        root.tg-node = root.tg-saved.node;
+        root.tg-tls = root.tg-saved.tls;
+        root.tg-workers = root.tg-saved.workers;
+        root.tg-domains = root.tg-saved.domains;
+        root.tg-refresh = root.tg-saved.refresh;
+        root.tg-tcp = root.tg-saved.tcp;
+    }
     in property <bool> tg-client-failed;
+    in property <bool> tg-domains-failed;
     private property <bool> tg-expanded;
     private property <bool> tg-confirm;
     in property <string> elapsed;
@@ -572,10 +628,11 @@ export component Desktop inherits Window {
     callback login-cancel();
     callback install-driver();
     callback telegram();
-    callback telegram-settings(bool, string);
+    callback save-telegram(TelegramForm);
+    callback telegram-key();
     public function decide-telegram-key(confirmed: bool) {
         root.tg-confirm = false;
-        if confirmed { root.telegram-settings(true, ""); }
+        if confirmed { root.telegram-key(); }
     }
     callback zapret();
     callback copy-link();
@@ -626,11 +683,16 @@ export component Desktop inherits Window {
         if notice == Notice.component-integrity { return @tr("A bundled component does not match its checksum. Reinstall BYDLO from the release archive."); }
         if notice == Notice.preferences-save-failed { return @tr("Could not save preferences."); }
         if notice == Notice.telegram-invalid { return @tr("Enter a port from 1024 to 65535."); }
-        if notice == Notice.telegram-occupied { return @tr("Port {} is in use. Free it or choose another port.", tg-port); }
+        if notice == Notice.telegram-occupied { return @tr("Port {} is in use. Free it or choose another port.", tg-saved.port); }
         if notice == Notice.telegram-storage { return @tr("Cannot read or save Telegram settings. Check the secret store and try again."); }
         if notice == Notice.telegram-stopped { return @tr("Telegram proxy stopped unexpectedly. Check the local port and try again."); }
         if notice == Notice.telegram-changed { return @tr("Key changed. Start the proxy and copy the new link."); }
-        if notice == Notice.telegram-saved { return @tr("Port saved. Update the proxy in Telegram."); }
+        if notice == Notice.telegram-saved { return @tr("Saved. Start the proxy and copy the new link to Telegram."); }
+        if notice == Notice.telegram-listen { return @tr("Enter a private IPv4 address of this device, for example 192.168.1.20."); }
+        if notice == Notice.telegram-node { return @tr("The trusted node needs a private IPv4 address."); }
+        if notice == Notice.telegram-tls { return @tr("Enter one domain for Fake TLS, for example example.org."); }
+        if notice == Notice.telegram-domains { return @tr("Check the Worker and CF domains. Enter names without https:// and paths, 128 at most."); }
+        if notice == Notice.telegram-foreign { return @tr("This device does not have the address {}. Check the network or change it under Advanced.", tg-saved.listen); }
         if notice == Notice.telegram-unavailable { return @tr("Telegram proxy unavailable."); }
         if notice == Notice.report-copied { return @tr("Report copied."); }
         if notice == Notice.report-copy-failed { return @tr("Could not copy the report."); }
@@ -1034,7 +1096,7 @@ export component Desktop inherits Window {
                         }
                         Action {
                             width: 116px; enabled: !root.tool-busy && !root.android
-                                && (root.tg || !root.tg-expanded || (!root.tg-confirm && root.tg-draft == root.tg-port)); ink: root.tg ? root.ink : root.highlight; outlined: true;
+                                && (root.tg || !root.tg-expanded || (!root.tg-confirm && !root.tg-dirty)); ink: root.tg ? root.ink : root.highlight; outlined: true;
                             label: root.tool-busy ? @tr("Please wait") : root.tg ? @tr("Stop") : @tr("Start");
                             activate => { root.telegram(); }
                         }
@@ -1043,41 +1105,97 @@ export component Desktop inherits Window {
                         text: @tr("A client connection failed. The proxy is still running.");
                         color: root.muted; wrap: word-wrap;
                     }
+                    if root.tg-domains-failed : Text {
+                        text: @tr("Could not download the CF domain list. The proxy works without it and will try again in an hour.");
+                        color: root.muted; wrap: word-wrap;
+                    }
                     if !root.android && !root.mock && !root.safe : Action {
                         label: root.tg-expanded ? @tr("Hide advanced") : @tr("Advanced");
                         ink: root.muted; enabled: !root.tool-busy;
                         activate => {
                             root.tg-expanded = !root.tg-expanded;
                             root.tg-confirm = false;
-                            root.tg-draft = root.tg-port;
+                            root.reset-telegram();
                         }
                     }
                     if root.tg-expanded && root.tg : Text {
-                        text: @tr("Stop the proxy to change the port or key.");
+                        text: @tr("Stop the proxy to change its settings or key.");
                         color: root.muted; wrap: word-wrap;
                     }
-                    if root.tg-expanded && !root.tg : VerticalLayout {
+                    if root.tg-expanded && !root.tg && !root.tg-confirm : VerticalLayout {
                         spacing: 8px;
-                        if !root.tg-confirm : HorizontalLayout {
+                        HorizontalLayout {
                             spacing: 8px;
                             Text { text: @tr("Local port"); color: root.ink; vertical-alignment: center; }
-                            LineEdit { width: 96px; text <=> root.tg-draft; enabled: !root.tool-busy; }
-                            Action {
-                                label: @tr("Save"); ink: root.highlight;
-                                enabled: !root.tool-busy && root.tg-draft != root.tg-port;
-                                activate => { root.telegram-settings(false, root.tg-draft); }
+                            LineEdit {
+                                width: 96px; text <=> root.tg-port; enabled: !root.tool-busy;
+                                accessible-label: @tr("Local port");
                             }
                         }
-                        if !root.tg-confirm : Action {
+                        TelegramField {
+                            label: @tr("Address for the local network"); hint: "192.168.1.20"; text <=> root.tg-listen;
+                            details: @tr("A private address of this device. Leave it empty to accept only programs on this device.");
+                            ink: root.ink; muted: root.muted; enabled: !root.tool-busy;
+                        }
+                        if root.tg-listen != "" : Text {
+                            text: @tr("Anyone in the local network who has the link can use the proxy. BYDLO does not change the firewall. After you share the link, change the key to take the access back.");
+                            color: root.danger; wrap: word-wrap; font-size: 12px;
+                        }
+                        TelegramField {
+                            label: @tr("Trusted node for PROXY v1"); hint: "192.168.1.2"; text <=> root.tg-node;
+                            details: @tr("Private address of your reverse proxy. With it BYDLO accepts connections only from this node.");
+                            ink: root.ink; muted: root.muted; enabled: !root.tool-busy;
+                        }
+                        TelegramField {
+                            label: @tr("Fake TLS domain"); hint: "example.org"; text <=> root.tg-tls;
+                            details: @tr("Telegram will connect to the proxy as if to this site. The link changes.");
+                            ink: root.ink; muted: root.muted; enabled: !root.tool-busy;
+                        }
+                        TelegramField {
+                            label: @tr("Worker domains (comma-separated)"); hint: "name.example.workers.dev"; text <=> root.tg-workers;
+                            details: @tr("Your Cloudflare Workers. They are tried after a direct connection.");
+                            ink: root.ink; muted: root.muted; enabled: !root.tool-busy;
+                        }
+                        TelegramField {
+                            label: @tr("CF domains (comma-separated)"); hint: "example.net"; text <=> root.tg-domains;
+                            details: @tr("Intermediate nodes behind Cloudflare. Your own list replaces the downloaded one.");
+                            ink: root.ink; muted: root.muted; enabled: !root.tool-busy;
+                        }
+                        SwitchRow {
+                            label: @tr("Download the CF domain list from GitHub");
+                            ink: root.ink; accent: root.accent-color; checked <=> root.tg-refresh; enabled: !root.tool-busy;
+                        }
+                        Text {
+                            text: @tr("At the start and every hour while the proxy runs. The author of the list chooses the intermediate nodes. Each download is in the request journal.");
+                            color: root.muted; wrap: word-wrap; font-size: 12px;
+                        }
+                        SwitchRow {
+                            label: @tr("Fall back to plain TCP");
+                            ink: root.ink; accent: root.accent-color; checked <=> root.tg-tcp; enabled: !root.tool-busy;
+                        }
+                        Action {
+                            label: @tr("Save proxy settings"); ink: root.highlight; outlined: self.enabled;
+                            enabled: !root.tool-busy && root.tg-dirty;
+                            activate => {
+                                root.save-telegram({
+                                    port: root.tg-port, listen: root.tg-listen, node: root.tg-node, tls: root.tg-tls,
+                                    workers: root.tg-workers, domains: root.tg-domains, refresh: root.tg-refresh, tcp: root.tg-tcp,
+                                });
+                            }
+                        }
+                        Action {
                             label: @tr("Regenerate key"); ink: root.highlight;
-                            enabled: !root.tool-busy && root.tg-draft == root.tg-port;
+                            enabled: !root.tool-busy && !root.tg-dirty;
                             activate => { root.tg-confirm = true; }
                         }
-                        if root.tg-confirm : Text {
+                    }
+                    if root.tg-expanded && !root.tg && root.tg-confirm : VerticalLayout {
+                        spacing: 8px;
+                        Text {
                             text: @tr("The old link will stop working. Replace it in Telegram after changing the key.");
                             color: root.ink; wrap: word-wrap;
                         }
-                        if root.tg-confirm : HorizontalLayout {
+                        HorizontalLayout {
                             spacing: 8px;
                             Action {
                                 label: @tr("Cancel"); ink: root.ink;

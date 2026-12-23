@@ -225,7 +225,7 @@ impl Desktop {
             }
         });
         #[cfg(not(target_os = "android"))]
-        self.set_tg_port(bydlo_runtime::tg_ws::configured_port(p).to_string().into());
+        self.show_telegram(bydlo_runtime::tg_ws::Form::new(p));
         self.set_theme(p.theme as i32);
         self.set_accent_presets(
             Rc::new(slint::VecModel::from(

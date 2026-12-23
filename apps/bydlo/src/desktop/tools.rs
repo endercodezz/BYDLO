@@ -1,29 +1,23 @@
-use super::{Desktop, Notice};
+use super::{Desktop, Notice, telegram::failure};
 use bydlo_runtime::{
-    network::RequestLog,
+    network::{Client, Https},
     safety::SafetyPolicy,
     storage::Store,
-    tg_ws::{self, Telegram, ToolError},
+    tg_ws::{Telegram, ToolError, domain_source},
 };
 use slint::ComponentHandle;
-use std::{cell::RefCell, rc::Rc, sync::Arc};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 use tokio::runtime::Runtime;
-
-fn failure(error: ToolError) -> Notice {
-    match error {
-        ToolError::InvalidPort => Notice::TelegramInvalid,
-        ToolError::InUse => Notice::TelegramOccupied,
-        ToolError::Storage => Notice::TelegramStorage,
-        ToolError::Unavailable => Notice::TelegramUnavailable,
-        ToolError::Stopped => Notice::TelegramStopped,
-    }
-}
 
 pub(super) fn telegram(
     ui: &Desktop,
     policy: SafetyPolicy,
     store: Arc<Store>,
-    log: RequestLog,
+    client: Option<Client<Https>>,
 ) -> Rc<RefCell<Option<Telegram>>> {
     let tool = Rc::new(RefCell::new(None::<Telegram>));
     let state = tool.clone();
@@ -46,46 +40,7 @@ pub(super) fn telegram(
             });
         }
     });
-    let weak = ui.as_weak();
-    let data = store.clone();
-    ui.on_telegram_settings(move |rotate, value| {
-        let Some(ui) = weak.upgrade() else { return };
-        if ui.get_tg() || ui.get_tool_busy() || ui.get_mock() || ui.get_safe() {
-            return;
-        }
-        ui.set_tool_busy(true);
-        ui.set_notice(Notice::None);
-        let store = data.clone();
-        let weak = weak.clone();
-        let value = value.to_string();
-        if slint::spawn_local(async move {
-            let result = tokio::task::spawn_blocking(move || {
-                if rotate {
-                    tg_ws::regenerate(&store, policy).map(|()| None)
-                } else {
-                    tg_ws::save_port(&store, &value).map(Some)
-                }
-            })
-            .await
-            .unwrap_or(Err(ToolError::Storage));
-            let Some(ui) = weak.upgrade() else { return };
-            ui.set_tool_busy(false);
-            match result {
-                Ok(Some(port)) => {
-                    ui.set_tg_port(port.to_string().into());
-                    ui.set_tg_draft(ui.get_tg_port());
-                    ui.set_notice(Notice::TelegramSaved);
-                }
-                Ok(None) => ui.set_notice(Notice::TelegramChanged),
-                Err(error) => ui.set_notice(failure(error)),
-            }
-        })
-        .is_err()
-        {
-            ui.set_tool_busy(false);
-            ui.set_notice(Notice::TelegramUnavailable);
-        }
-    });
+    ui.bind_telegram_settings(policy, store.clone());
     let state = tool.clone();
     let weak = ui.as_weak();
     ui.on_telegram(move || {
@@ -100,16 +55,19 @@ pub(super) fn telegram(
         }
         ui.set_tool_busy(true);
         ui.set_tg_client_failed(false);
-        let port = ui.get_tg_port().to_string();
+        ui.set_tg_domains_failed(false);
         let store = store.clone();
         let state = state.clone();
         let weak = weak.clone();
-        let log = log.clone();
+        let log = client.as_ref().map(Client::request_log).unwrap_or_default();
+        let domains = client
+            .clone()
+            .map(|client| domain_source(Arc::new(Mutex::new(client))));
         if slint::spawn_local(async move {
             let current = state.borrow_mut().take();
             let result = match current {
                 Some(t) => t.finish(true).await.map(|()| None),
-                None => tokio::spawn(Telegram::start(store, policy, port, log))
+                None => tokio::spawn(Telegram::start(store, policy, log, domains))
                     .await
                     .unwrap_or(Err(ToolError::Unavailable))
                     .map(Some),
@@ -236,6 +194,7 @@ pub(super) fn poll(ui: &Desktop, telegram: &RefCell<Option<Telegram>>) {
         }
     } else if let Some(t) = slot.as_ref() {
         ui.set_tg_client_failed(t.client_failed());
+        ui.set_tg_domains_failed(t.domains_failed());
     }
 }
 

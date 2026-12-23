@@ -33,6 +33,9 @@ pub struct Config {
     pub fake_tls_domain: Option<String>,
 }
 
+/// Own CF and Worker domains together.
+pub(super) const MAX_DOMAINS: usize = 128;
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -54,11 +57,11 @@ impl Default for Config {
     }
 }
 
-fn local(ip: Ipv4Addr) -> bool {
+pub(super) fn local(ip: Ipv4Addr) -> bool {
     ip.is_loopback() || ip.is_private()
 }
 
-fn domain(name: &str) -> bool {
+pub(super) fn domain(name: &str) -> bool {
     name.len() <= 245
         && name.contains('.')
         && bydlo_core::valid_domain(name)
@@ -77,7 +80,7 @@ impl Config {
             || self.trusted_proxy.is_some_and(|ip| !local(ip))
             || self.pool_size > 16
             || !(4096..=1024 * 1024).contains(&self.buffer_size)
-            || self.cf_domains.len() + self.worker_domains.len() > 128
+            || self.cf_domains.len() + self.worker_domains.len() > MAX_DOMAINS
             || self.dc_ips.iter().any(|(&id, ip)| {
                 !matches!(id, 1..=5 | 203)
                     || ip.is_unspecified()

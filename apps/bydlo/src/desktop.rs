@@ -1,6 +1,7 @@
 mod components;
 mod import;
 mod shared;
+mod telegram;
 #[cfg(test)]
 mod tests;
 mod theme;
@@ -172,13 +173,11 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
     let mut refresh_journal = updates::bind(&ui, client.clone());
     import::bind_subscriptions(&ui, vpn.clone(), store.clone(), client.clone());
     let mut refresh_subscriptions =
-        import::scheduled_subscriptions(vpn.clone(), store.clone(), client);
+        import::scheduled_subscriptions(vpn.clone(), store.clone(), client.clone());
     vpn.borrow_mut().log = log.clone();
     let measured = vpn.clone();
-    ui.bind_latency(policy, log.clone(), move || {
-        measured.borrow().profiles.clone()
-    });
-    let tg = tools::telegram(&ui, policy, store.clone(), log);
+    ui.bind_latency(policy, log, move || measured.borrow().profiles.clone());
+    let tg = tools::telegram(&ui, policy, store.clone(), client);
     let zap = tools::zapret(&ui);
     vpn::bind(&ui, policy, vpn.clone(), store.clone());
     window_actions(&ui);

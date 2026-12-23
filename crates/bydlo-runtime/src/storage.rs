@@ -103,6 +103,9 @@ pub struct Settings {
     pub engine_paths: EnginePaths,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub telegram_port: Option<u16>,
+    /// Tools → TgWsProxy → Advanced. Absent while everything has its default value.
+    #[serde(default, skip_serializing_if = "TelegramOptions::is_default")]
+    pub telegram: TelegramOptions,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub android: Option<AndroidOptions>,
     /// Stable ID of the last successful Android device connection. No credentials.
@@ -121,6 +124,33 @@ pub struct AndroidOptions {
     pub excluded_apps: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub proxy_port: Option<NonZeroU16>,
+}
+
+/// TgWsProxy choices (ADR-0009). Everything is off by default: loopback only, no downloads.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TelegramOptions {
+    /// A private address of this device for clients in the local network.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen: Option<Ipv4Addr>,
+    /// Require PROXY v1 from this node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trusted_proxy: Option<Ipv4Addr>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fake_tls_domain: Option<String>,
+    /// In the order of the attempts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub worker_domains: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cf_domains: Vec<String>,
+    /// Permission to download the CF domain list.
+    pub refresh_domains: bool,
+    pub no_tcp: bool,
+}
+impl TelegramOptions {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Desktop only (ADR-0013). Text, because the state file cannot hold other paths.
@@ -544,8 +574,9 @@ impl Store {
             return Err(StoreError::Damaged);
         };
         settings.selected.clone_from(&state.settings.selected);
-        // The proxy port is committed separately by the Apply action.
+        // The proxy settings are committed separately by the Apply action.
         settings.telegram_port = state.settings.telegram_port;
+        settings.telegram.clone_from(&state.settings.telegram);
         settings
             .last_android_vpn
             .clone_from(&state.settings.last_android_vpn);

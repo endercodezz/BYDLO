@@ -9,7 +9,7 @@ mod tool;
 pub use config::{Config, DOMAINS_URL, DomainSource, domain_source};
 use routes::{Connected, Router};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-pub use tool::{Telegram, ToolError, configured_port, regenerate, save_port};
+pub use tool::{Form, Telegram, ToolError, regenerate, save};
 type Journal = dyn Fn(&str) + Send + Sync;
 
 /// Per-instance counters. No addresses, request contents or keys are retained.
@@ -72,6 +72,8 @@ pub enum Error {
     Socket,
     #[error("local port already in use")]
     InUse,
+    #[error("the address does not belong to this device")]
+    Address,
     #[error("invalid Telegram handshake")]
     Handshake,
     #[error("invalid Telegram packet length")]
@@ -182,10 +184,10 @@ fn telegram_link(config: &Config, port: u16, key: &[u8; 16]) -> Secret<Zeroizing
 }
 
 fn bind_error(e: std::io::Error) -> Error {
-    if e.kind() == std::io::ErrorKind::AddrInUse {
-        Error::InUse
-    } else {
-        Error::Socket
+    match e.kind() {
+        std::io::ErrorKind::AddrInUse => Error::InUse,
+        std::io::ErrorKind::AddrNotAvailable => Error::Address,
+        _ => Error::Socket,
     }
 }
 
@@ -195,22 +197,6 @@ impl TgWsProxy {
         let mut key = Zeroizing::new([0; 16]);
         getrandom::fill(&mut *key).map_err(|_| Error::Random)?;
         Ok(Secret::new(key))
-    }
-
-    pub async fn bind(
-        policy: &SafetyPolicy,
-        port: u16,
-        secret: Secret<Zeroizing<[u8; 16]>>,
-    ) -> Result<Self> {
-        Self::bind_with_config(
-            policy,
-            Config {
-                port,
-                ..Config::default()
-            },
-            secret,
-        )
-        .await
     }
 
     pub fn stats(&self) -> Arc<Stats> {
