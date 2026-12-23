@@ -1,0 +1,70 @@
+name: Fuzz
+
+# Short nightly fuzzing of the import parsers (#760). Pure code only: no engines, no network.
+# Not a required pull request check. Manual run: gh workflow run fuzz.yml -f seconds=600
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds per target
+        default: "300"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: fuzz-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  BYDLO_SAFE_DEV: "1"
+  BYDLO_MOCK: "1"
+  # Sanitizers need a nightly compiler. Update both versions together.
+  FUZZ_TOOLCHAIN: nightly-2026-08-10
+  CARGO_FUZZ_VERSION: 0.13.2
+
+jobs:
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [link, subscription, files, wireguard, openvpn]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the pinned toolchain
+        run: rustup toolchain install "$FUZZ_TOOLCHAIN" --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: fuzz
+          workspaces: crates/bydlo-core/fuzz
+      - name: Install cargo-fuzz
+        run: cargo "+$FUZZ_TOOLCHAIN" install cargo-fuzz --version "$CARGO_FUZZ_VERSION" --locked --force
+      - name: Fuzz
+        working-directory: crates/bydlo-core
+        env:
+          TARGET: ${{ matrix.target }}
+          SECONDS_PER_TARGET: ${{ inputs.seconds || '300' }}
+        run: |
+          [[ $SECONDS_PER_TARGET =~ ^[1-9][0-9]{0,3}$ ]] || { echo "invalid seconds" >&2; exit 1; }
+          git diff --exit-code -- fuzz/Cargo.lock
+          cargo "+$FUZZ_TOOLCHAIN" fuzz run "$TARGET" -- \
+            -max_total_time="$SECONDS_PER_TARGET" -timeout=10 -rss_limit_mb=2048 -max_len=65536
+          git diff --exit-code -- fuzz/Cargo.lock
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: crates/bydlo-core/fuzz/artifacts
+          if-no-files-found: ignore
+          retention-days: 30

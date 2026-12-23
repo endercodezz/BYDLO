@@ -1,6 +1,6 @@
-//! One UTF-8 test case per process for stdin-based fuzzers.
-fn main() {
-    if let Ok(text) = std::io::read_to_string(std::io::stdin().lock()) {
-        let _ = bydlo_core::tunnel_import::wireguard(&text);
-    }
-}
+#![no_main]
+use libfuzzer_sys::fuzz_target;
+
+fuzz_target!(|text: &str| {
+    let _ = bydlo_core::tunnel_import::wireguard(text);
+});
