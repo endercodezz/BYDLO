@@ -1,5 +1,5 @@
 //! Pure text import. Errors never include the input or underlying decoder messages.
-use crate::profile::{Credentials, ImportedProfile, Profile, Protocol, Secret};
+use crate::profile::{Credentials, ImportedProfile, Profile, Protocol, Secret, UserId};
 use base64::{
     Engine,
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
@@ -9,7 +9,6 @@ use serde_json::Value;
 use std::num::NonZeroU16;
 use thiserror::Error;
 use url::{Host, Url};
-use uuid::Uuid;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ImportError {
@@ -70,10 +69,8 @@ pub(crate) fn decode(s: &str) -> Result<String> {
     Ok(value.into_owned())
 }
 
-fn uuid(s: &str) -> Result<Secret<Uuid>> {
-    Uuid::parse_str(s)
-        .map(Secret::new)
-        .map_err(|_| E::Credentials)
+fn uuid(s: &str) -> Result<Secret<UserId>> {
+    s.parse().map(Secret::new).map_err(|_| E::Credentials)
 }
 fn password(s: &str) -> Result<Secret<String>> {
     if s.is_empty() {

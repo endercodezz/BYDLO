@@ -194,17 +194,17 @@ fn credentials(engine: Engine, input: &ImportedProfile) -> Result<(Kind, Value)>
         (Protocol::Vless, Credentials::Uuid(id)) => (
             Kind::Vless,
             if sing {
-                json!({"uuid":id.expose()})
+                json!({"uuid":id.expose().to_string()})
             } else {
-                json!({"id":id.expose(),"encryption":"none"})
+                json!({"id":id.expose().to_string(),"encryption":"none"})
             },
         ),
         (Protocol::Vmess { alter_id, cipher }, Credentials::Uuid(id)) => (
             Kind::Vmess,
             if sing {
-                json!({"uuid":id.expose(),"alter_id":alter_id,"security":cipher.as_deref().unwrap_or("auto")})
+                json!({"uuid":id.expose().to_string(),"alter_id":alter_id,"security":cipher.as_deref().unwrap_or("auto")})
             } else {
-                json!({"id":id.expose(),"alterId":alter_id,"security":cipher.as_deref().unwrap_or("auto")})
+                json!({"id":id.expose().to_string(),"alterId":alter_id,"security":cipher.as_deref().unwrap_or("auto")})
             },
         ),
         (Protocol::Trojan, Credentials::Password(password)) => {
@@ -219,7 +219,7 @@ fn credentials(engine: Engine, input: &ImportedProfile) -> Result<(Kind, Value)>
         }
         (Protocol::Tuic, Credentials::Tuic { uuid, password }) => (
             Kind::Tuic,
-            json!({"uuid":uuid.expose(),"password":password.expose()}),
+            json!({"uuid":uuid.expose().to_string(),"password":password.expose()}),
         ),
         _ => return Err(Error::Credentials),
     })

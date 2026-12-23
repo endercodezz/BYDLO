@@ -75,12 +75,12 @@ impl<K: KeyStore> Vault<K> {
         let bytes = fs::read(&self.path).map_err(|_| VaultError::Io)?;
         Self::decrypt(&self.cipher(false)?, &bytes).map(Secret::new)
     }
-    pub fn write(&self, data: &Secret<impl AsRef<[u8]>>) -> Result<(), VaultError> {
+    pub fn write(&self, data: &Secret<impl AsRef<[u8]> + Zeroize>) -> Result<(), VaultError> {
         let _lock = crate::storage::writer_lock(self.path.parent().ok_or(VaultError::Io)?)
             .map_err(|_| VaultError::Io)?;
         self.write_locked(data)
     }
-    fn write_locked(&self, data: &Secret<impl AsRef<[u8]>>) -> Result<(), VaultError> {
+    fn write_locked(&self, data: &Secret<impl AsRef<[u8]> + Zeroize>) -> Result<(), VaultError> {
         let old = match fs::read(&self.path) {
             Ok(bytes) => Some(bytes),
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
@@ -436,8 +436,7 @@ impl<K: KeyStore> Vault<K> {
     }
 
     fn save_records(&self, data: &Profiles) -> Result<(), VaultError> {
-        let mut bytes = Zeroizing::new(Vec::new());
-        serde_json::to_writer(&mut *bytes, data).map_err(|_| VaultError::Invalid)?;
+        let bytes = bydlo_core::secret_json::to_vec(data).map_err(|_| VaultError::Invalid)?;
         self.write_locked(&Secret::new(bytes))
     }
 

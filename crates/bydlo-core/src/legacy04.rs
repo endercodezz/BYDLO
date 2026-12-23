@@ -16,6 +16,7 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use thiserror::Error;
 use uuid::Uuid;
+use zeroize::{Zeroize, Zeroizing};
 
 /// The newest `profiles.json` schema 0.4 wrote.
 pub const DOCUMENT_VERSION: i64 = 1;
@@ -132,8 +133,11 @@ const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
-fn enc(text: &str) -> String {
-    utf8_percent_encode(text, COMPONENT).to_string()
+/// The text can be a credential, so the buffer has room for the longest escape and is zeroized.
+fn enc(text: &str) -> Zeroizing<String> {
+    let mut out = Zeroizing::new(String::with_capacity(text.len() * 3));
+    out.extend(utf8_percent_encode(text, COMPONENT));
+    out
 }
 
 /// Case-insensitive lookup, as in 0.4.
@@ -178,7 +182,7 @@ impl LegacyProfile {
         pairs.dedup_by(|a, b| a.0.eq_ignore_ascii_case(&b.0));
         pairs
             .iter()
-            .map(|(k, v)| format!("{}={}", enc(k), enc(v)))
+            .map(|(k, v)| format!("{}={}", *enc(k), *enc(v)))
             .collect::<Vec<_>>()
             .join("&")
     }
@@ -188,7 +192,7 @@ impl LegacyProfile {
         if name.is_empty() {
             String::new()
         } else {
-            format!("#{}", enc(name))
+            format!("#{}", *enc(name))
         }
     }
 
@@ -217,8 +221,12 @@ impl LegacyProfile {
         if let Some(aid) = get(&self.options, "aid").and_then(|a| a.parse::<u32>().ok()) {
             json.insert("aid".into(), aid.into());
         }
-        let text = serde_json::to_string(&json).map_err(|_| SkipReason::Invalid)?;
-        Ok(format!("vmess://{}", STANDARD.encode(text)))
+        let text = crate::secret_json::to_vec(&json);
+        if let Some(serde_json::Value::String(id)) = json.get_mut("id") {
+            id.zeroize();
+        }
+        let encoded = Zeroizing::new(STANDARD.encode(&*text.map_err(|_| SkipReason::Invalid)?));
+        Ok(format!("vmess://{}", *encoded))
     }
 
     /// The equivalent share link. It contains credentials.
@@ -232,49 +240,50 @@ impl LegacyProfile {
             "Vmess" => self.vmess_link(secrets)?,
             "Vless" => format!(
                 "vless://{}@{}?{}{}",
-                enc(secret("uuid")?),
+                *enc(secret("uuid")?),
                 endpoint?,
                 self.query(&[]),
                 self.fragment()
             ),
             "Trojan" => format!(
                 "trojan://{}@{}?{}{}",
-                enc(secret("password")?),
+                *enc(secret("password")?),
                 endpoint?,
                 self.query(&[]),
                 self.fragment()
             ),
             "Shadowsocks" => {
                 let method = get(&self.options, "method").ok_or(SkipReason::Invalid)?;
-                let user = format!("{method}:{}", secret("password")?);
+                let user = Zeroizing::new(format!("{method}:{}", secret("password")?));
                 format!(
                     "ss://{}@{}?{}{}",
-                    enc(&user),
+                    *enc(&user),
                     endpoint?,
                     self.query(&["method"]),
                     self.fragment()
                 )
             }
             "Hysteria2" => {
-                let mut query = self.query(&[]);
+                let mut query = Zeroizing::new(self.query(&[]));
                 if let Some(obfs) = get(secrets, "obfs-password") {
                     if !query.is_empty() {
                         query.push('&');
                     }
-                    query.push_str(&format!("obfs-password={}", enc(obfs)));
+                    let obfs = Zeroizing::new(format!("obfs-password={}", *enc(obfs)));
+                    query = Zeroizing::new([query.as_str(), &obfs].concat());
                 }
                 format!(
                     "hysteria2://{}@{}?{}{}",
-                    enc(secret("password")?),
+                    *enc(secret("password")?),
                     endpoint?,
-                    query,
+                    *query,
                     self.fragment()
                 )
             }
             "Tuic" => format!(
                 "tuic://{}:{}@{}?{}{}",
-                enc(secret("uuid")?),
-                enc(secret("password")?),
+                *enc(secret("uuid")?),
+                *enc(secret("password")?),
                 endpoint?,
                 self.query(&[]),
                 self.fragment()
@@ -288,12 +297,15 @@ impl LegacyProfile {
                     _ => "http",
                 };
                 let user = match (get(&self.options, "username"), get(secrets, "password")) {
-                    (Some(user), Some(password)) => format!("{}:{}@", enc(user), enc(password)),
-                    (None, None) => String::new(),
+                    (Some(user), Some(password)) => {
+                        Zeroizing::new(format!("{}:{}@", *enc(user), *enc(password)))
+                    }
+                    (None, None) => Zeroizing::new(String::new()),
                     _ => return Err(SkipReason::Secrets),
                 };
                 format!(
-                    "{scheme}://{user}{}?{}{}",
+                    "{scheme}://{}{}?{}{}",
+                    *user,
                     endpoint?,
                     self.query(&["username", "security", "tls"]),
                     self.fragment()

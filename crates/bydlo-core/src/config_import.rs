@@ -2,11 +2,10 @@
 use crate::{
     engine::Engine,
     import::host,
-    profile::{Credentials, ImportedProfile, Profile, Protocol, Secret},
+    profile::{Credentials, ImportedProfile, Profile, Protocol, Secret, UserId},
 };
 use serde_json::Value;
 use thiserror::Error;
-use uuid::Uuid;
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
@@ -114,7 +113,7 @@ fn proxy(p: &Value) -> Option<(ImportedProfile, bool)> {
     let transport = text("network");
     let (protocol, credentials) = match ty.as_str() {
         "vless" | "vmess" => {
-            let id = Uuid::parse_str(&text("uuid")?).ok()?;
+            let id: UserId = text("uuid")?.parse().ok()?;
             let protocol = if ty == "vless" {
                 Protocol::Vless
             } else {
@@ -143,7 +142,7 @@ fn proxy(p: &Value) -> Option<(ImportedProfile, bool)> {
         "tuic" => (
             Protocol::Tuic,
             Credentials::Tuic {
-                uuid: Secret::new(Uuid::parse_str(&text("uuid")?).ok()?),
+                uuid: Secret::new(text("uuid")?.parse().ok()?),
                 password: Secret::new(text("password")?),
             },
         ),

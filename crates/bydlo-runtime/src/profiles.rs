@@ -133,10 +133,10 @@ pub(crate) fn clone_profile(p: &ImportedProfile) -> ImportedProfile {
                 username: s(username),
                 password: s(password),
             },
-            Credentials::Uuid(id) => Credentials::Uuid(Secret::new(*id.expose())),
+            Credentials::Uuid(id) => Credentials::Uuid(Secret::new(id.expose().clone())),
             Credentials::Password(v) => Credentials::Password(s(v)),
             Credentials::Tuic { uuid, password } => Credentials::Tuic {
-                uuid: Secret::new(*uuid.expose()),
+                uuid: Secret::new(uuid.expose().clone()),
                 password: s(password),
             },
             Credentials::OpenVpn(v) => Credentials::OpenVpn(s(v)),

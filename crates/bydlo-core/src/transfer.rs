@@ -277,7 +277,7 @@ pub fn seal(
         profiles: contents.profiles.iter().map(Entry::new).collect(),
         appearance: contents.appearance.clone(),
     };
-    let json = Zeroizing::new(serde_json::to_vec(&body).map_err(|_| Error::Damaged)?);
+    let json = crate::secret_json::to_vec(&body).map_err(|_| Error::Damaged)?;
     drop(body);
     let aad = header(cost, &salt, &nonce);
     let sealed = cipher(password, cost, &salt)?
