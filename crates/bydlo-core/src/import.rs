@@ -5,7 +5,8 @@ use base64::{
     engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD},
 };
 use percent_encoding::percent_decode_str;
-use serde_json::Value;
+use serde::de::{Deserialize, Deserializer, Error as _, MapAccess, Visitor};
+use serde_json::{Map, Value};
 use std::num::NonZeroU16;
 use thiserror::Error;
 use url::{Host, Url};
@@ -92,9 +93,37 @@ pub(crate) fn host(s: &str) -> Result<String> {
     }
 }
 
+/// The object of a VMess link. `Value` keeps only the last of repeated keys, so a second
+/// `tls` or `add` could silently change the connection. Here a repeated key is an error.
+struct VmessFields(Map<String, Value>);
+
+impl<'de> Deserialize<'de> for VmessFields {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct Fields;
+        impl<'de> Visitor<'de> for Fields {
+            type Value = VmessFields;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> std::result::Result<VmessFields, A::Error> {
+                let mut fields = Map::new();
+                while let Some((key, value)) = map.next_entry::<String, Value>()? {
+                    if fields.insert(key, value).is_some() {
+                        return Err(A::Error::custom("repeated key"));
+                    }
+                }
+                Ok(VmessFields(fields))
+            }
+        }
+        deserializer.deserialize_map(Fields)
+    }
+}
+
 fn vmess(body: &str) -> Result<ImportedProfile> {
-    let json: Value = serde_json::from_str(&base64(body)?).map_err(|_| E::Json)?;
-    let fields = json.as_object().ok_or(E::Json)?;
+    let VmessFields(fields) = serde_json::from_str(&base64(body)?).map_err(|_| E::Json)?;
     let string = |key: &str| {
         fields
             .get(key)
