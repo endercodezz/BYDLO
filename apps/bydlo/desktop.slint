@@ -474,7 +474,7 @@ export component Desktop inherits Window {
     in-out property <bool> auto-update;
     changed loading => { if root.loading { root.editing = -1; root.sharing = -1; } }
     // An open sheet refers to a row of the previous list.
-    changed profiles => { root.editing = -1; root.sharing = -1; }
+    changed profiles => { root.editing = -1; root.sharing = -1; root.feed = 0; root.confirm-feed = false; }
     /// Row whose link the user wants to share (#778). The sheet warns before it shows anything.
     in-out property <int> sharing: -1;
     in-out property <bool> share-picture;
@@ -658,7 +658,12 @@ export component Desktop inherits Window {
     callback import-source(int);
     callback subscription(int, bool, string, string);
     in property <[string]> subscription-names;
-    private property <bool> subscriptions-open;
+    /// Servers of each subscription, for the question before its removal.
+    in property <[int]> subscription-sizes;
+    in-out property <bool> subscriptions-open;
+    private property <int> feed;
+    private property <bool> confirm-feed;
+    changed subscriptions-open => { root.feed = 0; root.confirm-feed = false; }
     out property <bool> can-manage-subscriptions: !mock && !safe && !loading
         && !transfer-busy && phase == Phase.idle && storage-state == StorageState.ready;
     callback quit();
@@ -1968,34 +1973,59 @@ export component Desktop inherits Window {
             border-color: root.line; border-width: 1px; border-radius: 8px;
             subscriptions := VerticalLayout {
                 padding: 18px; spacing: 10px;
-                Text { text: @tr("Subscription by URL"); color: root.ink; font-size: 16px; font-weight: 600; }
-                if root.subscription-names.length > 0 : VerticalLayout {
-                    spacing: 6px;
-                    saved := ComboBox { model: root.subscription-names; current-index: 0; }
+                Text {
+                    text: root.confirm-feed ? @tr("Remove subscription?") : @tr("Subscription by URL");
+                    color: root.ink; font-size: 16px; font-weight: 600;
+                }
+                if root.confirm-feed && root.feed < root.subscription-names.length : VerticalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: @tr("“{0}”, its saved URL and its servers ({1}) will be removed from this device. BYDLO cannot show the URL again.",
+                            root.subscription-names[root.feed], root.subscription-sizes[root.feed]);
+                        color: root.ink; wrap: word-wrap;
+                    }
                     HorizontalLayout {
                         spacing: 8px;
                         Action {
-                            label: @tr("Refresh"); ink: root.highlight; outlined: true;
-                            activate => { root.subscription(saved.current-index, false, "", ""); root.subscriptions-open = false; }
+                            label: @tr("Dialog" => "Cancel"); ink: root.ink;
+                            activate => { root.confirm-feed = false; }
                         }
                         Action {
-                            label: @tr("Remove with servers"); ink: root.ink;
-                            activate => { root.subscription(saved.current-index, true, "", ""); root.subscriptions-open = false; }
+                            label: @tr("Remove"); ink: root.danger; outlined: true;
+                            activate => { root.subscription(root.feed, true, "", ""); root.subscriptions-open = false; }
                         }
                     }
                 }
-                feed-name := LineEdit { placeholder-text: @tr("New subscription name"); }
-                address := LineEdit { placeholder-text: @tr("HTTPS URL"); input-type: InputType.password; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Action {
-                        label: @tr("Dialog" => "Cancel"); ink: root.ink;
-                        activate => { root.subscriptions-open = false; }
+                if !root.confirm-feed : VerticalLayout {
+                    spacing: 10px;
+                    if root.subscription-names.length > 0 : VerticalLayout {
+                        spacing: 6px;
+                        ComboBox { model: root.subscription-names; current-index <=> root.feed; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Action {
+                                label: @tr("Refresh"); ink: root.highlight; outlined: true;
+                                activate => { root.subscription(root.feed, false, "", ""); root.subscriptions-open = false; }
+                            }
+                            Action {
+                                label: @tr("Remove with servers…"); ink: root.danger;
+                                activate => { root.confirm-feed = true; }
+                            }
+                        }
                     }
-                    Action {
-                        label: @tr("Add"); ink: root.highlight; outlined: true;
-                        enabled: feed-name.text != "" && address.text != "";
-                        activate => { root.subscription(-1, false, feed-name.text, address.text); root.subscriptions-open = false; }
+                    feed-name := LineEdit { placeholder-text: @tr("New subscription name"); }
+                    address := LineEdit { placeholder-text: @tr("HTTPS URL"); input-type: InputType.password; }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Action {
+                            label: @tr("Dialog" => "Cancel"); ink: root.ink;
+                            activate => { root.subscriptions-open = false; }
+                        }
+                        Action {
+                            label: @tr("Add"); ink: root.highlight; outlined: true;
+                            enabled: feed-name.text != "" && address.text != "";
+                            activate => { root.subscription(-1, false, feed-name.text, address.text); root.subscriptions-open = false; }
+                        }
                     }
                 }
             }

@@ -1164,8 +1164,16 @@ msgid "Refresh"
 msgstr "Обновить"
 
 msgctxt "Desktop"
-msgid "Remove with servers"
-msgstr "Удалить с серверами"
+msgid "Remove with servers…"
+msgstr "Удалить с серверами…"
+
+msgctxt "Desktop"
+msgid "Remove subscription?"
+msgstr "Удалить подписку?"
+
+msgctxt "Desktop"
+msgid "“{0}”, its saved URL and its servers ({1}) will be removed from this device. BYDLO cannot show the URL again."
+msgstr "«{0}», её сохранённая ссылка и серверы ({1}) будут удалены с этого устройства. Показать ссылку ещё раз BYDLO не сможет."
 
 msgctxt "Desktop"
 msgid "Add"

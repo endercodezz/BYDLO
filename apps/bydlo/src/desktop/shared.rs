@@ -779,6 +779,11 @@ impl Desktop {
             .subscription_names()
             .map(slint::SharedString::from)
             .collect::<Vec<_>>();
+        let sizes = profiles
+            .subscription_sizes()
+            .map(|size| size as i32)
+            .collect::<Vec<_>>();
+        self.set_subscription_sizes(Rc::new(slint::VecModel::from(sizes)).into());
         self.set_subscription_names(Rc::new(slint::VecModel::from(names)).into());
         let rows = profiles
             .labels()

@@ -81,6 +81,83 @@ fn click(ui: &Desktop, x: f32, y: f32) {
         .dispatch_event(WindowEvent::PointerReleased { position, button });
 }
 
+/// Activate a button as assistive technology does.
+fn press(ui: &Desktop, label: &str) {
+    use i_slint_backend_testing::{AccessibleRole, ElementQuery};
+    ElementQuery::from_root(ui)
+        .match_accessible_role(AccessibleRole::Button)
+        .match_accessible_label(label)
+        .find_first()
+        .unwrap_or_else(|| panic!("no button “{label}”"))
+        .invoke_accessible_default_action();
+    // Run the change handlers of the new state.
+    slint::platform::update_timers_and_animations();
+}
+
+fn shows(ui: &Desktop, text: &str) -> bool {
+    i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, text)
+        .next()
+        .is_some()
+}
+
+/// #926: a subscription is removed only after a question with its name and size.
+fn removing_a_subscription_needs_consent(ui: &Desktop) {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = calls.clone();
+    ui.on_subscription(move |index, remove, _, _| log.borrow_mut().push((index, remove)));
+    let names = ["Работа", "Дом"].map(slint::SharedString::from).to_vec();
+    ui.set_subscription_names(Rc::new(slint::VecModel::from(names)).into());
+    ui.set_subscription_sizes(Rc::new(slint::VecModel::from(vec![12, 3])).into());
+    for (language, remove, question, cancel, confirm) in [
+        (
+            Language::Ru,
+            "Удалить с серверами…",
+            "«Работа», её сохранённая ссылка и серверы (12) будут удалены с этого устройства. \
+             Показать ссылку ещё раз BYDLO не сможет.",
+            "Отмена",
+            "Удалить",
+        ),
+        (
+            Language::En,
+            "Remove with servers…",
+            "“Работа”, its saved URL and its servers (12) will be removed from this device. \
+             BYDLO cannot show the URL again.",
+            "Cancel",
+            "Remove",
+        ),
+    ] {
+        ui.invoke_select_language(language);
+        ui.set_subscriptions_open(true);
+        slint::platform::update_timers_and_animations();
+        press(ui, remove);
+        assert!(shows(ui, question));
+        assert!(calls.borrow().is_empty());
+        if language == Language::Ru {
+            snapshot(ui, 49, 380., 640.);
+        }
+        // Back to the list, which is still open.
+        press(ui, cancel);
+        assert!(ui.get_subscriptions_open() && !shows(ui, question));
+        assert!(calls.borrow().is_empty());
+        press(ui, remove);
+        press(ui, confirm);
+        assert!(!ui.get_subscriptions_open());
+        assert_eq!(calls.take(), [(0, true)]);
+    }
+    // A changed list withdraws the question: its row may belong to another subscription.
+    ui.invoke_select_language(Language::Ru);
+    ui.set_subscriptions_open(true);
+    slint::platform::update_timers_and_animations();
+    press(ui, "Удалить с серверами…");
+    ui.set_profiles(Default::default());
+    slint::platform::update_timers_and_animations();
+    assert!(!shows(ui, "Удалить подписку?") && ui.get_subscriptions_open());
+    ui.set_subscriptions_open(false);
+    ui.set_subscription_names(Default::default());
+    ui.set_subscription_sizes(Default::default());
+    slint::platform::update_timers_and_animations();
+}
+
 #[test]
 fn mock_desktop_session() {
     use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
@@ -589,6 +666,8 @@ fn mock_desktop_session() {
     ui.set_notice(Notice::None);
     assert!(!ui.menu().enabled);
     snapshot(&ui, 11, 380., 580.);
+    ui.show_profiles(&vpn.profiles, 0);
+    removing_a_subscription_needs_consent(&ui);
     ui.show_profiles(&vpn.profiles, 0);
     for _ in 0..25 {
         vpn.toggle(&ui, policy, &store);
