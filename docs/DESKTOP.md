@@ -314,4 +314,4 @@ Clash API со случайным ключом на каждый запуск, �
 3. Замените в `docs/images/` и `docs/images/en/` только те файлы, которые там уже есть.
 
 `desktop-6.png`, `desktop-7.png` и `desktop-8.png` обновляйте на обоих языках: русские показаны в `README.md`,
-английские — в `README.en.md` и `README.fr.md`.
+английские — в `README.en.md`.

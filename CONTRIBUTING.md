@@ -1,4 +1,4 @@
-<p align="center"><a href="CONTRIBUTING.md">Русский</a> · <a href="CONTRIBUTING.en.md">English</a> · <a href="CONTRIBUTING.fr.md">Français</a></p>
+<p align="center"><a href="CONTRIBUTING.md">Русский</a> · <a href="CONTRIBUTING.en.md">English</a></p>
 
 # Как помочь BYDLO
 
