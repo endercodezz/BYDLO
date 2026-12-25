@@ -11,7 +11,7 @@ use thiserror::Error;
 pub mod limits;
 
 /// Protocol version. Bumped on every incompatible message change; app and helper must match.
-pub const PROTOCOL_VERSION: u32 = 5;
+pub const PROTOCOL_VERSION: u32 = 6;
 /// Largest accepted frame body. Generated configs and Zapret lists fit well below it.
 pub const MAX_FRAME: usize = 1024 * 1024;
 
@@ -116,6 +116,8 @@ pub enum Refusal {
     Driver,
     #[error("the recovery journal is damaged")]
     Journal,
+    #[error("strict reverse path filtering on the Linux uplink")]
+    StrictReversePath,
     #[error("operation failed")]
     Failed,
 }

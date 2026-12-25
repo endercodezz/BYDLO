@@ -368,7 +368,7 @@ async fn device_case(
     client: Kind,
 ) -> Result<(), String> {
     let mut engine = engines::session(policy);
-    engine
+    let started = engine
         .start(&Connection {
             data,
             profile,
@@ -377,8 +377,14 @@ async fn device_case(
             selection: Some(client),
             own: engines::Own::default(),
         })
-        .await
-        .map_err(|e| format!("client start: {e}"))?;
+        .await;
+    if std::env::var_os("BYDLO_E2E_STRICT").is_some() {
+        return match started {
+            Err(engines::Error::StrictReversePath) => Ok(()),
+            other => Err(format!("expected strict rp_filter refusal, got {other:?}")),
+        };
+    }
+    started.map_err(|e| format!("client start: {e}"))?;
     let mut seen = Err("no attempt".to_string());
     for _ in 0..30 {
         seen = seen_as().await;

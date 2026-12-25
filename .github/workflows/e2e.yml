@@ -210,11 +210,19 @@ jobs:
             ip -4 route show table all; ip -6 route show table all
             ip -o link | awk -F': ' '{print \$2}'
             cat /etc/resolv.conf
+            cat /proc/sys/net/ipv4/conf/{all,veth-c}/rp_filter
           }
-          snapshot > /run/bydlo-e2e/before
+          # Only the disposable client namespace. The helper never writes these settings.
+          sysctl -qw net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.veth-c.rp_filter=1
+          snapshot > /run/bydlo-e2e/strict
           $opt/bydlo-helper serve --owner $uid &
           helper=\$!
           for _ in \$(seq 50); do [ -S /run/bydlo-helper.sock ] && break; sleep 0.2; done
+          $as_runner BYDLO_E2E_LEVEL=2 BYDLO_E2E_STRICT=1 BYDLO_DATA_DIR=$RUNNER_TEMP/bydlo-strict "$E2E_BIN"
+          snapshot > /run/bydlo-e2e/refused
+          diff -u /run/bydlo-e2e/strict /run/bydlo-e2e/refused
+          sysctl -qw net.ipv4.conf.all.rp_filter=2 net.ipv4.conf.veth-c.rp_filter=2
+          snapshot > /run/bydlo-e2e/before
           status=0
           $as_runner BYDLO_E2E_LEVEL=2 BYDLO_DATA_DIR=$RUNNER_TEMP/bydlo-device "$E2E_BIN" || status=\$?
           snapshot > /run/bydlo-e2e/after

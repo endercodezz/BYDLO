@@ -89,6 +89,9 @@ pub trait Launcher {
     /// Version of the verified component the helper would start, if it is installed.
     fn version(engine: TunEngine) -> Option<String>;
     fn environment() -> Environment;
+    fn check_uplink() -> Result<(), Refusal> {
+        Ok(())
+    }
     /// Start the engine that creates `link`. Return any negotiated network settings.
     fn spawn(
         &mut self,
@@ -314,6 +317,7 @@ impl<H: Host> Platform for Linux<H> {
         version: &str,
         config: &Config,
     ) -> Result<Vec<Snapshot>, Refusal> {
+        H::check_uplink()?;
         if H::version(engine).ok_or(Refusal::Component)? != version {
             return Err(Refusal::VersionMismatch);
         }
@@ -529,8 +533,14 @@ mod tests {
                 let link = world.child.clone().unwrap();
                 assert!(link.starts_with("bydlo"));
                 assert_eq!(world.net.addresses.len(), 1);
-                assert_eq!(world.net.routes.len(), 2);
-                assert_eq!(world.net.rules.len(), 2);
+                let openvpn = engine == TunEngine::OpenVpn;
+                assert_eq!(world.net.routes.len(), if openvpn { 3 } else { 2 });
+                assert_eq!(world.net.rules.len(), if openvpn { 4 } else { 2 });
+                if openvpn {
+                    assert!(world.net.routes.iter().any(|route| route.link == link
+                        && route.destination.addr == IpAddr::from([0u16; 8])
+                        && route.destination.prefix == 0));
+                }
                 assert_eq!(world.net.rules[1].not_fwmark, Some(POLICY.mark));
                 assert_eq!(world.net.dns[0].1.servers, [IpAddr::from([10, 8, 0, 1])]);
                 if engine == TunEngine::AmneziaWg {
@@ -554,7 +564,8 @@ mod tests {
     #[test]
     fn failed_native_handshake_and_every_lost_ack_roll_back() {
         for engine in NATIVE {
-            for fail in 0..=6 {
+            let changes = if engine == TunEngine::OpenVpn { 9 } else { 6 };
+            for fail in 0..=changes {
                 let host = FakeHost::default();
                 {
                     let mut world = host.0.borrow_mut();

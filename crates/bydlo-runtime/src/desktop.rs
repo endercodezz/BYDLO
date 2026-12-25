@@ -102,6 +102,12 @@ impl Profiles {
             &prefs,
             crate::recovery::system_proxy_available(),
         );
+        let split_openvpn = match &profile.credentials {
+            bydlo_core::profile::Credentials::OpenVpn(text) => {
+                bydlo_core::openvpn::parse(text.expose()).is_ok_and(|config| config.split_routes())
+            }
+            _ => false,
+        };
         let proxy = options.system_proxy;
         let (stop, shutdown) = oneshot::channel();
         let (first_start, connected) = oneshot::channel();
@@ -147,6 +153,7 @@ impl Profiles {
             .await
         });
         Some(Session {
+            split_openvpn,
             events,
             meter,
             stop: Some(stop),
@@ -196,6 +203,7 @@ impl Options {
 
 #[derive(Debug)]
 pub struct Session {
+    pub split_openvpn: bool,
     events: tokio::sync::broadcast::Receiver<bydlo_core::redaction::Event>,
     meter: watch::Receiver<crate::network::counters::Meter>,
     stop: Option<oneshot::Sender<()>>,
@@ -456,6 +464,7 @@ mod tests {
         let (stop, _shutdown) = oneshot::channel();
         let (first_start, connected) = oneshot::channel();
         let mut session = Session {
+            split_openvpn: false,
             events: tokio::sync::broadcast::channel(1).1,
             stop: Some(stop),
             connected,
