@@ -11,7 +11,7 @@ use thiserror::Error;
 pub mod limits;
 
 /// Protocol version. Bumped on every incompatible message change; app and helper must match.
-pub const PROTOCOL_VERSION: u32 = 4;
+pub const PROTOCOL_VERSION: u32 = 5;
 /// Largest accepted frame body. Generated configs and Zapret lists fit well below it.
 pub const MAX_FRAME: usize = 1024 * 1024;
 
@@ -85,6 +85,9 @@ pub enum Request {
     StopZapret {},
     /// Roll back unfinished helper sessions from the journal.
     RestoreNetwork {},
+    /// Put a journal that the helper cannot read aside and start a new one, after explicit
+    /// consent in the app. A copy of the file stays in the helper's state directory.
+    ArchiveJournal {},
 }
 
 /// Why the helper refused or failed a request. Never carries user data.
@@ -111,6 +114,8 @@ pub enum Refusal {
     Unsupported,
     #[error("the engine driver is not installed")]
     Driver,
+    #[error("the recovery journal is damaged")]
+    Journal,
     #[error("operation failed")]
     Failed,
 }
@@ -123,6 +128,8 @@ pub enum Activity {
     Proxy,
     Zapret,
     Recovering,
+    /// The rollback journal cannot be read. Nothing starts until [`Request::ArchiveJournal`].
+    JournalDamaged,
     /// Another operation is running; its result is not known yet.
     Working,
 }

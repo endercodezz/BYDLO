@@ -32,14 +32,12 @@ pub(super) fn open(policy: SafetyPolicy) -> io::Result<Session<Zapret>> {
         .map_err(io::Error::other)?;
     let exe = std::env::current_exe()?;
     let dir = exe.parent().ok_or(io::ErrorKind::InvalidInput)?.to_owned();
-    let mut backend = Zapret {
+    let backend = Zapret {
         state: dir.join("helper-state"),
         dir,
         staged: None,
         child: None,
     };
-    // A failure keeps the marker; the next prepare retries before anything else.
-    let _ = backend.recover();
     Ok(Session::new(backend, policy))
 }
 
@@ -128,27 +126,6 @@ impl Zapret {
         self.state.join(MARKER)
     }
 
-    /// Finish a session that a crashed helper left behind.
-    fn recover(&mut self) -> io::Result<()> {
-        let bytes = match fs::read(self.marker()) {
-            Ok(bytes) => bytes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        let marker: Marker = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-        if marker.version != 1 || !valid_name(&marker.dir) {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
-        let dir = self.state.join(&marker.dir);
-        if dir.exists() {
-            if marker.driver_absent {
-                unload_owned(&dir)?;
-            }
-            remove_tree(&dir)?;
-        }
-        fs::remove_file(self.marker())
-    }
-
     fn stage(&self, dir: &Path, plan: &Plan) -> io::Result<Staged> {
         let zapret = Package::current(Id::Zapret2).map_err(io::Error::other)?;
         let flowseal = Package::current(Id::FlowsealZapret).map_err(io::Error::other)?;
@@ -201,6 +178,27 @@ fn remove_tree(dir: &Path) -> io::Result<()> {
 
 impl Backend for Zapret {
     type Failure = io::Error;
+
+    /// Finish a session that a crashed helper left behind.
+    fn recover(&mut self) -> io::Result<()> {
+        let bytes = match fs::read(self.marker()) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let marker: Marker = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        if marker.version != 1 || !valid_name(&marker.dir) {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let dir = self.state.join(&marker.dir);
+        if dir.exists() {
+            if marker.driver_absent {
+                unload_owned(&dir)?;
+            }
+            remove_tree(&dir)?;
+        }
+        fs::remove_file(self.marker())
+    }
 
     fn platform(&self) -> Platform {
         Platform::Windows

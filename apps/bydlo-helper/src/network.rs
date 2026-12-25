@@ -45,7 +45,7 @@ impl<B: Platform> Network<B> {
         policy
             .ensure_allowed(GuardedAction::PrivilegedOperation)
             .map_err(|_| Refusal::Safety)?;
-        let lease = Lease::open(dir, backend).map_err(|error| match error {
+        let lease = Lease::open_any(dir, backend).map_err(|error| match error {
             bydlo_runtime::recovery::Error::Active => Refusal::Busy,
             _ => Refusal::Failed,
         })?;
@@ -54,9 +54,17 @@ impl<B: Platform> Network<B> {
             activity: Activity::Recovering,
             policy,
         };
-        // A transient failure must leave RestoreNetwork available over IPC.
+        // A transient failure must leave RestoreNetwork available over IPC. A damaged
+        // journal is reported there too instead of stopping the service.
         let _ = network.recover();
         Ok(network)
+    }
+    fn idle(&self) -> Result<(), Refusal> {
+        match self.activity {
+            Activity::Idle => Ok(()),
+            Activity::JournalDamaged => Err(Refusal::Journal),
+            _ => Err(Refusal::Busy),
+        }
     }
     fn begin(&mut self, targets: Vec<B::Snapshot>, activity: Activity) -> Result<(), Refusal> {
         if targets.is_empty() {
@@ -77,6 +85,10 @@ impl<B: Platform> Network<B> {
         self.policy
             .ensure_allowed(GuardedAction::PrivilegedOperation)
             .map_err(|_| Refusal::Safety)?;
+        if self.lease.damaged() {
+            self.activity = Activity::JournalDamaged;
+            return Err(Refusal::Journal);
+        }
         self.activity = Activity::Recovering;
         let report = self.lease.restore().map_err(|_| Refusal::Failed)?;
         if !report.retry.is_empty() {
@@ -105,9 +117,7 @@ impl<B: Platform> Services for Network<B> {
         self.policy
             .ensure_allowed(GuardedAction::PrivilegedOperation)
             .map_err(|_| Refusal::Safety)?;
-        if self.activity != Activity::Idle {
-            return Err(Refusal::Busy);
-        }
+        self.idle()?;
         let targets = self.lease.backend().plan(engine, version, config)?;
         self.begin(targets, Activity::Tun)
     }
@@ -115,9 +125,7 @@ impl<B: Platform> Services for Network<B> {
         self.policy
             .ensure_allowed(GuardedAction::PrivilegedOperation)
             .map_err(|_| Refusal::Safety)?;
-        if self.activity != Activity::Idle {
-            return Err(Refusal::Busy);
-        }
+        self.idle()?;
         let targets = self.lease.backend().proxy(port)?;
         self.begin(targets, Activity::Proxy)
     }
@@ -137,9 +145,7 @@ impl<B: Platform> Services for Network<B> {
         self.policy
             .ensure_allowed(GuardedAction::PrivilegedOperation)
             .map_err(|_| Refusal::Safety)?;
-        if self.activity != Activity::Idle {
-            return Err(Refusal::Busy);
-        }
+        self.idle()?;
         let targets = B::plan_driver(engine)?;
         self.activity = Activity::Recovering;
         // A partial installation rolls back through the journal like a session.
@@ -159,6 +165,16 @@ impl<B: Platform> Services for Network<B> {
         if matches!(self.activity, Activity::Tun | Activity::Proxy) {
             return Err(Refusal::Busy);
         }
+        self.recover()
+    }
+    fn archive_journal(&mut self) -> Result<(), Refusal> {
+        self.policy
+            .ensure_allowed(GuardedAction::PrivilegedOperation)
+            .map_err(|_| Refusal::Safety)?;
+        if self.activity != Activity::JournalDamaged {
+            return Err(Refusal::NotRunning);
+        }
+        self.lease.archive_damaged().map_err(|_| Refusal::Failed)?;
         self.recover()
     }
     fn start_zapret(&mut self, _: &Settings) -> Result<(), Refusal> {

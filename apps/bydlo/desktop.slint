@@ -629,6 +629,8 @@ export component Desktop inherits Window {
     private property <bool> confirm-restore;
     callback restore-state();
     callback restore-network();
+    callback archive-journal();
+    private property <bool> confirm-journal;
     in property <RecoveryState> recovery-state;
     in property <[int]> recovery-restored;
     in property <[int]> recovery-skipped;
@@ -1695,6 +1697,30 @@ export component Desktop inherits Window {
                         if root.recovery-state == RecoveryState.active : Text { text: @tr("BYDLO is busy. Retry recovery later."); color: root.ink; wrap: word-wrap; }
                         if root.recovery-state == RecoveryState.failed : Text { text: @tr("Recovery failed. Nothing was lost: try again."); color: root.danger; wrap: word-wrap; }
                         if root.recovery-state == RecoveryState.invalid : Text { text: @tr("The recovery journal is damaged or from another version. It was kept unchanged."); color: root.danger; wrap: word-wrap; }
+                        if root.recovery-state == RecoveryState.invalid && !root.confirm-journal : Action {
+                            label: @tr("Start a new journal…"); ink: root.highlight; outlined: self.enabled;
+                            enabled: root.phase == Phase.idle;
+                            activate => { root.confirm-journal = true; }
+                        }
+                        if root.recovery-state == RecoveryState.invalid && root.confirm-journal : VerticalLayout {
+                            spacing: 8px;
+                            Text {
+                                text: @tr("BYDLO keeps a copy of the damaged file and starts a new journal. Network changes written only there will not be undone. If the network does not work afterwards, restart the computer.");
+                                color: root.ink; wrap: word-wrap; font-size: 13px;
+                            }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                Action {
+                                    label: @tr("Dialog" => "Cancel"); ink: root.ink;
+                                    activate => { root.confirm-journal = false; }
+                                }
+                                Action {
+                                    label: @tr("Start a new journal"); ink: root.highlight; outlined: self.enabled;
+                                    enabled: root.phase == Phase.idle;
+                                    activate => { root.confirm-journal = false; root.archive-journal(); }
+                                }
+                            }
+                        }
                         if root.recovery-state == RecoveryState.disabled : Text { text: @tr("Recovery is disabled in this mode."); color: root.muted; wrap: word-wrap; }
                         if root.recovery-restored.length > 0 : Text { text: @tr("Restored: {}", root.resource-names(root.recovery-restored)); color: root.ink; wrap: word-wrap; }
                         if root.recovery-skipped.length > 0 : Text { text: @tr("Kept, changed after BYDLO: {}", root.resource-names(root.recovery-skipped)); color: root.ink; wrap: word-wrap; }

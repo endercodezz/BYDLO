@@ -884,6 +884,18 @@ msgid "The recovery journal is damaged or from another version. It was kept unch
 msgstr "Журнал восстановления повреждён или от другой версии. Он сохранён без изменений."
 
 msgctxt "Desktop"
+msgid "Start a new journal…"
+msgstr "Начать новый журнал…"
+
+msgctxt "Desktop"
+msgid "BYDLO keeps a copy of the damaged file and starts a new journal. Network changes written only there will not be undone. If the network does not work afterwards, restart the computer."
+msgstr "BYDLO сохранит копию повреждённого файла и начнёт новый журнал. Изменения сети, записанные только в нём, отменены не будут. Если после этого сеть не работает, перезагрузите компьютер."
+
+msgctxt "Desktop"
+msgid "Start a new journal"
+msgstr "Начать новый журнал"
+
+msgctxt "Desktop"
 msgid "Recovery is disabled in this mode."
 msgstr "В этом режиме восстановление отключено."
 

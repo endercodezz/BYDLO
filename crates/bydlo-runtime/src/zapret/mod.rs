@@ -43,6 +43,11 @@ pub trait Backend {
     fn alive(&self) -> bool {
         true
     }
+    /// Finish a session that a crashed helper left behind, before any new one. On error keep
+    /// its record for a retry.
+    fn recover(&mut self) -> Result<(), Self::Failure> {
+        Ok(())
+    }
     /// Reserve an exclusive session, verify the managed component, stage the
     /// private lists and record whether WinDivert already exists. On error
     /// leave no session. Never accept a custom executable for this operation.
@@ -88,6 +93,16 @@ impl<B: Backend> Session<B> {
             stage: Stage::Idle,
             driver: Driver::NotApplicable,
         }
+    }
+
+    /// Call once at startup, then again after [`Error::Cleanup`].
+    pub fn recover(&mut self) -> Result<(), Error> {
+        self.policy
+            .ensure_allowed(GuardedAction::PrivilegedOperation)?;
+        if self.active() {
+            return Err(Error::Busy);
+        }
+        self.backend.recover().map_err(|_| Error::Cleanup)
     }
 
     /// True until a stop finished every cleanup step.

@@ -54,6 +54,8 @@ pub enum Error {
     CustomTun,
     #[error("system proxy unavailable or recovery pending")]
     Proxy,
+    #[error("the helper cannot read its recovery journal")]
+    Journal,
     #[error("incompatible system proxy settings")]
     ProxyUnsupported,
     #[error("engine process failed")]

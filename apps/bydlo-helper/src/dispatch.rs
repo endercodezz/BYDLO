@@ -35,6 +35,9 @@ pub trait Services {
     fn start_zapret(&mut self, settings: &Settings) -> Result<(), Refusal>;
     fn stop_zapret(&mut self) -> Result<(), Refusal>;
     fn restore_network(&mut self) -> Result<(), Refusal>;
+    fn archive_journal(&mut self) -> Result<(), Refusal> {
+        Err(Refusal::Unsupported)
+    }
 }
 
 /// Refuse operations on platforms without a trusted component adapter.
@@ -170,6 +173,7 @@ impl Connection {
             }
             Request::StopZapret {} => Err(Refusal::NotRunning),
             Request::RestoreNetwork {} => services.restore_network(),
+            Request::ArchiveJournal {} => services.archive_journal(),
             Request::Hello { .. } | Request::Status {} => Err(Refusal::Failed),
         };
         match result {

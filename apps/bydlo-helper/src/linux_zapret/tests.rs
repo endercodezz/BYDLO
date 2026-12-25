@@ -142,11 +142,12 @@ fn a_restarted_helper_removes_a_crashed_session() {
     crashed.start(&settings()).unwrap();
     std::mem::forget(crashed);
     let fake = Fake::default();
-    let _backend = LinuxZapret::new(
+    let mut backend = LinuxZapret::new(
         fake.clone(),
         state.path().to_owned(),
         SafetyPolicy::default(),
     );
+    backend.recover().unwrap();
     assert_eq!(fake.calls(), ["nft-remove"]);
     assert!(marker(state.path()).is_none());
     assert_eq!(sessions(state.path()), 0);
@@ -160,11 +161,12 @@ fn recovery_keeps_the_marker_until_the_table_is_gone() {
     std::mem::forget(crashed);
     let fake = Fake::default();
     fake.0.borrow_mut().fail = Some("nft-remove");
-    let backend = LinuxZapret::new(
+    let mut backend = LinuxZapret::new(
         fake.clone(),
         state.path().to_owned(),
         SafetyPolicy::default(),
     );
+    assert!(backend.recover().is_err());
     assert!(marker(state.path()).unwrap().table);
     // The next start retries the cleanup before anything else.
     let mut session = Session::new(backend, SafetyPolicy::default());
@@ -188,11 +190,12 @@ fn recovery_ignores_a_marker_outside_the_state_directory() {
     };
     fs::write(state.path().join(MARKER), serde_json::to_vec(&bad).unwrap()).unwrap();
     let fake = Fake::default();
-    let _backend = LinuxZapret::new(
+    let mut backend = LinuxZapret::new(
         fake.clone(),
         state.path().to_owned(),
         SafetyPolicy::default(),
     );
+    assert!(backend.recover().is_err());
     assert!(fake.calls().is_empty());
     assert!(outside.exists());
     assert!(state.path().join(MARKER).exists());

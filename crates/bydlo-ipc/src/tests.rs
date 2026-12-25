@@ -44,6 +44,7 @@ fn every_request_round_trips() {
         },
         Request::StopZapret {},
         Request::RestoreNetwork {},
+        Request::ArchiveJournal {},
     ];
     for request in &requests {
         let back = round_trip(request);
