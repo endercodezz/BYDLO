@@ -14,6 +14,7 @@ struct Fake {
     hang_stop: bool,
     crash: bool,
     unsuitable: bool,
+    restart_error: Option<Error>,
 }
 struct Child {
     stops: Arc<AtomicUsize>,
@@ -64,6 +65,13 @@ impl Runner for Fake {
     }
     async fn launch(&mut self, plan: Plan, _: broadcast::Sender<Event>) -> Result<Child, Error> {
         self.starts += 1;
+        if let Some(error) = self.restart_error {
+            match self.starts {
+                1 => self.crash = true,
+                2 | 3 => return Err(error),
+                _ => self.crash = false,
+            }
+        }
         if self.unsuitable {
             return Err(Error::Version);
         }
@@ -310,10 +318,11 @@ struct Network {
     lost: bool,
 }
 impl guardian::Network for Network {
-    async fn lost(&mut self) {
+    async fn lost(&mut self) -> Result<(), Error> {
         if !self.lost {
             std::future::pending::<()>().await;
         }
+        Ok(())
     }
     async fn enable(&mut self, _: NonZeroU16) -> Result<(), Error> {
         self.applied += 1;
@@ -344,7 +353,7 @@ async fn guardian_stops_the_engine_when_the_helper_connection_is_lost() {
         Some((&mut network, rx)),
     )
     .await;
-    assert_eq!(result, Err(Error::Proxy));
+    assert_eq!(result, Ok(()));
     assert_eq!((network.applied, network.restored), (1, 1));
     assert_eq!(runner.stops.load(Ordering::SeqCst), 1);
 }
@@ -449,6 +458,44 @@ async fn retry_budget_reaps_each_crash_and_stops_at_limit() {
             assert_eq!(events.try_recv().unwrap(), Event::Error);
         }
         assert!(events.try_recv().is_err());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_restarts_consume_one_attempt_each() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = profile();
+    let c = local(&p, &tmp);
+    for error in [
+        Error::Process,
+        Error::StartTimeout,
+        Error::Config(generate::Error::Option),
+        Error::Proxy,
+    ] {
+        let s = Supervisor::new(
+            SafetyPolicy::default(),
+            Fake {
+                restart_error: Some(error),
+                ..Default::default()
+            },
+        );
+        let mut events = s.logs();
+        let (tx, rx) = oneshot::channel();
+        let start = tokio::time::Instant::now();
+        let task = run_connection(s, &c, 3, Duration::from_secs(2), rx);
+        if matches!(error, Error::Process | Error::StartTimeout) {
+            let (result, ()) = tokio::join!(task, async {
+                for expected in [Event::Started, Event::Error, Event::Started] {
+                    assert_eq!(events.recv().await.unwrap(), expected);
+                }
+                assert_eq!(start.elapsed(), Duration::from_secs(14));
+                tx.send(()).unwrap();
+            });
+            result.unwrap();
+        } else {
+            assert_eq!(task.await, Err(error));
+            assert_eq!(start.elapsed(), Duration::from_secs(2));
+        }
     }
 }
 

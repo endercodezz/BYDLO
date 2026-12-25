@@ -162,10 +162,36 @@ proptest! {
 }
 
 #[test]
+fn empty_websocket_host_and_path_are_omitted() {
+    let id = "12345678-1234-4123-8123-123456789abc";
+    let vmess = |extra: &str| {
+        let data = STANDARD.encode(format!(
+            r#"{{"id":"{id}","add":"example.org","port":443,"net":"ws","tls":"tls"{extra}}}"#
+        ));
+        format!("vmess://{data}")
+    };
+    let mut links = vec![(vmess(""), vmess(r#","host":"","path":"""#))];
+    for auth in [format!("vless://{id}"), "trojan://sample".into()] {
+        let base = format!("{auth}@example.org:443?type=ws&security=tls");
+        links.push((base.clone(), format!("{base}&host=&path=")));
+    }
+    for (base, explicit) in links {
+        for engine in [Engine::SingBox, Engine::Xray] {
+            let config = |url: &str| {
+                generate(engine, &parse_link(url).unwrap(), Mode::Tun, Routing::All).unwrap()
+            };
+            assert!(config(&base).expose() == config(&explicit).expose());
+        }
+    }
+}
+
+#[test]
 fn explicit_link_defaults_match_omitted_options() {
     let prefix = "vless://12345678-1234-4123-8123-123456789abc@example.org:443?type=tcp&";
     for (security, option) in [
         ("security=reality&pbk=sample", "spx=%2F"),
+        ("security=reality&pbk=sample", "spx=%2Fabcdefghijklmno"),
+        ("security=tls", "headerType=&host=&path="),
         ("security=tls", "headerType=none"),
         ("security=tls", "allowInsecure=0"),
         ("security=tls", "insecure=0"),
@@ -179,7 +205,25 @@ fn explicit_link_defaults_match_omitted_options() {
             assert!(actual.expose() == expected.expose(), "{option}");
         }
     }
+    for header in ["", "none", "http"] {
+        let ws = prefix.replace("type=tcp", "type=ws");
+        let base = parse_link(&format!("{ws}security=tls&path=%2Fa")).unwrap();
+        let link = parse_link(&format!(
+            "{ws}security=tls&path=%2Fa&host=&headerType={header}"
+        ))
+        .unwrap();
+        for engine in [Engine::SingBox, Engine::Xray] {
+            let actual = generate(engine, &link, Mode::Tun, Routing::All);
+            if header == "http" {
+                assert!(matches!(actual, Err(Error::Option)));
+            } else {
+                let expected = generate(engine, &base, Mode::Tun, Routing::All).unwrap();
+                assert!(actual.unwrap().expose() == expected.expose());
+            }
+        }
+    }
     for option in [
+        "host=example.org",
         "allowInsecure=1",
         "insecure=1",
         "headerType=http",

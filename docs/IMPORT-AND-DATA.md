@@ -34,8 +34,10 @@
 - Для Hysteria 2 поддержана обфускация `obfs=salamander` вместе с `obfs-password`, для TUIC — `congestion_control`
   (`cubic`, `new_reno`, `bbr`) и `udp_relay_mode` (`native`, `quic`).
 - Неизвестный параметр ссылки — ошибка. Явные значения по умолчанию допустимы: `allowInsecure=0`, `insecure=0`,
-  `headerType=none` для TCP, `spx=%2F` для REALITY, пустые `fp` и `alpn`, пустой `pbk` вне REALITY, пустой `path`
-  вне WebSocket.
+  `headerType=none` для TCP, пустые `fp` и `alpn`, пустой `pbk` вне REALITY, пустой `path`.
+  Для VLESS через TCP и WebSocket допустимы пустые `host` и `headerType` и значение `headerType=none`.
+  Пустой `host` не задаёт заголовок WebSocket. У REALITY оба движка используют настройки по умолчанию
+  для обходчика, параметр `spx` (путь от `/` без управляющих символов) игнорируется.
 - `allowInsecure=1`, `insecure=1` и повтор параметра отклоняются. Для REALITY обязателен публичный ключ.
 - В ссылках SOCKS и HTTP(S) обязателен порт, логин и пароль можно не указывать. Схема `https` включает TLS, поэтому
   `security=none` с ней не сочетается.

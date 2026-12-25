@@ -334,10 +334,13 @@ fn stream_settings<'a>(
         match key.as_str() {
             "allowInsecure" | "insecure" if value == "0" => (),
             "headerType" if !ws && !quic && value == "none" => (),
-            "spx" if reality && value == "/" => (),
+            "headerType" if kind == Kind::Vless && matches!(value.as_str(), "" | "none") => (),
+            "host" if (ws || kind == Kind::Vless) && value.is_empty() => (),
+            // REALITY crawler path is optional and has no sing-box equivalent.
+            "spx" if reality && value.starts_with('/') && !value.chars().any(char::is_control) => {}
             "pbk" if !reality && value.is_empty() => (),
             "fp" | "alpn" if value.is_empty() => (),
-            "path" if !ws && value.is_empty() => (),
+            "path" if value.is_empty() => (),
             "encryption" if kind == Kind::Vless && value == "none" => (),
             "flow" if kind == Kind::Vless => auth["flow"] = json!(value),
             "path" | "host" if ws && value.chars().any(char::is_control) => {

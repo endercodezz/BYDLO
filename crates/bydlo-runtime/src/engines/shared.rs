@@ -14,8 +14,7 @@ use tokio::sync::{broadcast, watch};
 #[cfg(target_os = "android")]
 pub mod library;
 
-/// "Reconnect on failure", the same limits on every platform. Only an unexpected exit of a
-/// running engine uses an attempt.
+/// Retry budget and initial delay after loss of a running connection.
 pub(crate) const RECONNECT_ATTEMPTS: u8 = 3;
 pub(crate) const RECONNECT_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 

@@ -206,7 +206,7 @@ fn owner_exit(confirm: Option<oneshot::Sender<()>>) -> oneshot::Receiver<()> {
 }
 
 pub(super) trait Network: Send {
-    async fn lost(&mut self) {
+    async fn lost(&mut self) -> Result<(), Error> {
         std::future::pending().await
     }
     async fn enable(&mut self, port: NonZeroU16) -> Result<(), Error>;
@@ -288,7 +288,7 @@ pub(super) async fn supervise<R: Runner>(
         }
     }
     let ready = output.write_all(&[READY]).and_then(|()| output.flush());
-    let mut lost = false;
+    let mut monitor_result = Ok(());
     if ready.is_ok() {
         // A stalled log consumer must never block the owner/engine watches.
         std::thread::spawn(move || {
@@ -312,13 +312,13 @@ pub(super) async fn supervise<R: Runner>(
         tokio::select! {
             _ = owner => (),
             _ = child.wait() => (),
-            _ = async {
+            result = async {
                 if let Some((lease, _)) = network.as_mut() {
-                    lease.lost().await;
+                    lease.lost().await
                 } else {
-                    std::future::pending::<()>().await;
+                    std::future::pending().await
                 }
-            } => lost = true,
+            } => monitor_result = result,
         }
     }
     let restored = match network {
@@ -329,10 +329,8 @@ pub(super) async fn supervise<R: Runner>(
         .await
         .map_err(|_| Error::StopTimeout)??;
     restored?;
-    if lost {
-        return Err(Error::Proxy);
-    }
-    Ok(())
+    // A confirmed rollback lets the supervisor treat the exit as retryable.
+    monitor_result
 }
 
 /// Private entry point of the desktop binary. Never handled by bydlo-helper.

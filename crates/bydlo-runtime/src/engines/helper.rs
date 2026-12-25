@@ -250,6 +250,34 @@ pub(crate) fn install_driver() -> Result<(), Error> {
         .map_err(|_| Error::Process)?
     })
 }
+// A broken status pipe also tells the service to roll back. Only a fresh,
+// authenticated Idle response confirms it is safe to report a clean exit.
+async fn idle_after_disconnect() -> Result<(), Error> {
+    timeout(limits::app(limits::TUN_STOP), async {
+        loop {
+            match handshake().await {
+                Ok(Some(mut pipe)) => match exchange(&mut pipe, Request::Status {}).await? {
+                    Response::Status {
+                        activity: Activity::Idle,
+                    } => return Ok(()),
+                    Response::Status {
+                        activity: Activity::Working | Activity::Tun | Activity::Proxy,
+                    } => (),
+                    Response::Status {
+                        activity: Activity::JournalDamaged,
+                    } => return Err(Error::Journal),
+                    _ => return Err(Error::Proxy),
+                },
+                Err(Error::HelperRequired) | Ok(None) => (),
+                Err(error) => return Err(error),
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .map_err(|_| Error::StopTimeout)?
+}
+
 /// Poll the helper while `active` holds and send `halt` on stop.
 async fn monitor(
     mut pipe: impl AsyncRead + AsyncWrite + Unpin,
@@ -257,6 +285,7 @@ async fn monitor(
     active: Activity,
     halt: fn() -> Request,
     halt_limit: Duration,
+    after_loss: impl Future<Output = Result<(), Error>>,
 ) -> Result<(), Error> {
     loop {
         // Finish each frame before sending another one, including during stop.
@@ -269,15 +298,15 @@ async fn monitor(
         } else {
             (Request::Status {}, limits::APP_STATUS)
         };
-        let response = timeout(limit, exchange(&mut pipe, request))
-            .await
-            .map_err(|_| {
-                if stopping {
-                    Error::StopTimeout
-                } else {
-                    Error::Process
-                }
-            })??;
+        let response = match timeout(limit, exchange(&mut pipe, request)).await {
+            Ok(Ok(response)) => response,
+            Ok(Err(error)) if stopping => return Err(error),
+            Err(_) if stopping => return Err(Error::StopTimeout),
+            _ => {
+                drop(pipe);
+                return after_loss.await;
+            }
+        };
         match (stopping, response) {
             (true, Response::Done) => return Ok(()),
             // Another client's request is being handled. This session goes on.
@@ -351,7 +380,24 @@ async fn begin(
         Response::Refused {
             reason: bydlo_ipc::Refusal::VersionMismatch,
         } => return Err(Error::Version),
-        _ => return Err(Error::Process),
+        Response::Refused {
+            reason: bydlo_ipc::Refusal::InvalidConfig,
+        } => return Err(Error::Config(generate::Error::Option)),
+        Response::Refused {
+            reason: bydlo_ipc::Refusal::Failed,
+        } => {
+            // A failed launch can also mean rollback failed. Never retry that.
+            return match exchange(&mut pipe, Request::Status {}).await {
+                Ok(Response::Status {
+                    activity: Activity::Idle,
+                }) => Err(Error::Process),
+                _ => Err(Error::Proxy),
+            };
+        }
+        Response::Refused {
+            reason: bydlo_ipc::Refusal::Safety | bydlo_ipc::Refusal::Unauthorized,
+        } => return Err(Error::HelperRequired),
+        _ => return Err(Error::Unsupported),
     };
     let (stop, rx) = oneshot::channel();
     Ok(Child::Tun {
@@ -363,6 +409,7 @@ async fn begin(
             Activity::Tun,
             || Request::StopTun {},
             limits::TUN_STOP,
+            idle_after_disconnect(),
         )),
     })
 }
@@ -429,16 +476,17 @@ impl guardian::Network for MacProxy {
                 Activity::Proxy,
                 || Request::StopProxy {},
                 limits::PROXY,
+                idle_after_disconnect(),
             )),
         ));
         Ok(())
     }
 
-    async fn lost(&mut self) {
-        if let Some((_, task)) = &mut self.0 {
-            let _ = task.await;
-            self.0 = None;
-        }
+    async fn lost(&mut self) -> Result<(), Error> {
+        let (_, task) = self.0.as_mut().ok_or(Error::Proxy)?;
+        let result = task.await;
+        self.0 = None;
+        result.map_err(|_| Error::Proxy)?
     }
 
     async fn rollback(&mut self) -> Result<(), Error> {
@@ -491,6 +539,7 @@ impl ZapretSession {
                 Activity::Zapret,
                 || Request::StopZapret {},
                 limits::ZAPRET_STOP,
+                std::future::ready(Err(Error::Process)),
             )),
         })
     }
@@ -530,6 +579,25 @@ mod tests {
             };
             tokio::time::sleep(limit).await;
             pipe.write_all(&encode(&response).unwrap()).await.unwrap();
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn broken_tun_pipe_requires_confirmed_rollback() {
+        for rollback in [Ok(()), Err(Error::Proxy), Err(Error::Journal)] {
+            let (client, server) = tokio::io::duplex(128);
+            let (_stop, rx) = oneshot::channel();
+            drop(server);
+            let result = monitor(
+                client,
+                rx,
+                Activity::Tun,
+                || Request::StopTun {},
+                limits::TUN_STOP,
+                std::future::ready(rollback),
+            )
+            .await;
+            assert_eq!(result, rollback);
         }
     }
 
