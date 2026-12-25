@@ -3,7 +3,7 @@
 use super::*;
 use std::net::Ipv4Addr;
 
-/// Resolver used in Linux device mode. The system resolver points at it through the
+/// Default resolver for device mode. The system resolver points at it through the
 /// tunnel; the engine itself reaches it directly with marked sockets to look up the
 /// proxy server name, so name resolution never loops back into the tunnel.
 pub const DEVICE_DNS: Ipv4Addr = Ipv4Addr::new(1, 1, 1, 1);
@@ -178,7 +178,8 @@ pub fn windows_tun(input: &str, session: u64) -> Result<Secret<String>> {
     doc["route"]["auto_detect_interface"] = json!(true);
     // sing-box answers the system resolver itself here. The server name of the proxy is looked
     // up directly, everything else through the VPN, as with the routes of the other platforms.
-    if let Some(dns) = dns.filter(|ip| !ip.is_private() && !shared(*ip)) {
+    let dns = dns.unwrap_or(DEVICE_DNS);
+    if !dns.is_private() && !shared(dns) {
         let servers = doc["dns"]["servers"].as_array_mut().ok_or(Error::Schema)?;
         servers.push(json!({"type":"tcp","tag":"remote","server":dns,"detour":"proxy"}));
         doc["dns"]["final"] = json!("remote");
@@ -561,8 +562,31 @@ mod tests {
     }
 
     #[test]
+    fn windows_default_dns_is_tunnelled_but_bootstrap_is_direct() {
+        let input = sample(Engine::SingBox, "https://u:p@example.org:443", Routing::All);
+        let doc = windows_tun(input.expose(), 1).unwrap();
+        let doc: Value = serde_json::from_str(doc.expose()).unwrap();
+        assert_eq!(doc["dns"]["final"], "remote");
+        assert_eq!(
+            doc["dns"]["servers"][1],
+            json!({
+                "type":"tcp","tag":"remote","server":DEVICE_DNS,"detour":"proxy"
+            })
+        );
+        assert_eq!(doc["route"]["default_domain_resolver"], "local");
+        assert_eq!(
+            doc["dns"]["servers"][0],
+            json!({"type":"local","tag":"local"})
+        );
+    }
+
+    #[test]
     fn windows_sends_a_public_dns_server_through_the_vpn() {
-        for (dns, tunnelled) in [([9, 9, 9, 9], true), ([192, 168, 1, 1], false)] {
+        for (dns, tunnelled) in [
+            ([9, 9, 9, 9], true),
+            ([192, 168, 1, 1], false),
+            ([100, 64, 0, 1], false),
+        ] {
             let rules = Rules {
                 dns: Some(dns.into()),
                 ..Rules::default()
