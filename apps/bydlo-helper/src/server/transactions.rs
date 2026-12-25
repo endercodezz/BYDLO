@@ -6,7 +6,7 @@ use bydlo_runtime::recovery::{
     Backend, Lease,
     Resource::{self, *},
 };
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 type Snapshot = (Resource, u8);
 
@@ -85,7 +85,7 @@ async fn disconnected_owner_recovers_without_another_ipc_request() {
     assert_eq!(net.activity(), Activity::Recovering);
     assert_eq!(*os.values.lock().unwrap(), [0, 0, 1, 0]);
 
-    let services = Arc::new(Mutex::new(net));
+    let services = Arc::new(Shared::new(net));
     let task = tokio::spawn(retry_recovery(policy(), services.clone()));
     tokio::time::sleep(Duration::from_millis(1500)).await;
     os.fail_restore.store(false, Ordering::SeqCst);
@@ -98,6 +98,93 @@ async fn disconnected_owner_recovers_without_another_ipc_request() {
     task.abort();
 }
 
+/// Counts how often somebody looks at the state, and when it was restored.
+struct Watched {
+    activity: Activity,
+    failures: usize,
+    looks: Arc<AtomicUsize>,
+    restores: Vec<tokio::time::Instant>,
+}
+impl Services for Watched {
+    fn activity(&self) -> Activity {
+        self.looks.fetch_add(1, Ordering::SeqCst);
+        self.activity
+    }
+    fn start_tun(&mut self, _: TunEngine, _: &str, _: &Config) -> Result<(), Refusal> {
+        panic!("not used")
+    }
+    fn stop_tun(&mut self) -> Result<(), Refusal> {
+        self.activity = Activity::Recovering;
+        Err(Refusal::Failed)
+    }
+    fn start_zapret(&mut self, _: &bydlo_runtime::zapret::Settings) -> Result<(), Refusal> {
+        panic!("not used")
+    }
+    fn stop_zapret(&mut self) -> Result<(), Refusal> {
+        panic!("not used")
+    }
+    fn restore_network(&mut self) -> Result<(), Refusal> {
+        self.restores.push(tokio::time::Instant::now());
+        if self.failures > 0 {
+            self.failures -= 1;
+            return Err(Refusal::Failed);
+        }
+        self.activity = Activity::Idle;
+        Ok(())
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_sleeps_without_a_timer_until_a_rollback_fails() {
+    const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+    let looks = Arc::new(AtomicUsize::new(0));
+    let services = Arc::new(Shared::new(Watched {
+        activity: Activity::Idle,
+        failures: 7,
+        looks: looks.clone(),
+        restores: Vec::new(),
+    }));
+    let task = tokio::spawn(retry_recovery(policy(), services.clone()));
+    let before = looks.load(Ordering::SeqCst);
+    tokio::time::sleep(DAY).await;
+    assert_eq!(looks.load(Ordering::SeqCst), before);
+
+    // Twice: the first recovery must not reset or lengthen the pauses of the second one.
+    for failures in [7, 1] {
+        services.lock().unwrap().failures = failures;
+        let failed = tokio::time::Instant::now();
+        assert!(services.lock().unwrap().stop_tun().is_err());
+        tokio::time::sleep(DAY).await;
+        let restores = std::mem::take(&mut services.lock().unwrap().restores);
+        let seconds: Vec<_> = restores
+            .iter()
+            .map(|at| at.duration_since(failed).as_secs())
+            .collect();
+        assert_eq!(seconds, [1, 3, 7, 15, 31, 63, 123, 183][..=failures]);
+        assert_eq!(services.lock().unwrap().activity, Activity::Idle);
+    }
+    let before = looks.load(Ordering::SeqCst);
+    tokio::time::sleep(DAY).await;
+    assert_eq!(looks.load(Ordering::SeqCst), before);
+    task.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_panic_during_an_operation_still_ends_the_server() {
+    let dir = tempfile::tempdir().unwrap();
+    let net = Network::open(dir.path(), Fake::default(), policy()).unwrap();
+    let services = Arc::new(Shared::new(net));
+    let task = tokio::spawn(retry_recovery(policy(), services.clone()));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!task.is_finished());
+    let broken = tokio::task::spawn_blocking(move || {
+        let guard = services.lock().unwrap();
+        assert_eq!(guard.activity(), Activity::Tun, "an operation failed");
+    });
+    assert!(broken.await.is_err());
+    assert!(task.await.unwrap().is_err());
+}
+
 #[tokio::test(start_paused = true)]
 async fn delayed_retry_checks_policy_before_touching_pending_changes() {
     let dir = tempfile::tempdir().unwrap();
@@ -108,7 +195,7 @@ async fn delayed_retry_checks_policy_before_touching_pending_changes() {
     os.fail_restore.store(true, Ordering::SeqCst);
     assert_eq!(net.stop_tun(), Err(Refusal::Failed));
     os.fail_restore.store(false, Ordering::SeqCst);
-    let services = Arc::new(Mutex::new(net));
+    let services = Arc::new(Shared::new(net));
     let blocked = SafetyPolicy::from_sources(|_| None, ["--mock"]);
     let result = tokio::time::timeout(
         Duration::from_secs(2),
@@ -133,7 +220,7 @@ async fn retry_after_restart_respects_manual_recovery_and_new_owner() {
     }
     os.fail_restore.store(true, Ordering::SeqCst);
     let net = Network::open(dir.path(), os.clone(), policy()).unwrap();
-    let services = Arc::new(Mutex::new(net));
+    let services = Arc::new(Shared::new(net));
     let task = tokio::spawn(retry_recovery(policy(), services.clone()));
     tokio::time::sleep(Duration::from_millis(1500)).await;
     os.fail_restore.store(false, Ordering::SeqCst);
@@ -261,7 +348,7 @@ async fn channel_loss_or_cancel_rolls_back_even_without_stop() {
     for cancel in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let os = Fake::default();
-        let net = Arc::new(Mutex::new(
+        let net = Arc::new(Shared::new(
             Network::open(dir.path(), os.clone(), policy()).unwrap(),
         ));
         let (mut client, server) = tokio::io::duplex(4096);
@@ -358,7 +445,7 @@ async fn a_damaged_journal_is_reported_and_waits_for_consent() {
     std::fs::write(&journal, "damaged").unwrap();
     let os = Fake::default();
     let net = Network::open(dir.path(), os.clone(), policy()).unwrap();
-    let services = Arc::new(Mutex::new(net));
+    let services = Arc::new(Shared::new(net));
     // The background retry never puts the file aside by itself.
     let _ = tokio::time::timeout(
         Duration::from_secs(5),
