@@ -227,6 +227,11 @@ pub(super) mod tests {
 
     #[test]
     fn openvpn_requires_owned_link_and_peer_and_respects_split_routes() {
+        let ipv4 = UP.replace(">UPDOWN:ENV,ifconfig_ipv6_local=fd00::2\n", "");
+        let v4_only = transcript(&ipv4, true).unwrap();
+        let routes = v4_only.prefixes().unwrap();
+        assert!(routes.contains(&(IpAddr::from([0u16; 8]), 1)));
+        assert!(routes.contains(&(IpAddr::from([0x8000u16, 0, 0, 0, 0, 0, 0, 0]), 1)));
         let net = transcript(UP, true).unwrap();
         assert_eq!(net.dns, [IpAddr::from([10, 8, 0, 1])]);
         assert_eq!(net.exclude, [IpAddr::from([192, 0, 2, 1])]);

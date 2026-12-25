@@ -119,12 +119,16 @@ pub fn management(input: &mut impl BufRead, full: bool) -> io::Result<Plan> {
                         });
                     }
                     if full {
-                        for p in &addresses {
-                            let ip = match p.ip {
-                                IpAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
-                                IpAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
-                            };
-                            destinations.push(Prefix { ip, bits: 0 });
+                        // Route both families to the disposable link even if the
+                        // peer only assigned one. No fallback to the ISP's default.
+                        for ip in [
+                            IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+                            IpAddr::V6(Ipv6Addr::UNSPECIFIED),
+                        ] {
+                            let default = Prefix { ip, bits: 0 };
+                            if !destinations.contains(&default) {
+                                destinations.push(default);
+                            }
                         }
                     }
                     if destinations.len() > 256 || dns.len() > 16 || addresses.len() > 2 {

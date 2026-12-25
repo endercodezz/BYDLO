@@ -358,6 +358,9 @@ async fn begin(
         Response::Done => false,
         Response::DnsUnchanged => true,
         Response::Refused {
+            reason: bydlo_ipc::Refusal::StrictReversePath,
+        } => return Err(Error::StrictReversePath),
+        Response::Refused {
             reason: bydlo_ipc::Refusal::Busy,
         } => return Err(Error::Busy),
         Response::Refused {
