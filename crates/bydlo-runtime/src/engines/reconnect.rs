@@ -1,7 +1,7 @@
 use super::*;
 
 /// Own one connection until the caller sends (or drops) shutdown.
-/// Only unexpected exits consume the retry budget. Never retry a failed
+/// Only unexpected exits start a retry cycle. Never retry a failed
 /// cleanup, a safety refusal, or a configuration error.
 pub async fn run_connection(
     engine: impl Engine,

@@ -62,7 +62,7 @@ pub(crate) fn launchd_plist(exe: &Path, owner: &Owner) -> io::Result<String> {
 /// sticky bit, such as `/nix/store` (`1775 root:nixbld`): there nobody but root can rename or
 /// remove the root-owned entry below it, and that entry is checked by the same rule.
 #[cfg(any(unix, test))]
-fn root_controlled(uid: u32, mode: u32, symlink: bool, parent: bool) -> bool {
+pub(super) fn root_controlled(uid: u32, mode: u32, symlink: bool, parent: bool) -> bool {
     const SHARED_WRITE: u32 = 0o022;
     const STICKY: u32 = 0o1000;
     !symlink && uid == 0 && (mode & SHARED_WRITE == 0 || (parent && mode & STICKY != 0))

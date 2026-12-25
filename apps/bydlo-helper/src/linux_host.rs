@@ -847,20 +847,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn merged_system_directory_resolves_before_checking_the_binary() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("bin");
+        let system = dir.path().join("sbin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        symlink("bin", &system).unwrap();
+        let file = bin.join("openvpn");
+        std::fs::write(&file, "").unwrap();
+        let resolved = openvpn_path(dir.path(), &system, |_| panic!("no override")).unwrap();
+        assert_eq!(resolved, file.canonicalize().unwrap());
+
+        // Simulate UID 0 only for the fixture. Use real modes and file types,
+        // independent of the runner's /usr layout and without requiring root.
+        for (mode, expected) in [(0o755, true), (0o775, false), (0o757, false)] {
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            let trusted = resolved.ancestors().take(2).all(|path| {
+                let meta = path.symlink_metadata().unwrap();
+                crate::install::root_controlled(
+                    0,
+                    meta.mode(),
+                    meta.is_symlink(),
+                    path != resolved && meta.is_dir(),
+                )
+            });
+            assert_eq!(trusted, expected);
+            if !expected {
+                assert!(checked_binary(resolved.clone()).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn a_package_names_openvpn_only_through_a_trusted_file() {
         let dir = tempfile::tempdir().unwrap();
         let trusted = |_: &Path| Ok(());
         let denied = |_: &Path| Err(io::ErrorKind::PermissionDenied.into());
         let system = dir.path().join("sbin");
-        std::os::unix::fs::symlink("/usr/bin", &system).unwrap();
-        let resolved = openvpn_path(dir.path(), &system, denied).unwrap();
-        assert_eq!(resolved, Path::new("/usr/bin/openvpn"));
-        // Use an installed root-owned executable without running it.
-        assert!(checked_binary(resolved.with_file_name("true")).is_ok());
-        let writable = dir.path().join("openvpn");
-        std::fs::write(&writable, "").unwrap();
-        std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(checked_binary(writable).is_err());
         let setting = dir.path().join("openvpn-path");
         std::fs::write(&setting, "/nix/store/x-openvpn/bin/openvpn\n").unwrap();
         assert_eq!(
