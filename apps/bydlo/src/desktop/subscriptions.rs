@@ -114,13 +114,18 @@ impl Subscriptions {
             move |ui, result| {
                 ui.set_loading(false);
                 let notice = match result {
-                    Some(Ok((profiles, index))) => {
-                        ui.show_profiles(&profiles, index);
-                        replace(profiles);
+                    Some(Ok(changed)) => {
+                        ui.show_import_report(&changed.report);
+                        ui.show_profiles(&changed.profiles, changed.index);
+                        replace(changed.profiles);
                         if chosen {
                             ui.invoke_profile_selected(ui.get_selected());
                         }
-                        Notice::SubscriptionSaved
+                        if changed.report.incomplete() {
+                            Notice::ImportReport
+                        } else {
+                            Notice::SubscriptionSaved
+                        }
                     }
                     Some(Err(Error::Storage(error))) => profile_error(error),
                     _ => Notice::SubscriptionFailed,

@@ -3,7 +3,7 @@ use crate::{
     import::host,
     profile::{Credentials, ImportedProfile, Profile, Protocol, Secret, UserId},
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -61,7 +61,7 @@ pub fn clash(input: &str) -> Result<Clash, ConfigError> {
 
 // Keep paths and headers out of the serializable profile. Unconsumed keys
 // remain visible to the caller as a single options warning.
-fn websocket_options(ws: &mut Value) -> Option<Vec<(String, String)>> {
+fn websocket_options(ws: &mut Value) -> Option<Options> {
     let fields = ws.as_object_mut()?;
     let mut options = Vec::new();
     if let Some(path) = fields.remove("path") {
@@ -89,6 +89,96 @@ fn websocket_options(ws: &mut Value) -> Option<Vec<(String, String)>> {
         }
         if headers.is_empty() {
             fields.remove("headers");
+        }
+    }
+    Some(options)
+}
+
+type Options = Vec<(String, String)>;
+
+/// Take an optional text field. `None` means a value of another type.
+fn take(fields: &mut Map<String, Value>, key: &str) -> Option<Option<String>> {
+    match fields.remove(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(text)) => Some(Some(text).filter(|t| !t.trim().is_empty())),
+        Some(_) => None,
+    }
+}
+
+/// `None` when the entry cannot work without what it asks for: a REALITY server saved with
+/// plain TLS would never connect.
+fn reality_options(fields: &mut Map<String, Value>) -> Option<Options> {
+    let Value::Object(mut reality) = fields.remove("reality-opts")? else {
+        return None;
+    };
+    let mut options = vec![("pbk".into(), take(&mut reality, "public-key")??)];
+    // Unquoted digits are a YAML number. An odd length means that it lost a leading zero.
+    let short_id = match reality.remove("short-id") {
+        Some(Value::Number(n)) => Some(n.to_string()).filter(|s| s.len() % 2 == 0)?,
+        Some(Value::String(text)) => text,
+        None | Some(Value::Null) => String::new(),
+        Some(_) => return None,
+    };
+    if short_id.len() > 16
+        || short_id.len() % 2 != 0
+        || !short_id.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    if !short_id.is_empty() {
+        options.push(("sid".into(), short_id));
+    }
+    if !reality.is_empty() {
+        fields.insert("reality-opts".into(), reality.into());
+    }
+    Some(options)
+}
+
+/// Fields that links have too, under the names used there. The generators check the values.
+fn link_options(
+    fields: &mut Map<String, Value>,
+    protocol: &Protocol,
+    tls: bool,
+    websocket: bool,
+) -> Option<Options> {
+    let mut options = Options::new();
+    let quic = matches!(protocol, Protocol::Hysteria2 | Protocol::Tuic);
+    let tls = tls || quic || *protocol == Protocol::Trojan;
+    let names: &[(&str, &str)] = match protocol {
+        Protocol::Vless => &[("flow", "flow")],
+        Protocol::Hysteria2 => &[("obfs", "obfs"), ("obfs-password", "obfs-password")],
+        Protocol::Tuic => &[
+            ("congestion-controller", "congestion_control"),
+            ("udp-relay-mode", "udp_relay_mode"),
+        ],
+        _ => &[],
+    };
+    for (field, option) in names {
+        if let Some(value) = take(fields, field)? {
+            options.push(((*option).into(), value));
+        }
+    }
+    if tls && !quic && matches!(fields.get("client-fingerprint"), Some(Value::String(_))) {
+        let value = take(fields, "client-fingerprint")?;
+        options.extend(value.filter(|v| v != "none").map(|v| ("fp".into(), v)));
+    }
+    // Mihomo itself replaces the list for WebSocket.
+    if tls
+        && !websocket
+        && let Some(list) = fields.get("alpn").and_then(Value::as_array)
+        && let Some(names) = list.iter().map(Value::as_str).collect::<Option<Vec<_>>>()
+        && !names.iter().any(|n| n.is_empty() || n.contains(','))
+    {
+        let names = names.join(",");
+        fields.remove("alpn");
+        if !names.is_empty() {
+            options.push(("alpn".into(), names));
+        }
+    }
+    // These values describe what BYDLO does anyway.
+    for (field, usual) in [("udp", true), ("skip-cert-verify", false)] {
+        if fields.get(field) == Some(&Value::Bool(usual)) {
+            fields.remove(field);
         }
     }
     Some(options)
@@ -153,20 +243,30 @@ fn proxy(p: &Value) -> Option<(ImportedProfile, bool)> {
         .try_into()
         .ok()
         .and_then(std::num::NonZeroU16::new)?;
-    let security = match fields.remove("tls") {
-        Some(Value::Bool(true)) => Some("tls".into()),
-        None | Some(Value::Bool(false)) => None,
+    let tls = match fields.remove("tls") {
+        Some(Value::Bool(tls)) => tls,
+        None => false,
         _ => return None,
     };
-    let mut options = Vec::new();
-    if transport.as_deref() == Some("ws")
+    let websocket = transport.as_deref() == Some("ws");
+    let mut options = link_options(&mut fields, &protocol, tls, websocket)?;
+    let security = if fields.contains_key("reality-opts") {
+        if !tls || protocol != Protocol::Vless {
+            return None;
+        }
+        options.extend(reality_options(&mut fields)?);
+        Some("reality".into())
+    } else {
+        tls.then(|| "tls".into())
+    };
+    if websocket
         && matches!(
             protocol,
             Protocol::Vless | Protocol::Vmess { .. } | Protocol::Trojan
         )
         && let Some(ws) = fields.get_mut("ws-opts")
     {
-        options = websocket_options(ws)?;
+        options.extend(websocket_options(ws)?);
         if ws.as_object()?.is_empty() {
             fields.remove("ws-opts");
         }

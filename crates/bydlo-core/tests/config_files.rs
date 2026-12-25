@@ -9,7 +9,7 @@ fn mixed_mihomo_list() {
     let result=clash(r#"
 mixed-port: 7890
 proxies:
-  - {name: "Frankfurt", type: ss, server: edge.example.org, port: 8388, cipher: aes-256-gcm, password: sample, udp: true}
+  - {name: "Frankfurt", type: ss, server: edge.example.org, port: 8388, cipher: aes-256-gcm, password: sample, udp: true, plugin: obfs}
   - type: vless
     server: edge.example.net
     port: 443
@@ -74,8 +74,40 @@ fn parses_wg_and_awg() {
     assert_eq!(config.peers[0].endpoint.1.get(), 51820);
     let extra = "Jc=4\nJmin=10\nJmax=40\nS1=24\nS2=33\nH1=12\nH2=13\nH3=14\nH4=4294967295\n";
     let config = wireguard(&format!("{base}{extra}{peer}")).unwrap();
-    assert_eq!(config.awg["H4"], u32::MAX);
-    for bad in ["PostUp=x", "PrivateKey=x", "Jc=-1", "Jmin=20\nJmax=10"] {
+    assert_eq!(config.awg["H4"], u32::MAX.to_string());
+    let extra = "MTU = 1380\nS3=8\nS4=16\nH1=100 - 200\nH2=7-7\nI1 = <b 0x0aFF><r 16> <rc 8><rd 4><t>\nI2 =\n";
+    let config = wireguard(&format!("{base}{extra}{peer}")).unwrap();
+    assert_eq!(config.mtu, Some(1380));
+    assert_eq!(config.awg["S4"], "16");
+    assert_eq!((&*config.awg["H1"], &*config.awg["H2"]), ("100-200", "7-7"));
+    assert_eq!(config.awg["I1"], "<b 0x0aFF><r 16><rc 8><rd 4><t>");
+    assert!(!config.awg.contains_key("I2"));
+    for bad in [
+        "PostUp=x",
+        "PrivateKey=x",
+        "Jc=-1",
+        "Jmin=20\nJmax=10",
+        "S3=65536",
+        "H1=2-1",
+        "H1=1-",
+        "H1=1-4294967296",
+        "I1=text",
+        "I1=<b 0x0>",
+        "I1=<b 0xzz>",
+        "I1=<r>",
+        "I1=<r 5000>",
+        "I1=<c>",
+        "I1=<t 1>",
+        "I1=<t",
+        "I1=<t>text",
+        "I6=<t>",
+        "S1=",
+        "MTU=",
+        "MTU=big",
+        "MTU=9001",
+        // The addresses above include IPv6.
+        "MTU=1279",
+    ] {
         assert!(wireguard(&format!("{base}{bad}\n{peer}")).is_err());
     }
     assert!(wireguard(&format!("{base}{peer}").replace("/32", "/33")).is_err());
@@ -117,4 +149,85 @@ proxies:
     assert_eq!(list.profiles.len(), 1);
     assert_eq!(list.profiles[0].profile.host, "c.example.org");
     assert_eq!(list.warnings, [Warning::Skipped(1), Warning::Skipped(2)]);
+}
+
+#[test]
+fn clash_reality_is_kept_or_skipped_but_never_saved_as_plain_tls() {
+    let entry = |rest: &str| {
+        format!(
+            "  - {{type: vless, server: a.example.org, port: 443, uuid: 12345678-1234-4123-8123-123456789abc, udp: true, {rest}}}\n"
+        )
+    };
+    let good = [
+        "tls: true, flow: xtls-rprx-vision, client-fingerprint: firefox, reality-opts: {public-key: key, short-id: 0a1b}",
+        "tls: true, reality-opts: {public-key: key, short-id: 12345678}",
+        "tls: true, reality-opts: {public-key: key, unknown: true}",
+    ];
+    let bad = [
+        "tls: true, reality-opts: {short-id: ab}",
+        "tls: true, reality-opts: [key]",
+        "tls: true, reality-opts: {public-key: key, short-id: 123}",
+        "tls: true, reality-opts: {public-key: key, short-id: zz}",
+        "reality-opts: {public-key: key}",
+    ];
+    let text: String = good.iter().chain(&bad).map(|rest| entry(rest)).collect();
+    let trojan = "  - {type: trojan, server: b.example.org, port: 443, password: sample, reality-opts: {public-key: key}}\n";
+    let list = clash(&format!("proxies:\n{text}{trojan}")).unwrap();
+    assert_eq!(list.profiles.len(), good.len());
+    for profile in &list.profiles {
+        assert_eq!(profile.profile.security.as_deref(), Some("reality"));
+    }
+    let options = |i: usize| list.profiles[i].options.expose().clone();
+    let pair = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+    assert_eq!(
+        options(0),
+        [
+            pair("flow", "xtls-rprx-vision"),
+            pair("fp", "firefox"),
+            pair("pbk", "key"),
+            pair("sid", "0a1b")
+        ]
+    );
+    assert_eq!(options(1), [pair("pbk", "key"), pair("sid", "12345678")]);
+    let mut warnings = vec![Warning::Options(3)];
+    warnings.extend((4..=9).map(Warning::Skipped));
+    assert_eq!(list.warnings, warnings);
+}
+
+#[test]
+fn clash_quic_options_match_the_links() {
+    let list = clash(
+        r#"
+proxies:
+  - {type: hysteria2, server: a.example.org, port: 443, password: sample, obfs: salamander, obfs-password: hidden, alpn: [h3], skip-cert-verify: false}
+  - {type: tuic, server: b.example.org, port: 443, uuid: 12345678-1234-4123-8123-123456789abc, password: sample, congestion-controller: bbr, udp-relay-mode: quic}
+  - {type: hysteria2, server: c.example.org, port: 443, password: sample, obfs: unknown, obfs-password: hidden}
+  - {type: hysteria2, server: d.example.org, port: 443, password: sample, obfs: salamander}
+"#,
+    )
+    .unwrap();
+    assert_eq!(list.profiles.len(), 2);
+    assert_eq!(list.warnings, [Warning::Skipped(3), Warning::Skipped(4)]);
+    let link = |text| bydlo_core::import::parse_link(text).unwrap();
+    for (profile, text) in list.profiles.iter().zip([
+        "hy2://sample@a.example.org:443?obfs=salamander&obfs-password=hidden&alpn=h3",
+        "tuic://12345678-1234-4123-8123-123456789abc:sample@b.example.org:443?congestion_control=bbr&udp_relay_mode=quic",
+    ]) {
+        assert!(profile.options == link(text).options);
+    }
+}
+
+#[test]
+fn a_small_mtu_needs_an_ipv4_only_tunnel() {
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    let parse = |mtu: u16, allowed: &str| {
+        wireguard(&format!(
+            "[Interface]\nPrivateKey={key}\nAddress=10.0.0.2/32\nMTU={mtu}\n[Peer]\nPublicKey={key}\nAllowedIPs={allowed}\nEndpoint=192.0.2.1:51820\n"
+        ))
+        .map(|wg| wg.mtu)
+    };
+    assert_eq!(parse(576, "0.0.0.0/0"), Ok(Some(576)));
+    assert!(parse(575, "0.0.0.0/0").is_err());
+    assert!(parse(1279, "0.0.0.0/0,::/0").is_err());
+    assert_eq!(parse(1280, "0.0.0.0/0,::/0"), Ok(Some(1280)));
 }

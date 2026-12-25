@@ -2,7 +2,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use bydlo_core::{
     custom,
     engine::Engine,
-    generate::{Error, Mode, Routing, generate},
+    generate::{Error, Mode, Routing, generate, windows_tun},
     import::{parse_link, parse_qr_image},
     tunnel_import,
 };
@@ -70,6 +70,52 @@ fn configurations() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+}
+
+#[test]
+fn quic_options_reach_sing_box_and_other_values_are_refused() {
+    let id = "12345678-1234-4123-8123-123456789abc";
+    let hy2 = "hy2://fake@example.org:443?";
+    let tuic = format!("tuic://{id}:fake@example.org:443?");
+    let outbound = |link: String| {
+        let config = generate(
+            Engine::SingBox,
+            &parse_link(&link).unwrap(),
+            Mode::Tun,
+            Routing::All,
+        )?;
+        let doc: serde_json::Value = serde_json::from_str(config.expose()).unwrap();
+        Ok::<_, Error>((doc["outbounds"][0].clone(), config))
+    };
+    let (doc, config) = outbound(format!("{hy2}obfs=salamander&obfs-password=hidden")).unwrap();
+    assert_eq!(
+        doc["obfs"],
+        serde_json::json!({"type":"salamander","password":"hidden"})
+    );
+    // The helper accepts exactly these fields.
+    windows_tun(config.expose(), 1).unwrap();
+    for bad in ["\"unknown\"", "7"] {
+        let changed = config.expose().replace("\"salamander\"", bad);
+        assert!(windows_tun(&changed, 1).is_err());
+    }
+    let (doc, config) =
+        outbound(format!("{tuic}congestion_control=bbr&udp_relay_mode=quic")).unwrap();
+    assert_eq!(doc["congestion_control"], "bbr");
+    assert_eq!(doc["udp_relay_mode"], "quic");
+    windows_tun(config.expose(), 1).unwrap();
+    assert!(windows_tun(&config.expose().replace("\"bbr\"", "\"unknown\""), 1).is_err());
+    let (doc, _) = outbound(format!("{hy2}obfs=&obfs-password=")).unwrap();
+    assert!(doc.get("obfs").is_none());
+    for bad in [
+        format!("{hy2}obfs=salamander"),
+        format!("{hy2}obfs-password=hidden"),
+        format!("{hy2}obfs=unknown&obfs-password=hidden"),
+        format!("{hy2}congestion_control=bbr"),
+        format!("{tuic}congestion_control=unknown"),
+        format!("{tuic}udp_relay_mode="),
+    ] {
+        assert!(matches!(outbound(bad), Err(Error::Option)));
+    }
 }
 
 #[test]

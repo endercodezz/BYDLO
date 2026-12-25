@@ -325,20 +325,30 @@ pub struct Subscription {
     pub clash_warnings: Vec<crate::config_import::Warning>,
 }
 
-/// Import plain or base64 text. If every link fails, report the first failure.
+/// `#` and `;` never occur in base64. A line of base64 may start with `//`, but it has no
+/// spaces or colons.
+fn comment(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with(['#', ';']) || (line.starts_with("//") && line.contains([' ', ':']))
+}
+
+/// Import plain or base64 text. Comments, such as `#profile-title: …`, are not entries.
+/// If every link fails, report the first failure.
 pub fn parse_subscription(input: &str) -> Result<Subscription> {
     let input = without_bom(input);
     let decoded;
-    let body = if input.contains("://") {
+    let entries = input.lines().filter(|line| !comment(line));
+    let body = if entries.clone().any(|line| line.contains("://")) {
         input
     } else {
-        decoded = base64(&input.split_whitespace().collect::<String>())?;
+        let text: String = entries.flat_map(str::split_whitespace).collect();
+        decoded = base64(&text)?;
         without_bom(&decoded)
     };
     let mut profiles = Vec::new();
     let mut skipped = Vec::new();
     for (i, line) in body.lines().enumerate() {
-        if line.trim().is_empty() {
+        if line.trim().is_empty() || comment(line) {
             continue;
         }
         match parse_link(line) {

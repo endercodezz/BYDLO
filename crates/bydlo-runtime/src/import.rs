@@ -121,6 +121,30 @@ pub struct ImportReport {
     pub extra_sections: bool,
 }
 
+impl ImportReport {
+    /// Without duplicates: only the saved list tells how many there were.
+    pub(crate) fn of(data: &Subscription) -> Self {
+        let mut report = Self {
+            invalid: data.skipped.len(),
+            ..Self::default()
+        };
+        for warning in &data.clash_warnings {
+            match warning {
+                Warning::Skipped(_) => report.invalid += 1,
+                Warning::Options(_) => report.ignored_options += 1,
+                Warning::ExtraSections => report.extra_sections = true,
+            }
+        }
+        report
+    }
+
+    /// Whether a subscription lost something. Every Clash file has other sections, and
+    /// repeated servers are no loss.
+    pub fn incomplete(&self) -> bool {
+        self.invalid > 0 || self.ignored_options > 0
+    }
+}
+
 /// Outcome of [`add`].
 #[allow(missing_debug_implementations)]
 pub struct Added {
@@ -138,17 +162,7 @@ pub fn add(
     data: Subscription,
     active: Option<usize>,
 ) -> Result<Added, ProfileError> {
-    let mut report = ImportReport {
-        invalid: data.skipped.len(),
-        ..Default::default()
-    };
-    for warning in &data.clash_warnings {
-        match warning {
-            Warning::Skipped(_) => report.invalid += 1,
-            Warning::Options(_) => report.ignored_options += 1,
-            Warning::ExtraSections => report.extra_sections = true,
-        }
-    }
+    let mut report = ImportReport::of(&data);
     let count = data.profiles.len();
     let first = if let Some(store) = store {
         let (saved, index) = profiles.import(store, data, active)?;

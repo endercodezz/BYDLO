@@ -277,6 +277,18 @@ pub(crate) fn supports_link(input: &ImportedProfile) -> bool {
     })
 }
 
+/// The only Hysteria 2 obfuscation of sing-box.
+const SALAMANDER: &str = "salamander";
+
+/// TUIC options have the same names and values in links and in sing-box.
+fn valid_tuic(key: &str, value: &str) -> bool {
+    match key {
+        "congestion_control" => matches!(value, "cubic" | "new_reno" | "bbr"),
+        "udp_relay_mode" => matches!(value, "native" | "quic"),
+        _ => false,
+    }
+}
+
 struct Stream<'a> {
     security: &'a str,
     tls: Value,
@@ -317,6 +329,7 @@ fn stream_settings<'a>(
     }
     let mut websocket = json!({});
     let mut options = TlsOptions::default();
+    let (mut obfs, mut obfs_password) = (None, None);
     for (key, value) in input.options.expose() {
         match key.as_str() {
             "allowInsecure" | "insecure" if value == "0" => (),
@@ -339,8 +352,20 @@ fn stream_settings<'a>(
             "pbk" if reality && !value.is_empty() => options.public_key = Some(value),
             "sid" if reality => options.short_id = value,
             "alpn" if security != "none" => options.alpn = Some(value),
+            "obfs" if kind == Kind::Hysteria2 => obfs = Some(value).filter(|v| !v.is_empty()),
+            "obfs-password" if kind == Kind::Hysteria2 => {
+                obfs_password = Some(value).filter(|v| !v.is_empty())
+            }
+            key if kind == Kind::Tuic && valid_tuic(key, value) => auth[key] = json!(value),
             _ => return Err(Error::Option),
         }
+    }
+    match (obfs, obfs_password) {
+        (None, None) => (),
+        (Some(kind), Some(password)) if kind == SALAMANDER => {
+            auth["obfs"] = json!({"type":SALAMANDER,"password":password})
+        }
+        _ => return Err(Error::Option),
     }
     let tls = if security == "none" {
         Value::Null
