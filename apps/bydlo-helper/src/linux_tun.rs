@@ -676,6 +676,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn management_applies_tun_mtu_to_the_planned_addresses() {
+        let with_mtu = UP.replace(
+            ">UPDOWN:ENV,END",
+            ">UPDOWN:ENV,tun_mtu=1400\r\n>UPDOWN:ENV,END",
+        );
+        let nets = vpn::management(
+            &mut with_mtu.as_bytes(),
+            "bydlo0",
+            FakeHost::environment(),
+            true,
+        )
+        .unwrap();
+        let mtus: Vec<_> = nets
+            .iter()
+            .filter_map(|n| match n {
+                Net::Address(a) => Some(a.mtu),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(mtus, [Some(1400)]);
+
+        // Without tun_mtu the planned addresses keep the system default.
+        let nets =
+            vpn::management(&mut UP.as_bytes(), "bydlo0", FakeHost::environment(), true).unwrap();
+        assert!(
+            nets.iter()
+                .all(|n| !matches!(n, Net::Address(a) if a.mtu.is_some()))
+        );
+    }
+
     fn config(engine: Engine) -> Config {
         let p = bydlo_core::import::parse_link("https://user:fake-secret@example.org:443").unwrap();
         let config = generate::generate(engine, &p, Mode::Tun, Routing::All).unwrap();

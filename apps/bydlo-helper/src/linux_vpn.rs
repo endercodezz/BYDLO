@@ -112,5 +112,5 @@ pub fn management(
     full: bool,
 ) -> io::Result<Vec<Net>> {
     let plan = crate::openvpn::management(input, full)?;
-    settings(link, env, plan.addresses, plan.routes, plan.dns, None)
+    settings(link, env, plan.addresses, plan.routes, plan.dns, plan.mtu)
 }
