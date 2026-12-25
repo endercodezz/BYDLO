@@ -245,19 +245,28 @@ fn server_port_for(protocol: &str) -> std::io::Result<u16> {
     if !matches!(protocol, "shadowsocks" | "hysteria2" | "tuic") {
         return free_port();
     }
-    // Windows can reserve different port ranges for UDP and TCP. Let the OS
-    // choose a UDP port and, for Shadowsocks, check TCP on that same port.
-    let mut retries = 16;
+    if protocol != "shadowsocks" {
+        return Ok(std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?
+            .local_addr()?
+            .port());
+    }
+    // Shadowsocks needs one port for TCP and UDP. Windows reserves different blocks of ports
+    // for each and hands out neighbours, so many tries in a row can land in one block. Let
+    // each protocol choose in turn.
+    let mut attempt = 0;
     loop {
-        let udp = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
-        let addr = udp.local_addr()?;
-        if protocol != "shadowsocks" {
-            return Ok(addr.port());
-        }
-        match std::net::TcpListener::bind(addr) {
-            Ok(_) => return Ok(addr.port()),
-            Err(err) if retries == 0 => return Err(err),
-            Err(_) => retries -= 1,
+        let port = if attempt % 2 == 0 {
+            free_port()?
+        } else {
+            server_port_for("tuic")?
+        };
+        let addr = (Ipv4Addr::LOCALHOST, port);
+        let both = std::net::TcpListener::bind(addr)
+            .and_then(|tcp| std::net::UdpSocket::bind(addr).map(|udp| (tcp, udp)));
+        match both {
+            Ok(_) => return Ok(port),
+            Err(err) if attempt == 255 => return Err(err),
+            Err(_) => attempt += 1,
         }
     }
 }
