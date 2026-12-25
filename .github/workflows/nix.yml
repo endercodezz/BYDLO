@@ -47,17 +47,17 @@ jobs:
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Check the flake (package, helper unit, formatting of outputs)
         run: nix flake check --print-build-logs --no-update-lock-file
-      - name: Inspect the package layout
+      # `bydlo` is the released archive once nix/release.json names one, else the source build.
+      # The archive of a future release is checked in offline.yml.
+      - name: Inspect the layout of the source package
         run: |
-          out=$(nix build --no-link --print-out-paths --no-update-lock-file .#bydlo)
-          test -x "$out/bin/bydlo"
-          test -x "$out/libexec/bydlo/bydlo-helper"
-          test ! -e "$out/bin/bydlo-helper"
-          bundle=$(dirname "$(readlink -f "$out/bin/bydlo")")
-          test "$bundle" = "$out/libexec/bydlo"
+          out=$(nix build --no-link --print-out-paths --no-update-lock-file .#bydlo-source)
+          bash nix/check-layout.sh "$out"
+          bundle="$out/libexec/bydlo"
           for engine in sing-box xray zapret2; do
             jq -er --arg id "$engine" --arg platform "linux-$(uname -m)" \
               '.[$id].assets[$platform] | "\(.sha256)  \(.url | split("/") | last)"' \
               components/components.lock.json | (cd "$bundle/components" && sha256sum -c -)
           done
-          test -f "$out/share/applications/bydlo.desktop"
+      - name: Inspect the layout of the default package
+        run: bash nix/check-layout.sh "$(nix build --no-link --print-out-paths --no-update-lock-file .#bydlo)"
