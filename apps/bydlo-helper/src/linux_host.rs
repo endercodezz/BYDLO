@@ -217,11 +217,19 @@ fn kind(engine: TunEngine) -> Option<Id> {
 
 /// The distribution's OpenVPN. A package that keeps it elsewhere (NixOS) names the path in
 /// `openvpn-path` beside the helper; only a file that `trusted` accepts can do that.
-fn openvpn_path(dir: &Path, trusted: fn(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
+fn openvpn_path(
+    dir: &Path,
+    system_dir: &Path,
+    trusted: fn(&Path) -> io::Result<()>,
+) -> io::Result<PathBuf> {
     use std::io::Read;
     let setting = dir.join("openvpn-path");
     match setting.symlink_metadata() {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok("/usr/sbin/openvpn".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // Merged /usr: resolve the distribution directory only. Keep refusing
+            // symlinks for the executable itself and for package overrides.
+            return Ok(system_dir.canonicalize()?.join("openvpn"));
+        }
         Err(e) => return Err(e),
         Ok(_) => {}
     }
@@ -238,10 +246,17 @@ fn openvpn_path(dir: &Path, trusted: fn(&Path) -> io::Result<()>) -> io::Result<
 }
 
 fn openvpn_binary() -> io::Result<PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
     let exe = std::env::current_exe()?;
     let dir = exe.parent().ok_or(io::ErrorKind::NotFound)?;
-    let path = openvpn_path(dir, crate::install::ensure_root_owned)?;
+    checked_binary(openvpn_path(
+        dir,
+        Path::new("/usr/sbin"),
+        crate::install::ensure_root_owned,
+    )?)
+}
+
+fn checked_binary(path: PathBuf) -> io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
     crate::install::ensure_root_owned(&path)?;
     let meta = path.symlink_metadata()?;
     if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
@@ -836,25 +851,33 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let trusted = |_: &Path| Ok(());
         let denied = |_: &Path| Err(io::ErrorKind::PermissionDenied.into());
-        // Without the file nothing is checked and the distribution's path is used.
-        assert_eq!(
-            openvpn_path(dir.path(), denied).unwrap(),
-            Path::new("/usr/sbin/openvpn")
-        );
+        let system = dir.path().join("sbin");
+        std::os::unix::fs::symlink("/usr/bin", &system).unwrap();
+        let resolved = openvpn_path(dir.path(), &system, denied).unwrap();
+        assert_eq!(resolved, Path::new("/usr/bin/openvpn"));
+        // Use an installed root-owned executable without running it.
+        assert!(checked_binary(resolved.with_file_name("true")).is_ok());
+        let writable = dir.path().join("openvpn");
+        std::fs::write(&writable, "").unwrap();
+        std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(checked_binary(writable).is_err());
         let setting = dir.path().join("openvpn-path");
         std::fs::write(&setting, "/nix/store/x-openvpn/bin/openvpn\n").unwrap();
         assert_eq!(
-            openvpn_path(dir.path(), trusted).unwrap(),
+            openvpn_path(dir.path(), &system, trusted).unwrap(),
             Path::new("/nix/store/x-openvpn/bin/openvpn")
         );
-        assert!(openvpn_path(dir.path(), denied).is_err());
+        assert!(openvpn_path(dir.path(), &system, denied).is_err());
         // The real rule refuses a file that others can replace, whoever runs the test.
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&setting, std::fs::Permissions::from_mode(0o666)).unwrap();
-        assert!(openvpn_path(dir.path(), crate::install::ensure_root_owned).is_err());
+        assert!(openvpn_path(dir.path(), &system, crate::install::ensure_root_owned).is_err());
         for bad in ["", "openvpn", "../openvpn"] {
             std::fs::write(&setting, bad).unwrap();
-            assert!(openvpn_path(dir.path(), trusted).is_err(), "{bad:?}");
+            assert!(
+                openvpn_path(dir.path(), &system, trusted).is_err(),
+                "{bad:?}"
+            );
         }
     }
 
