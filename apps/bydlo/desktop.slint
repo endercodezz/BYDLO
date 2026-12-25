@@ -1278,6 +1278,7 @@ export component Desktop inherits Window {
                             Text { text: @tr("Strategy"); color: root.ink; vertical-alignment: center; }
                             ComboBox {
                                 width: 200px; enabled: !root.zap && !root.zap-busy;
+                                accessible-label: @tr("Strategy");
                                 model: root.zap-strategies; current-index: root.zap-strategy;
                                 selected(_) => { root.zap-strategy = self.current-index; }
                             }
@@ -1292,6 +1293,7 @@ export component Desktop inherits Window {
                             Text { text: @tr("Game filter"); color: root.ink; vertical-alignment: center; }
                             ComboBox {
                                 width: 200px; enabled: !root.zap && !root.zap-busy;
+                                accessible-label: @tr("Game filter");
                                 model: [@tr("Off"), @tr("TCP"), @tr("UDP"), @tr("TCP and UDP")];
                                 current-index: root.zap-game;
                                 selected(_) => { root.zap-game = self.current-index; }
@@ -1345,6 +1347,7 @@ export component Desktop inherits Window {
                         Text { text: @tr("Language"); color: root.ink; vertical-alignment: center; }
                         ComboBox {
                             width: 168px;
+                            accessible-label: @tr("Language");
                             private property <string> russian: @tr("Русский");
                             private property <string> english: @tr("English");
                             model: [self.russian, self.english];
@@ -1372,6 +1375,7 @@ export component Desktop inherits Window {
                         height: 40px;
                         Text { text: @tr("Theme"); color: root.ink; vertical-alignment: center; }
                         ComboBox {
+                            accessible-label: @tr("Theme");
                             width: 168px; model: [@tr("System"), @tr("Light"), @tr("Dark")];
                             current-index <=> root.theme;
                         }
@@ -1510,6 +1514,7 @@ export component Desktop inherits Window {
                         LineEdit {
                             text <=> root.excluded-apps;
                             placeholder-text: @tr("org.example.app, org.example.chat");
+                            accessible-label: @tr("Apps outside the VPN (comma-separated package names)");
                             enabled: root.phase == Phase.idle;
                         }
                     }
@@ -1871,6 +1876,7 @@ export component Desktop inherits Window {
                 }
                 if !root.confirm-delete : LineEdit {
                     text <=> root.draft-name;
+                    accessible-label: @tr("Profile name");
                 }
                 if root.confirm-delete : Text {
                     text: @tr("“{}” and its saved credentials will be removed from this device.", root.profiles[root.editing].name);
@@ -2000,7 +2006,10 @@ export component Desktop inherits Window {
                     spacing: 10px;
                     if root.subscription-names.length > 0 : VerticalLayout {
                         spacing: 6px;
-                        ComboBox { model: root.subscription-names; current-index <=> root.feed; }
+                        ComboBox {
+                            model: root.subscription-names; current-index <=> root.feed;
+                            accessible-label: @tr("Subscription");
+                        }
                         HorizontalLayout {
                             spacing: 8px;
                             Action {
@@ -2013,8 +2022,14 @@ export component Desktop inherits Window {
                             }
                         }
                     }
-                    feed-name := LineEdit { placeholder-text: @tr("New subscription name"); }
-                    address := LineEdit { placeholder-text: @tr("HTTPS URL"); input-type: InputType.password; }
+                    feed-name := LineEdit {
+                        placeholder-text: @tr("New subscription name");
+                        accessible-label: self.placeholder-text;
+                    }
+                    address := LineEdit {
+                        placeholder-text: @tr("HTTPS URL"); input-type: InputType.password;
+                        accessible-label: self.placeholder-text;
+                    }
                     HorizontalLayout {
                         spacing: 8px;
                         Action {
@@ -2053,11 +2068,12 @@ export component Desktop inherits Window {
                 }
                 user := LineEdit {
                     visible: root.login-open; height: root.login-open ? self.preferred-height : 0px;
-                    placeholder-text: @tr("Username");
+                    placeholder-text: @tr("Username"); accessible-label: self.placeholder-text;
                 }
                 password := LineEdit {
                     visible: root.login-open; height: root.login-open ? self.preferred-height : 0px;
                     placeholder-text: @tr("Password"); input-type: InputType.password;
+                    accessible-label: self.placeholder-text;
                 }
                 if root.consent-open : Text {
                     text: @tr("Install the OpenVPN DCO driver?");
@@ -2183,11 +2199,13 @@ export component Desktop inherits Window {
                     visible: root.transfer-step != 3; height: root.transfer-step != 3 ? self.preferred-height : 0px;
                     enabled: !root.transfer-busy;
                     placeholder-text: @tr("Password"); input-type: InputType.password;
+                    accessible-label: self.placeholder-text;
                 }
                 second := LineEdit {
                     visible: root.transfer-step == 1; height: root.transfer-step == 1 ? self.preferred-height : 0px;
                     enabled: !root.transfer-busy;
                     placeholder-text: @tr("Repeat password"); input-type: InputType.password;
+                    accessible-label: self.placeholder-text;
                 }
                 if root.transfer-step == 1 && first.text != "" && !transfer-box.strong : Text {
                     text: @tr("Use at least 8 characters.");

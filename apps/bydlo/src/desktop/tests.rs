@@ -158,6 +158,85 @@ fn removing_a_subscription_needs_consent(ui: &Desktop) {
     slint::platform::update_timers_and_animations();
 }
 
+/// #931: a screen reader names every field and list, on every page and sheet.
+fn fields_and_lists_are_named(ui: &Desktop) {
+    use i_slint_backend_testing::{AccessibleRole, ElementQuery};
+    let mut seen = std::collections::BTreeSet::new();
+    let mut collect = |place: &str, count: usize| {
+        slint::platform::update_timers_and_animations();
+        let fields: Vec<_> = [AccessibleRole::TextInput, AccessibleRole::Combobox]
+            .into_iter()
+            .flat_map(|role| {
+                ElementQuery::from_root(ui)
+                    .match_accessible_role(role)
+                    .find_all()
+            })
+            .collect();
+        assert_eq!(fields.len(), count, "{place}");
+        for field in fields {
+            let label = field.accessible_label().unwrap_or_default();
+            let hint = field.accessible_placeholder_text().unwrap_or_default();
+            assert!(!label.is_empty(), "no label in {place}, hint “{hint}”");
+            seen.insert(label.to_string());
+        }
+    };
+    let (mock, zapret) = (ui.get_mock(), ui.get_zap_supported());
+    let (available, device) = (ui.get_device_mode_available(), ui.get_device_mode());
+    ui.invoke_select_language(Language::Ru);
+    ui.set_mock(false);
+    ui.set_zap_supported(true);
+    ui.set_device_mode_available(true);
+    ui.set_device_mode(true);
+    ui.set_page(1);
+    // TgWsProxy first, then Zapret: an open section names its button differently.
+    press(ui, "Дополнительно");
+    press(ui, "Дополнительно");
+    collect("tools", 8);
+    ui.set_page(2);
+    press(ui, "Дополнительно");
+    collect("settings", 7);
+    ui.set_android(true);
+    collect("Android settings", 7);
+    ui.set_android(false);
+    press(ui, "Скрыть дополнительные");
+    ui.set_page(1);
+    press(ui, "Скрыть дополнительные");
+    press(ui, "Скрыть дополнительные");
+    ui.set_page(0);
+    collect("VPN", 0);
+    let names = vec![slint::SharedString::from("A")];
+    ui.set_subscription_names(Rc::new(slint::VecModel::from(names)).into());
+    ui.set_subscriptions_open(true);
+    collect("subscriptions", 3);
+    ui.set_subscriptions_open(false);
+    ui.set_subscription_names(Default::default());
+    ui.set_login_open(true);
+    collect("OpenVPN login", 2);
+    ui.set_login_open(false);
+    ui.set_transfer_step(1);
+    collect("transfer", 2);
+    ui.set_transfer_step(0);
+    snapshot(ui, 50, 820., 580.);
+    press(ui, "Изменить профиль «Helsinki»");
+    collect("profile", 1);
+    press(ui, "Отмена");
+    for label in [
+        "Стратегия",
+        "Язык",
+        "Тема",
+        "Подписка",
+        "Имя профиля",
+        "Пароль",
+        "Приложения вне VPN (имена пакетов через запятую)",
+    ] {
+        assert!(seen.contains(label), "{label} in {seen:?}");
+    }
+    ui.set_mock(mock);
+    ui.set_zap_supported(zapret);
+    ui.set_device_mode_available(available);
+    ui.set_device_mode(device);
+}
+
 #[test]
 fn mock_desktop_session() {
     use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
@@ -669,6 +748,7 @@ fn mock_desktop_session() {
     ui.show_profiles(&vpn.profiles, 0);
     removing_a_subscription_needs_consent(&ui);
     ui.show_profiles(&vpn.profiles, 0);
+    fields_and_lists_are_named(&ui);
     for _ in 0..25 {
         vpn.toggle(&ui, policy, &store);
         assert_eq!(ui.menu().labels[1], "Отключить");
