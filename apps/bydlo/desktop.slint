@@ -59,6 +59,7 @@ export enum Notice {
     driver-required,
     protocol-unsupported,
     excluded-app,
+    missing-apps,
     engine-disabled,
     vpn-permission,
     vpn-settings-unavailable,
@@ -416,6 +417,9 @@ export component Desktop inherits Window {
     in-out property <bool> xray-enabled: true;
     in-out property <bool> awg-enabled: true;
     in-out property <string> excluded-apps;
+    /// Excluded apps that are not on this device, comma-separated (#942).
+    in property <string> missing-apps;
+    private property <string> missing-text: @tr("Not found on this device: {}. An app with a typo in its package name goes through the VPN. Apps without a launcher icon can also appear here.", missing-apps);
     // Settings → Advanced: saved values and the text being edited (#773, #785).
     in property <string> net-port;
     in property <string> net-dns;
@@ -743,7 +747,8 @@ export component Desktop inherits Window {
         if notice == Notice.driver-required { return @tr("Install the OpenVPN DCO driver in Settings first."); }
         if notice == Notice.awg-rejected { return @tr("Invalid or unsupported AmneziaWG configuration."); }
         if notice == Notice.awg-missing { return @tr("The AmneziaWG component is missing from the helper installation."); }
-        if notice == Notice.excluded-app { return @tr("Check the package names in Settings and make sure the excluded apps are installed."); }
+        if notice == Notice.excluded-app { return @tr("Check the package names of the excluded apps in Settings → Advanced."); }
+        if notice == Notice.missing-apps { return root.missing-text; }
         if notice == Notice.engine-disabled { return @tr("Enable an engine for this profile in Settings → Advanced."); }
         if notice == Notice.protocol-unsupported { return @tr("This VPN protocol is not available on this platform yet."); }
         if notice == Notice.vpn-settings-unavailable { return @tr("Cannot open VPN settings. Open them in Android settings."); }
@@ -1516,6 +1521,10 @@ export component Desktop inherits Window {
                             placeholder-text: @tr("org.example.app, org.example.chat");
                             accessible-label: @tr("Apps outside the VPN (comma-separated package names)");
                             enabled: root.phase == Phase.idle;
+                        }
+                        if root.missing-apps != "" : Text {
+                            text: root.missing-text;
+                            color: root.danger; wrap: word-wrap; font-size: 12px;
                         }
                     }
                     if !root.android : Text {

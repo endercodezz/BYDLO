@@ -772,6 +772,20 @@ impl Desktop {
         });
     }
 
+    /// Android: excluded apps that are not installed. Settings always name them; an active
+    /// device-wide VPN, also one started by the system, warns once, on every page (#942).
+    #[cfg_attr(not(any(target_os = "android", test)), allow(dead_code))]
+    pub(super) fn show_missing_apps(&self, names: &str) {
+        let news = self.get_missing_apps() != names;
+        self.set_missing_apps(names.into());
+        let active = news && self.get_phase() != Phase::Idle && self.get_device_active();
+        match self.get_notice() {
+            Notice::None if active && !names.is_empty() => self.set_notice(Notice::MissingApps),
+            Notice::MissingApps if names.is_empty() => self.set_notice(Notice::None),
+            _ => (),
+        }
+    }
+
     pub(super) fn show_profiles(&self, profiles: &Profiles, index: usize) {
         self.clear_latency();
         self.forget_shared_image();

@@ -158,6 +158,52 @@ fn removing_a_subscription_needs_consent(ui: &Desktop) {
     slint::platform::update_timers_and_animations();
 }
 
+/// #942: a missing excluded app is named in Settings and next to an active connection.
+fn missing_excluded_apps_are_shown(ui: &Desktop) {
+    let text = "Не найдены на устройстве: org.example.typo. Приложение с опечаткой в имени \
+                пакета пойдёт через VPN. Сюда могут попасть и приложения без значка в меню.";
+    let device = ui.get_device_mode();
+    ui.set_android(true);
+    ui.set_device_mode_available(true);
+    ui.set_page(2);
+    press(ui, "Дополнительно");
+    assert!(!shows(ui, text));
+    // Without a connection only Settings warn.
+    ui.show_missing_apps("org.example.typo");
+    assert!(shows(ui, text));
+    assert_eq!(ui.get_notice(), Notice::None);
+    press(ui, "Скрыть дополнительные");
+    ui.set_page(0);
+    ui.set_phase(Phase::Connected);
+    // The local proxy has no exclusions of apps.
+    ui.set_device_mode(false);
+    ui.show_missing_apps("");
+    ui.show_missing_apps("org.example.typo");
+    assert_eq!(ui.get_notice(), Notice::None);
+    ui.set_device_mode(true);
+    ui.show_missing_apps("");
+    ui.show_missing_apps("org.example.typo");
+    assert_eq!(ui.get_notice(), Notice::MissingApps);
+    assert!(!ui.get_connection_error() && shows(ui, text));
+    // A dismissed warning does not return with the window.
+    ui.set_notice(Notice::None);
+    ui.show_missing_apps("org.example.typo");
+    assert_eq!(ui.get_notice(), Notice::None);
+    // It goes away with its reason and never hides another message.
+    ui.set_notice(Notice::MissingApps);
+    ui.show_missing_apps("");
+    assert_eq!(ui.get_notice(), Notice::None);
+    ui.set_notice(Notice::ConnectionFailed);
+    ui.show_missing_apps("org.example.typo");
+    assert_eq!(ui.get_notice(), Notice::ConnectionFailed);
+    ui.show_missing_apps("");
+    ui.set_notice(Notice::None);
+    ui.set_phase(Phase::Idle);
+    ui.set_device_mode(device);
+    ui.set_device_mode_available(desktop::DEVICE_MODE);
+    ui.set_android(false);
+}
+
 /// #931: a screen reader names every field and list, on every page and sheet.
 fn fields_and_lists_are_named(ui: &Desktop) {
     use i_slint_backend_testing::{AccessibleRole, ElementQuery};
@@ -749,6 +795,7 @@ fn mock_desktop_session() {
     removing_a_subscription_needs_consent(&ui);
     ui.show_profiles(&vpn.profiles, 0);
     fields_and_lists_are_named(&ui);
+    missing_excluded_apps_are_shown(&ui);
     for _ in 0..25 {
         vpn.toggle(&ui, policy, &store);
         assert_eq!(ui.menu().labels[1], "Отключить");

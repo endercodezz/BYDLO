@@ -36,7 +36,7 @@ pub enum Error {
     Engine(#[from] engines::Error),
     #[error("the user did not allow the VPN connection")]
     Permission,
-    #[error("invalid or missing excluded application")]
+    #[error("invalid name of an excluded application")]
     ExcludedApp,
     #[error("Android did not create the VPN interface")]
     Interface,
@@ -173,6 +173,28 @@ fn exclude_apps(interface: &mut String, apps: &str) -> Result<(), Error> {
         let _ = writeln!(interface, "exclude {name}");
     }
     Ok(())
+}
+
+/// Excluded apps that are not on the device, for a warning (#942). They never stop a
+/// connection: an app may have been removed later. The names go only to the window.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn missing(apps: &str, lookup: impl FnOnce(&str) -> Option<Vec<u8>>) -> String {
+    let Some(names) = generate::parse_packages(apps).filter(|names| !names.is_empty()) else {
+        // A malformed list has its own error.
+        return String::new();
+    };
+    let names: Vec<_> = names.into_iter().collect();
+    let reply = lookup(&names.join("\n")).and_then(|reply| String::from_utf8(reply).ok());
+    let Some(reply) = reply else {
+        return String::new();
+    };
+    let reply: Vec<_> = reply.lines().collect();
+    names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| reply.contains(name))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// `components/android-engines/build.py` checks that the APK carries exactly these versions.
@@ -487,8 +509,8 @@ impl<N: Native> Tunnel<N> {
 pub(crate) use process::profiles_changed;
 #[cfg(target_os = "android")]
 pub use process::{
-    active, begin, cancel_start, close_window, connect, disconnect, end, lost, open_settings,
-    report, restore, retry, run, session, status, watch,
+    active, begin, cancel_start, close_window, connect, disconnect, end, lost, missing_apps,
+    open_settings, report, restore, retry, run, session, status, watch,
 };
 
 #[cfg(target_os = "android")]
@@ -557,6 +579,13 @@ mod process {
             .ensure_allowed(GuardedAction::PrivilegedOperation)
             .is_ok()
             && bydlo_platform::android::vpn_settings().is_ok()
+    }
+
+    /// Excluded apps that are not on this device, comma-separated.
+    pub fn missing_apps(apps: &str) -> String {
+        missing(apps, |names| {
+            bydlo_platform::android::missing_packages(names).ok()
+        })
     }
 
     /// Only called on the service worker for an Android system start.
@@ -940,6 +969,46 @@ mod tests {
             Err(Error::ExcludedApp)
         );
         assert_eq!(tunnel.begin(), None);
+        // The report says that the list was refused, never what is in it.
+        assert!(!tunnel.report(true, false, false).contains("org.example"));
+    }
+
+    #[test]
+    fn missing_excluded_apps_are_named_but_never_stop_a_connection() {
+        let apps = "org.example.typo, com.example.bank,org.example.removed";
+        let reply = |names: &str| {
+            assert_eq!(
+                names,
+                "com.example.bank\norg.example.removed\norg.example.typo"
+            );
+            Some(b"org.example.removed\norg.example.typo\nnot.asked".to_vec())
+        };
+        assert_eq!(
+            missing(apps, reply),
+            "org.example.removed, org.example.typo"
+        );
+        assert_eq!(missing(apps, |_| Some(Vec::new())), "");
+        assert_eq!(missing(apps, |_| None), "");
+        for nothing_to_ask in ["", " , ", "not a package"] {
+            assert_eq!(missing(nothing_to_ask, |_| panic!("asked")), "");
+        }
+        // The service still gets every name, also after the app was removed.
+        let tunnel = tunnel("");
+        let profile = bydlo_core::import::parse_link(LINK).unwrap();
+        let options = AndroidOptions {
+            excluded_apps: apps.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            tunnel.prepare(&profile, Routing::All, &options, false),
+            Ok(true)
+        );
+        let interface = tunnel.begin().unwrap();
+        for name in ["bank", "removed", "typo"] {
+            assert!(interface.contains(&format!("example.{name}\n")));
+        }
+        assert!(!tunnel.report(true, false, false).contains("example."));
+        tunnel.end(None);
     }
 
     #[test]

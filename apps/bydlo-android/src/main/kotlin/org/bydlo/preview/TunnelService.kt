@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.os.Build
@@ -169,8 +170,8 @@ class TunnelService : VpnService() {
         }, delay)
     }
 
-    // Only retry engine failures. A missing profile, revoked permission or a bad
-    // exclusion needs a user action, never a fallback profile or a consent dialog.
+    // Only retry engine failures. A missing profile or a revoked permission
+    // needs a user action, never a fallback profile or a consent dialog.
     private fun retryOrFinish(startId: Int, session: Long, connected: Long = 0L) {
         if (revoked || Native.session() != session) return finish(startId)
         if (!managed) return reconnectOrFinish(startId, session)
@@ -198,10 +199,7 @@ class TunnelService : VpnService() {
         close()
         val tun = try {
             establish(settings)
-        } catch (e: android.content.pm.PackageManager.NameNotFoundException) {
-            Native.end(Native.EXCLUDED_APP)
-            return finish(startId)
-        } catch (e: RuntimeException) {
+        } catch (e: Exception) {
             null
         }
         if (tun == null) {
@@ -268,7 +266,7 @@ class TunnelService : VpnService() {
         for (line in settings.lines()) {
             val part = line.split(' ')
             when (part[0]) {
-                "exclude" -> if (part[1] != packageName) builder.addDisallowedApplication(part[1])
+                "exclude" -> if (part[1] != packageName) exclude(builder, part[1])
                 "mtu" -> builder.setMtu(part[1].toInt())
                 "address" -> builder.addAddress(part[1], part[2].toInt())
                 "dns" -> builder.addDnsServer(part[1])
@@ -276,6 +274,16 @@ class TunnelService : VpnService() {
             }
         }
         return builder.establish()
+    }
+
+    // Most Android versions accept a package that is not installed. An app removed later must
+    // not stop the VPN on the others either; the window warns about it.
+    private fun exclude(builder: Builder, name: String) {
+        try {
+            builder.addDisallowedApplication(name)
+        } catch (e: PackageManager.NameNotFoundException) {
+            // Nothing to keep outside the VPN.
+        }
     }
 
     private fun showConnected() {
