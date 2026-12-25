@@ -34,7 +34,7 @@ impl Runner for Fake {
             bydlo_ipc::TunEngine::AmneziaWg => {
                 let wg = bydlo_core::tunnel_import::wireguard(req.config.expose()).unwrap();
                 assert!(generate::amneziawg(&wg).is_ok());
-                assert_eq!(wg.awg.get("Jc"), Some(&3));
+                assert_eq!(wg.awg["Jc"], "3");
                 assert_eq!(
                     req.version,
                     Package::current(Id::AmneziaWg).unwrap().version()
