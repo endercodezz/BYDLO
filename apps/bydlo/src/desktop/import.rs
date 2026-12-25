@@ -436,7 +436,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bydlo-formats-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let yaml = r#"proxies:
-  - {type: trojan, name: Work, server: example.org, port: 443, password: fake, udp: true}
+  - {type: trojan, name: Work, server: example.org, port: 443, password: fake, skip-cert-verify: true}
   - {type: unknown, password: private}
 rules: []
 "#;
