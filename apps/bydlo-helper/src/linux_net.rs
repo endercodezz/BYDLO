@@ -50,6 +50,9 @@ impl Cidr {
 pub struct Address {
     pub link: String,
     pub cidr: Cidr,
+    /// Set on the link before the address. The link and its MTU vanish together.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mtu: Option<u16>,
     pub present: bool,
 }
 
@@ -114,6 +117,7 @@ pub trait System {
     /// False when the link does not exist.
     fn address(&self, link: &str, cidr: &Cidr) -> io::Result<bool>;
     fn set_address(&mut self, link: &str, cidr: &Cidr, present: bool) -> io::Result<()>;
+    fn set_mtu(&mut self, link: &str, mtu: u16) -> io::Result<()>;
     fn route(&self, route: &Route) -> io::Result<bool>;
     /// Whether the table has routes outside the session link.
     fn foreign_routes(&self, family: Family, table: u32, link: &str) -> io::Result<bool>;
@@ -271,7 +275,12 @@ pub fn replace(sys: &mut impl System, expected: &Net, desired: &Net) -> io::Resu
         Err(e) => return Err(e),
     }
     match desired {
-        Net::Address(a) => sys.set_address(&a.link, &a.cidr, a.present)?,
+        Net::Address(a) => {
+            if let Some(mtu) = a.mtu.filter(|_| a.present) {
+                sys.set_mtu(&a.link, mtu)?;
+            }
+            sys.set_address(&a.link, &a.cidr, a.present)?
+        }
         Net::Route(r) => sys.set_route(r)?,
         Net::Rule(r) => sys.set_rule(r)?,
         Net::Dns(Dns::Resolved { link, settings }) => sys.set_link_dns(link, settings)?,
@@ -378,6 +387,7 @@ pub(crate) mod fake {
     pub(crate) struct Fake {
         pub(crate) links: BTreeSet<String>,
         pub(crate) addresses: Vec<(String, Cidr)>,
+        pub(crate) mtu: Vec<(String, u16)>,
         pub(crate) routes: Vec<Route>,
         pub(crate) rules: Vec<Rule>,
         pub(crate) dns: Vec<(String, LinkDns)>,
@@ -434,6 +444,13 @@ pub(crate) mod fake {
                 self.addresses.push((link.to_owned(), *cidr));
             }
             self.ack()
+        }
+        fn set_mtu(&mut self, link: &str, mtu: u16) -> io::Result<()> {
+            if !self.links.contains(link) {
+                return Err(io::ErrorKind::NotFound.into());
+            }
+            self.mtu.push((link.to_owned(), mtu));
+            Ok(())
         }
         fn route(&self, route: &Route) -> io::Result<bool> {
             let k = key(route, |r| r.present = true);
@@ -598,6 +615,7 @@ mod tests {
                 addr: [172, 19, 0, 1].into(),
                 prefix: 30,
             },
+            mtu: None,
             present: true,
         });
         assert_eq!(

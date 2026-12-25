@@ -76,6 +76,7 @@ pub struct Device {
     /// Peer endpoints. Each needs a host route outside the tunnel when it is routed inside.
     pub endpoints: Vec<SocketAddr>,
     pub dns: Vec<IpAddr>,
+    pub mtu: Option<u16>,
 }
 
 fn endpoint(host: &str, port: u16) -> Result<SocketAddr> {
@@ -96,7 +97,8 @@ pub fn amneziawg(wg: &WireGuard) -> Result<Device> {
         "private_key={}\nreplace_peers=true\n",
         hex(wg.private_key.expose())
     );
-    // The importer accepts only these integer parameters; UAPI names are lower case.
+    // The importer accepts only known parameters and rebuilds their values; UAPI names are
+    // lower case.
     for (key, value) in &wg.awg {
         let _ = writeln!(uapi, "{}={value}", key.to_ascii_lowercase());
     }
@@ -146,6 +148,7 @@ pub fn amneziawg(wg: &WireGuard) -> Result<Device> {
         routes,
         endpoints,
         dns: wg.dns.clone(),
+        mtu: wg.mtu,
     })
 }
 
@@ -159,6 +162,9 @@ pub fn amneziawg_conf(wg: &WireGuard) -> Secret<String> {
     if !wg.dns.is_empty() {
         let dns: Vec<_> = wg.dns.iter().map(IpAddr::to_string).collect();
         let _ = writeln!(out, "DNS={}", dns.join(","));
+    }
+    if let Some(mtu) = wg.mtu {
+        let _ = writeln!(out, "MTU={mtu}");
     }
     for (key, value) in &wg.awg {
         let _ = writeln!(out, "{key}={value}");

@@ -21,7 +21,7 @@ use netlink_packet_core::{
 use netlink_packet_route::{
     AddressFamily, RouteNetlinkMessage,
     address::{AddressAttribute, AddressMessage},
-    link::{LinkFlags, LinkMessage},
+    link::{LinkAttribute, LinkFlags, LinkMessage},
     route::{RouteAddress, RouteAttribute, RouteMessage, RouteProtocol, RouteScope, RouteType},
     rule::{RuleAction, RuleAttribute, RuleFlags, RuleMessage},
 };
@@ -404,6 +404,15 @@ impl System for Host {
                 }
                 _ => false,
             }))
+    }
+    fn set_mtu(&mut self, link: &str, mtu: u16) -> io::Result<()> {
+        ensure_process_allows(GuardedAction::PrivilegedOperation)?;
+        let index = self.netlink.index(link)?.ok_or(io::ErrorKind::NotFound)?;
+        let mut message = LinkMessage::default();
+        message.header.index = index;
+        message.attributes.push(LinkAttribute::Mtu(mtu.into()));
+        self.netlink
+            .change(RouteNetlinkMessage::SetLink(message), 0)
     }
     fn set_address(&mut self, link: &str, cidr: &Cidr, present: bool) -> io::Result<()> {
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;

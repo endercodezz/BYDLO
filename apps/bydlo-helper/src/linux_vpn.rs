@@ -30,6 +30,7 @@ fn settings(
     addresses: Vec<Prefix>,
     routes: Vec<Prefix>,
     dns: Vec<IpAddr>,
+    mtu: Option<u16>,
 ) -> io::Result<Vec<Net>> {
     let enabled = |ip: IpAddr| ip.is_ipv4() || env.ipv6;
     let mut nets = Vec::new();
@@ -40,6 +41,7 @@ fn settings(
         nets.push(Net::Address(Address {
             link: link.into(),
             cidr: cidr(p),
+            mtu,
             present: true,
         }));
     }
@@ -86,8 +88,15 @@ pub(super) fn amnezia(
         return Err(Refusal::InvalidConfig);
     }
     let body = Secret::new(format!("fwmark={}\n{}", POLICY.mark, device.uapi.expose()));
-    let nets = settings(link, env, device.addresses, device.routes, device.dns)
-        .map_err(|_| Refusal::InvalidConfig)?;
+    let nets = settings(
+        link,
+        env,
+        device.addresses,
+        device.routes,
+        device.dns,
+        device.mtu,
+    )
+    .map_err(|_| Refusal::InvalidConfig)?;
     if !nets.iter().any(|n| matches!(n, Net::Route(_))) {
         return Err(Refusal::InvalidConfig);
     }
@@ -103,5 +112,5 @@ pub fn management(
     full: bool,
 ) -> io::Result<Vec<Net>> {
     let plan = crate::openvpn::management(input, full)?;
-    settings(link, env, plan.addresses, plan.routes, plan.dns)
+    settings(link, env, plan.addresses, plan.routes, plan.dns, None)
 }

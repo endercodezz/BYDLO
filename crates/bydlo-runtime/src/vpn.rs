@@ -78,7 +78,7 @@ fn wireguard(profile: &ImportedProfile) -> Result<Plan, engines::Error> {
     let wg = bydlo_core::tunnel_import::wireguard(text.expose())
         .map_err(|_| generate::Error::Credentials)?;
     let device = generate::amneziawg(&wg)?;
-    let mut interface = String::from("mtu 1280\n");
+    let mut interface = format!("mtu {}\n", device.mtu.unwrap_or(1280));
     for address in device.addresses {
         let _ = writeln!(interface, "address {} {}", address.ip, address.bits);
     }
