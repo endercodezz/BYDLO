@@ -229,8 +229,39 @@ jobs:
             --volume "$PWD/scripts/linux/check-package.sh:/check-package.sh:ro" \
             "$IMAGE" sh /check-package.sh /packages
 
+  # The archive must work as the NixOS package before it is published (#891): its libraries
+  # resolve and the layout is right. Nothing is started.
+  nix-package:
+    needs: package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-Linux-X64
+          path: .tmp/release
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
+      - name: Build the NixOS package from the archive
+        run: |
+          archive=("$PWD"/.tmp/release/bydlo-*-linux-x86_64.tar.gz)
+          [[ ${#archive[@]} == 1 && -f "${archive[0]}" ]]
+          export ARCHIVE="${archive[0]}"
+          # shellcheck disable=SC2016 # Nix expands these, not the shell
+          out=$(nix build --impure --no-link --print-out-paths --print-build-logs --expr '
+            let
+              flake = builtins.getFlake (toString ./.);
+              pkgs = flake.inputs.nixpkgs.legacyPackages.x86_64-linux;
+            in
+            pkgs.callPackage ./nix/release.nix {
+              version = "check";
+              archive = /. + builtins.getEnv "ARCHIVE";
+            }')
+          bash nix/check-layout.sh "$out"
+
   checksums:
-    needs: [package, linux-packages, android]
+    needs: [package, linux-packages, nix-package, android]
     permissions:
       actions: read
       contents: write

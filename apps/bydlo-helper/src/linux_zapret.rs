@@ -66,18 +66,15 @@ fn remove_tree(dir: &Path) -> io::Result<()> {
 }
 
 impl<O: Os> LinuxZapret<O> {
-    /// `state` is the root-only helper state directory. A crashed session is cleaned up
-    /// here; a failure keeps the marker, and the next prepare retries it.
+    /// `state` is the root-only helper state directory.
     pub fn new(os: O, state: PathBuf, policy: SafetyPolicy) -> Self {
-        let mut backend = Self {
+        Self {
             os,
             policy,
             state,
             staged: None,
             table: false,
-        };
-        let _ = backend.recover();
-        backend
+        }
     }
 
     fn allow(&self, action: GuardedAction) -> io::Result<()> {
@@ -97,6 +94,10 @@ impl<O: Os> LinuxZapret<O> {
         let bytes = serde_json::to_vec(&marker).map_err(io::Error::other)?;
         bydlo_runtime::storage::atomic(&self.marker(), &bytes).map_err(io::Error::other)
     }
+}
+
+impl<O: Os> Backend for LinuxZapret<O> {
+    type Failure = io::Error;
 
     /// Finish a session that a crashed helper left behind. Its `nfqws2` died with the
     /// helper (the service stops the whole control group), but the table persists.
@@ -117,10 +118,6 @@ impl<O: Os> LinuxZapret<O> {
         remove_tree(&self.state.join(&marker.dir))?;
         fs::remove_file(self.marker())
     }
-}
-
-impl<O: Os> Backend for LinuxZapret<O> {
-    type Failure = io::Error;
 
     fn platform(&self) -> Platform {
         Platform::Linux

@@ -13,7 +13,10 @@ pub struct WireGuard {
     pub private_key: Secret<[u8; 32]>,
     pub addresses: Vec<String>,
     pub dns: Vec<IpAddr>,
-    pub awg: BTreeMap<String, u32>,
+    /// Interface MTU. Without it every platform uses its own default.
+    pub mtu: Option<u16>,
+    /// AmneziaWG parameters, checked and in canonical form: they go to the engine as they are.
+    pub awg: BTreeMap<String, String>,
     pub peers: Vec<Peer>,
 }
 #[allow(missing_debug_implementations)]
@@ -42,6 +45,76 @@ fn networks(s: &str) -> Option<Vec<String>> {
         })
         .collect()
 }
+/// `n` or a range `a-b`, as AmneziaWG 2.0 allows for the message headers.
+fn header(s: &str) -> Option<String> {
+    let number = |s: &str| s.trim().parse::<u32>().ok();
+    Some(match s.split_once('-') {
+        None => number(s)?.to_string(),
+        Some((from, to)) => {
+            let (from, to) = (number(from)?, number(to)?);
+            if from > to {
+                return None;
+            }
+            format!("{from}-{to}")
+        }
+    })
+}
+
+/// The signature packet of one `I` parameter: the documented tags and nothing between them.
+/// The text becomes a line of the engine's protocol, so it is rebuilt instead of copied.
+fn signature(s: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut size = 0usize;
+    let mut rest = s.trim();
+    while !rest.is_empty() {
+        let (tag, tail) = rest.strip_prefix('<')?.split_once('>')?;
+        let mut words = tag.split_whitespace();
+        let (name, value) = (words.next()?, words.next());
+        if words.next().is_some() {
+            return None;
+        }
+        let (length, value) = match (name, value) {
+            ("t", None) => (4, None),
+            ("b", Some(hex)) => {
+                let hex = hex.strip_prefix("0x")?;
+                if hex.is_empty()
+                    || hex.len() % 2 != 0
+                    || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+                {
+                    return None;
+                }
+                (hex.len() / 2, Some(format!("0x{hex}")))
+            }
+            ("r" | "rc" | "rd", Some(n)) => {
+                let n: u16 = n.parse().ok()?;
+                (n.into(), Some(n.to_string()))
+            }
+            _ => return None,
+        };
+        size += length;
+        if size > crate::limits::SIGNATURE_BYTES {
+            return None;
+        }
+        match value {
+            Some(value) => out.push_str(&format!("<{name} {value}>")),
+            None => out.push_str(&format!("<{name}>")),
+        }
+        rest = tail.trim_start();
+    }
+    Some(out)
+}
+
+/// The value ranges are those of the engine's own parser.
+fn awg_parameter(key: &str, value: &str) -> Option<String> {
+    match key {
+        "Jc" | "Jmin" | "Jmax" => Some(value.parse::<u32>().ok()?.to_string()),
+        "S1" | "S2" | "S3" | "S4" => Some(value.parse::<u16>().ok()?.to_string()),
+        "H1" | "H2" | "H3" | "H4" => header(value),
+        "I1" | "I2" | "I3" | "I4" | "I5" => signature(value),
+        _ => None,
+    }
+}
+
 fn peer(mut fields: Fields<'_>) -> Option<Peer> {
     let (server, port) = fields.remove("Endpoint")?.rsplit_once(':')?;
     let endpoint = (host(server).ok()?, port.parse().ok()?);
@@ -93,7 +166,9 @@ pub fn wireguard(input: &str) -> Result<WireGuard, Invalid> {
         let Some((k, v)) = line.split_once('=') else {
             return Err(err);
         };
-        if v.trim().is_empty()
+        // The AmneziaVPN app writes unused signature packets as empty values.
+        let optional = current.is_none() && matches!(k.trim(), "I1" | "I2" | "I3" | "I4" | "I5");
+        if (v.trim().is_empty() && !optional)
             || current
                 .as_mut()
                 .unwrap_or(&mut interface)
@@ -121,23 +196,35 @@ pub fn wireguard(input: &str) -> Result<WireGuard, Invalid> {
             dns.push(ip.trim().parse().map_err(|_| Invalid(1))?)
         }
     }
+    let mtu = match interface.remove("MTU") {
+        Some(v) => Some(v.parse::<u16>().map_err(|_| Invalid(1))?),
+        None => None,
+    };
+    // Systems refuse IPv6 on an interface below its minimum MTU.
+    let ipv6 = addresses
+        .iter()
+        .chain(peers.iter().flat_map(|p| &p.allowed_ips))
+        .any(|net| net.contains(':'));
+    let lowest = if ipv6 { 1280 } else { 576 };
+    if mtu.is_some_and(|n| !(lowest..=9000).contains(&n)) {
+        return Err(Invalid(1));
+    }
+    let number = |key: &str| interface.get(key).and_then(|v| v.parse::<u32>().ok());
+    if matches!((number("Jmin"), number("Jmax")), (Some(a), Some(b)) if a > b) {
+        return Err(Invalid(1));
+    }
     let mut awg = BTreeMap::new();
     for (k, v) in interface {
-        if !matches!(
-            k,
-            "Jc" | "Jmin" | "Jmax" | "S1" | "S2" | "H1" | "H2" | "H3" | "H4"
-        ) {
-            return Err(Invalid(1));
+        let value = awg_parameter(k, v).ok_or(Invalid(1))?;
+        if !value.is_empty() {
+            awg.insert(k.to_owned(), value);
         }
-        awg.insert(k.to_owned(), v.parse().map_err(|_| Invalid(1))?);
-    }
-    if matches!((awg.get("Jmin"),awg.get("Jmax")),(Some(a),Some(b)) if a>b) {
-        return Err(Invalid(1));
     }
     Ok(WireGuard {
         private_key,
         addresses,
         dns,
+        mtu,
         awg,
         peers,
     })

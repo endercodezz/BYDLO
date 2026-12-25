@@ -77,6 +77,14 @@ fn valid_outbound(o: &Value) -> bool {
                             .is_none_or(|h| fields(h, &["Host"]) && text(&h["Host"]))
                 }
                 "alter_id" if kind == "vmess" => value.is_u64(),
+                "obfs" if kind == "hysteria2" => {
+                    fields(value, &["type", "password"])
+                        && value["type"] == super::SALAMANDER
+                        && text(&value["password"])
+                }
+                "congestion_control" | "udp_relay_mode" if kind == "tuic" => {
+                    value.as_str().is_some_and(|v| super::valid_tuic(key, v))
+                }
                 key => auth.contains(&key) && text(value),
             })
         })

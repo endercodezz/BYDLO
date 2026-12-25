@@ -181,6 +181,9 @@ pub(crate) fn restore() -> Result<bool, Error> {
                     } => Err(Error::Busy),
                     _ => Err(Error::Process),
                 },
+                Response::Status {
+                    activity: Activity::JournalDamaged,
+                } => Err(Error::Journal),
                 Response::Status { .. } => Err(Error::Busy),
                 _ => Err(Error::Process),
             }
@@ -188,6 +191,36 @@ pub(crate) fn restore() -> Result<bool, Error> {
         .await
         .map_err(|_| Error::Process)?
     })
+}
+/// The user agreed to put a damaged journal aside. Like [`restore`], on a dedicated thread.
+pub(crate) fn archive_journal() -> Result<(), Error> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| Error::Process)?;
+    rt.block_on(async {
+        timeout(limits::app(limits::TUN_STOP), async {
+            match handshake().await? {
+                Some(mut pipe) => archive(&mut pipe).await,
+                None => Ok(()),
+            }
+        })
+        .await
+        .map_err(|_| Error::Process)?
+    })
+}
+async fn archive(pipe: &mut (impl AsyncRead + AsyncWrite + Unpin)) -> Result<(), Error> {
+    match exchange(pipe, Request::Status {}).await? {
+        Response::Status {
+            activity: Activity::JournalDamaged,
+        } => match exchange(pipe, Request::ArchiveJournal {}).await? {
+            Response::Done => Ok(()),
+            _ => Err(Error::Process),
+        },
+        // Only the journal of the user was damaged.
+        Response::Status { .. } => Ok(()),
+        _ => Err(Error::Process),
+    }
 }
 /// One consented driver setup on a dedicated thread, like [`restore`].
 #[cfg(windows)]
@@ -311,6 +344,9 @@ async fn begin(
         Response::Refused {
             reason: bydlo_ipc::Refusal::Driver,
         } => return Err(Error::DriverRequired),
+        Response::Refused {
+            reason: bydlo_ipc::Refusal::Journal,
+        } => return Err(Error::Journal),
         // The installed helper was built for another BYDLO release.
         Response::Refused {
             reason: bydlo_ipc::Refusal::VersionMismatch,
@@ -441,6 +477,9 @@ impl ZapretSession {
             Response::Refused {
                 reason: bydlo_ipc::Refusal::Unsupported,
             } => return Err(Error::HelperRequired),
+            Response::Refused {
+                reason: bydlo_ipc::Refusal::Journal,
+            } => return Err(Error::Journal),
             _ => return Err(Error::Process),
         }
         let (stop, rx) = oneshot::channel();

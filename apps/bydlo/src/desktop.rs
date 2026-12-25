@@ -39,7 +39,10 @@ use generated::{ComponentRow, Desktop, Language, Metrics, Notice, Phase, Recover
 impl Desktop {
     fn configure(&self, p: &Settings) -> Result<(), slint::SelectBundledTranslationError> {
         self.set_app_version(bydlo_runtime::VERSION.into());
-        self.set_nix_package(option_env!("BYDLO_NIX_PACKAGE") == Some("1"));
+        // Known at run time, so the package can use the released binary.
+        self.set_nix_package(
+            std::env::current_exe().is_ok_and(|exe| exe.starts_with("/nix/store")),
+        );
         components::show(self);
         if let Ok(package) = Package::current(Id::OpenVpn) {
             self.set_openvpn_version(package.version().into());

@@ -2,13 +2,12 @@
 use super::{MAX_PROFILES, ProfileError, Profiles, Source, additions, finish_delete};
 use crate::{
     IMPORT_BYTES,
-    import::{Parsed, parse_text},
+    import::{ImportReport, Parsed, parse_text},
     network::{Client, Purpose, Transport, Trigger},
     storage::{Loaded, Settings, Store, StoreError, writer_lock},
     vault::Vault,
 };
 use bydlo_core::{
-    config_import::Warning,
     profile::{ImportedProfile, Protocol, Secret},
     transfer::valid_feed,
 };
@@ -47,16 +46,27 @@ pub enum Error {
     Storage(#[from] ProfileError),
 }
 
+/// A committed change.
+#[allow(missing_debug_implementations)] // Holds credentials (ADR-0005).
+pub struct Changed {
+    pub profiles: Profiles,
+    /// The profile to show.
+    pub index: usize,
+    /// What the downloaded list had besides the saved servers.
+    pub report: ImportReport,
+}
+
 impl Profiles {
     pub fn change_subscription<T: Transport>(
         &self,
         store: &Store,
         client: Option<&mut Client<T>>,
         change: Change,
-    ) -> Result<(Self, usize), Error> {
-        self.change_with(store, OsKeyring, client, change)
+    ) -> Result<Changed, Error> {
+        self.change_mapped(store, OsKeyring, client, change, &mut [])
     }
 
+    #[cfg(test)]
     fn change_with<T: Transport>(
         &self,
         store: &Store,
@@ -65,6 +75,7 @@ impl Profiles {
         change: Change,
     ) -> Result<(Self, usize), Error> {
         self.change_mapped(store, keys, client, change, &mut [])
+            .map(|changed| (changed.profiles, changed.index))
     }
 
     fn change_mapped<T: Transport>(
@@ -74,7 +85,7 @@ impl Profiles {
         client: Option<&mut Client<T>>,
         change: Change,
         positions: &mut [Option<usize>],
-    ) -> Result<(Self, usize), Error> {
+    ) -> Result<Changed, Error> {
         // Not held during the download below.
         let guard = writer_lock(store.directory())
             .map_err(StoreError::Io)
@@ -117,6 +128,7 @@ impl Profiles {
                 (source.name.clone(), source.members.clone(), address)
             }
         };
+        let mut report = ImportReport::default();
         let batch = if let Some(url) = &address {
             if !url
                 .expose()
@@ -138,20 +150,22 @@ impl Profiles {
                 return Err(Error::Invalid);
             };
             // Desktop JSON is an explicit local import, never a subscription revision.
+            // A list without one usable server is an error and keeps the saved revision.
             if data.profiles.is_empty()
                 || data
                     .profiles
                     .iter()
                     .any(|p| matches!(p.profile.protocol, Protocol::Custom { .. }))
-                || !data.skipped.is_empty()
-                || data
-                    .clash_warnings
-                    .iter()
-                    .any(|w| matches!(w, Warning::Skipped(_)))
             {
                 return Err(Error::Invalid);
             }
-            additions(std::iter::empty(), data)?
+            report = ImportReport::of(&data);
+            // Every full Clash configuration has other sections.
+            report.extra_sections = false;
+            let count = data.profiles.len();
+            let batch = additions(std::iter::empty(), data)?;
+            report.duplicates = count.saturating_sub(batch.len());
+            batch
         } else {
             Vec::new()
         };
@@ -248,7 +262,11 @@ impl Profiles {
             _ if remove => 0,
             _ => index,
         };
-        Ok((Self(updated, feeds), shown))
+        Ok(Changed {
+            profiles: Self(updated, feeds),
+            index: shown,
+            report,
+        })
     }
 }
 
@@ -338,9 +356,9 @@ impl Profiles {
             };
             let change = Change::Scheduled(feed, active);
             match current.change_mapped(store, keys(), Some(client), change, &mut round.positions) {
-                Ok((profiles, shown)) => {
-                    active = active.map(|_| shown);
-                    round.updated = Some((profiles, shown));
+                Ok(changed) => {
+                    active = active.map(|_| changed.index);
+                    round.updated = Some((changed.profiles, changed.index));
                 }
                 // The provider dropped the connected server. The next round tries again.
                 Err(_) => round.success = false,
@@ -646,6 +664,53 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_entries_are_counted_and_the_rest_is_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().into());
+        let keys = Keys::default();
+        let change = |profiles: &Profiles, body, change| {
+            let mut client = Client::new(Fake(Some(body)));
+            profiles
+                .change_mapped(&store, &keys, Some(&mut client), change, &mut [])
+                .unwrap()
+        };
+        let links = "#profile-title: Fake\n\nsocks://example.net:1080#A\nsocks://example.net:1080#A\n\
+                     trojan://sample@example.net:443?type=grpc\ninvalid";
+        let added = change(&Profiles::default(), links, Change::add("A", URL));
+        assert_eq!(added.profiles.labels().len(), 1);
+        assert_eq!((added.report.invalid, added.report.duplicates), (2, 1));
+        assert!(added.report.incomplete());
+
+        let clash = r#"mode: rule
+proxies:
+  - {type: trojan, server: a.example.org, port: 443, password: sample, unknown: true}
+  - {type: trojan, server: b.example.org, port: 443, password: sample, network: grpc}"#;
+        let updated = change(&added.profiles, clash, Change::Refresh(0));
+        assert_eq!(updated.profiles.labels().len(), 1);
+        assert_eq!(
+            updated.report,
+            ImportReport {
+                invalid: 1,
+                ignored_options: 1,
+                ..Default::default()
+            }
+        );
+        let loaded = Profiles::load_with(&store, &keys).unwrap();
+        assert!(loaded.items().eq(updated.profiles.items()));
+
+        // The schedule accepts the same lists and follows the connected server.
+        enable(&store);
+        let mut client = Client::new(Fake(Some(
+            "vless://broken\ntrojan://sample@a.example.org:443",
+        )));
+        let round = loaded.refresh_with(&store, || &keys, &mut client, Some(0));
+        assert!(round.success);
+        assert_eq!(round.positions, [Some(0)]);
+        let clean = change(&round.updated.unwrap().0, NEW, Change::Refresh(0));
+        assert!(!clean.report.incomplete());
+    }
+
+    #[test]
     fn failed_refresh_preserves_both_files() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path().into());
@@ -675,10 +740,10 @@ mod tests {
             Some(""),
             Some("invalid"),
             Some(r#"{"outbounds":[{"type":"direct"}]}"#),
-            Some("socks://example.net:1080\ninvalid"),
+            Some("#profile-title: Fake"),
+            Some("trojan://sample@example.net:443?type=grpc\ninvalid"),
             Some(
                 r#"proxies:
-  - {type: trojan, server: a.example.org, port: 443, password: sample, network: tcp}
   - {type: trojan, server: b.example.org, port: 443, password: sample, network: grpc}"#,
             ),
         ] {

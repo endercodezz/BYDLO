@@ -418,7 +418,7 @@ impl Device for Windows {
         routes: &[Prefix],
         dns: &[std::net::IpAddr],
     ) -> io::Result<()> {
-        WindowsAwg::configure_adapter(name, addresses, routes, dns)
+        WindowsAwg::configure_adapter(name, addresses, routes, dns, None)
     }
     fn stop(&mut self, expected: &Adapter) -> io::Result<()> {
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;

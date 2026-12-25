@@ -43,9 +43,24 @@
             cargo = toolchain;
             rustc = toolchain;
           };
+          # The latest published release (docs/BUILD.md). Releases have only x86_64 archives;
+          # aarch64 and a checkout without a recorded release build from source.
+          release = lib.importJSON ./nix/release.json;
+          released = system == "x86_64-linux" && release.version != null;
         in
         rec {
-          bydlo = pkgs.callPackage ./nix/package.nix { inherit rustPlatform; };
+          bydlo-source = pkgs.callPackage ./nix/package.nix { inherit rustPlatform; };
+          bydlo =
+            if released then
+              pkgs.callPackage ./nix/release.nix {
+                inherit (release) version;
+                archive = pkgs.fetchurl {
+                  url = "https://github.com/endercodezz/BYDLO/releases/download/v${release.version}/bydlo-${release.version}-linux-x86_64.tar.gz";
+                  inherit (release) sha256;
+                };
+              }
+            else
+              bydlo-source;
           default = bydlo;
         }
       );
@@ -57,7 +72,7 @@
       devShells = forSystems (
         system: pkgs:
         let
-          package = self.packages.${system}.bydlo;
+          package = self.packages.${system}.bydlo-source;
         in
         {
           default = pkgs.mkShell {
@@ -79,6 +94,7 @@
       checks = forSystems (
         system: pkgs: {
           package = (pkgs.extend self.overlays.default).bydlo;
+          source = self.packages.${system}.bydlo-source;
           helper-unit =
             (lib.nixosSystem {
               inherit system;

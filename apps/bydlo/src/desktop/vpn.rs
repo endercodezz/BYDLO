@@ -180,7 +180,7 @@ impl Vpn {
                 Ok(Err(Error::Missing(_))) => Notice::EngineMissing,
                 Ok(Err(Error::Integrity(_))) => Notice::ComponentIntegrity,
                 Ok(Err(Error::Safety(_))) => Notice::SafetyLock,
-                Ok(Err(Error::Proxy)) => Notice::ProxyRecoveryRequired,
+                Ok(Err(Error::Proxy | Error::Journal)) => Notice::ProxyRecoveryRequired,
                 Ok(Err(Error::ProxyUnsupported)) => Notice::ProxyUnsupported,
                 Ok(Err(Error::DriverRequired)) => Notice::DriverRequired,
                 Ok(Err(Error::Unsupported)) => Notice::ProtocolUnsupported,
@@ -348,8 +348,21 @@ fn helper_action(ui: &Desktop, policy: SafetyPolicy) {
 /// Settings → Restore network (#592): replay this user's unfinished BYDLO journals only.
 /// The runtime refuses while a session holds the lease, so an active session is never touched.
 fn restore_action(ui: &Desktop, policy: SafetyPolicy) {
+    ui.on_restore_network(recovery_action(ui, move || {
+        recovery::restore_network(policy)
+    }));
+    // The user agreed to put a damaged journal aside. Then show what is left to restore.
+    ui.on_archive_journal(recovery_action(ui, move || {
+        recovery::archive_damaged(policy).and_then(|()| recovery::restore_network(policy))
+    }));
+}
+
+fn recovery_action<F>(ui: &Desktop, work: F) -> impl Fn() + use<F>
+where
+    F: Fn() -> Result<Report, recovery::Error> + Copy + Send + 'static,
+{
     let weak = ui.as_weak();
-    ui.on_restore_network(move || {
+    move || {
         let Some(ui) = weak.upgrade() else { return };
         if ui.get_recovery_state() == RecoveryState::Running || ui.get_phase() != Phase::Idle {
             return;
@@ -357,7 +370,7 @@ fn restore_action(ui: &Desktop, policy: SafetyPolicy) {
         show_recovery(&ui, RecoveryState::Running, &Report::default());
         let weak = weak.clone();
         tokio::task::spawn_blocking(move || {
-            let result = recovery::restore_network(policy);
+            let result = work();
             let _ = weak.upgrade_in_event_loop(move |ui| {
                 let (state, report) = recovery_outcome(result);
                 show_recovery(&ui, state, &report);
@@ -370,11 +383,12 @@ fn restore_action(ui: &Desktop, policy: SafetyPolicy) {
                 }
             });
         });
-    });
+    }
 }
 
 fn recovery_outcome(result: Result<Report, recovery::Error>) -> (RecoveryState, Report) {
     match result {
+        Ok(report) if report.helper_damaged => (RecoveryState::Invalid, report),
         Ok(report) if report.helper_busy => (RecoveryState::Active, report),
         Ok(report)
             if report.restored.is_empty()
@@ -452,6 +466,11 @@ mod tests {
             ..report
         }));
         assert_eq!(state, RecoveryState::Active);
+        let damaged = Report {
+            helper_damaged: true,
+            ..Report::default()
+        };
+        assert_eq!(recovery_outcome(Ok(damaged)).0, RecoveryState::Invalid);
         assert_eq!(report.restored, [Resource::Proxy]);
         assert_eq!(report.retry, [Resource::Tun]);
         for (error, state) in [

@@ -77,6 +77,26 @@ fn unsupported_options_are_reported_without_disclosing_the_input() {
 }
 
 #[test]
+fn comments_are_not_entries() -> Result<(), E> {
+    let head = "#profile-title: Fake\n; note\n// support: https://example.org/help\n";
+    let list = "# servers\nsocks://example.org:1080\nbroken";
+    for body in [
+        format!("{head}{list}"),
+        format!("{head}{}", STANDARD.encode(list)),
+        STANDARD.encode(format!("{head}{list}")),
+    ] {
+        let result = parse_subscription(&body)?;
+        assert_eq!(result.profiles.len(), 1);
+        assert_eq!(result.skipped.len(), 1);
+        assert_eq!(result.skipped[0].error, E::Link);
+    }
+    assert!(matches!(parse_subscription(head), Err(E::Empty)));
+    // Wrapped base64 may start a line with slashes.
+    assert!(matches!(parse_subscription("//\n8="), Err(E::Encoding)));
+    Ok(())
+}
+
+#[test]
 fn shadowsocks_variants() -> Result<(), E> {
     let legacy = STANDARD.encode("aes-128-gcm:a@b@example.net:1234");
     for input in [

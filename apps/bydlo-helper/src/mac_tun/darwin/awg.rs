@@ -160,7 +160,8 @@ pub(super) fn start(s: &mut Session, cmd: &mut Command, input: Secret<String>) -
             IpAddr::V6(_) => super::command("/sbin/ifconfig", &[&s.link, "inet6", &addr, "alias"])?,
         };
     }
-    super::command("/sbin/ifconfig", &[&s.link, "mtu", "1420", "up"])?;
+    let mtu = device.mtu.unwrap_or(1420).to_string();
+    super::command("/sbin/ifconfig", &[&s.link, "mtu", &mtu, "up"])?;
     Ok(net)
 }
 

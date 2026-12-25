@@ -221,6 +221,7 @@ impl WindowsAwg {
         addresses: &[Prefix],
         routes: &[Prefix],
         dns: &[IpAddr],
+        mtu: Option<u16>,
     ) -> io::Result<()> {
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;
         let luid = luid(name)?.ok_or(io::ErrorKind::NotFound)?;
@@ -252,7 +253,7 @@ impl WindowsAwg {
         }
         for (family, used) in [(AF_INET, ipv4), (AF_INET6, ipv6)] {
             if used {
-                Self::metric(luid, family)?;
+                Self::interface(luid, family, mtu)?;
             }
         }
         // As in WireGuard for Windows, a route needs no address of its family on the adapter.
@@ -305,7 +306,7 @@ impl WindowsAwg {
             }
         }
     }
-    fn metric(luid: u64, family: u16) -> io::Result<()> {
+    fn interface(luid: u64, family: u16, mtu: Option<u16>) -> io::Result<()> {
         let mut row = MIB_IPINTERFACE_ROW::default();
         // SAFETY: row is a valid, writable MIB_IPINTERFACE_ROW for each call.
         unsafe { InitializeIpInterfaceEntry(&mut row) };
@@ -314,6 +315,9 @@ impl WindowsAwg {
         check(unsafe { GetIpInterfaceEntry(&mut row) })?;
         row.UseAutomaticMetric = 0;
         row.Metric = METRIC;
+        if let Some(mtu) = mtu {
+            row.NlMtu = mtu.into();
+        }
         row.SitePrefixLength = 0;
         check(unsafe { SetIpInterfaceEntry(&mut row) })
     }
@@ -430,7 +434,13 @@ impl Os for WindowsAwg {
         if self.running.as_ref().is_none_or(|job| job.name != name) {
             return Err(io::ErrorKind::NotFound.into());
         }
-        Self::configure_adapter(name, &device.addresses, &device.routes, &device.dns)
+        Self::configure_adapter(
+            name,
+            &device.addresses,
+            &device.routes,
+            &device.dns,
+            device.mtu,
+        )
     }
     fn stop(&mut self, name: &str) -> io::Result<()> {
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;

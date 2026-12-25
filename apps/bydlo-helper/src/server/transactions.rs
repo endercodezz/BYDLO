@@ -350,3 +350,53 @@ fn mock_policy_refuses_before_creating_service_storage() {
     ));
     assert!(!path.exists());
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_damaged_journal_is_reported_and_waits_for_consent() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("rollback.json");
+    std::fs::write(&journal, "damaged").unwrap();
+    let os = Fake::default();
+    let net = Network::open(dir.path(), os.clone(), policy()).unwrap();
+    let services = Arc::new(Mutex::new(net));
+    // The background retry never puts the file aside by itself.
+    let _ = tokio::time::timeout(
+        Duration::from_secs(5),
+        retry_recovery(policy(), services.clone()),
+    )
+    .await;
+    let mut net = services.lock().unwrap();
+    let mut owner = Connection::default();
+    owner.handle(&policy(), &mut *net, &HELLO);
+    let mut ask = |request: Request| owner.handle(&policy(), &mut *net, &request).0;
+    let damaged = Response::Refused {
+        reason: Refusal::Journal,
+    };
+    assert_eq!(
+        ask(Request::Status {}),
+        Response::Status {
+            activity: Activity::JournalDamaged
+        }
+    );
+    assert_eq!(ask(start()), damaged);
+    assert_eq!(ask(Request::RestoreNetwork {}), damaged);
+    assert_eq!(std::fs::read(&journal).unwrap(), b"damaged");
+    assert_eq!(*os.values.lock().unwrap(), [0; 4]);
+
+    assert_eq!(ask(Request::ArchiveJournal {}), Response::Done);
+    assert_eq!(ask(start()), Response::Done);
+    assert_eq!(ask(Request::StopTun {}), Response::Done);
+    // Nothing is left to put aside.
+    assert_eq!(
+        ask(Request::ArchiveJournal {}),
+        Response::Refused {
+            reason: Refusal::NotRunning
+        }
+    );
+    let copies = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| std::fs::read(path).is_ok_and(|bytes| bytes == b"damaged"))
+        .count();
+    assert_eq!(copies, 1);
+}

@@ -77,6 +77,12 @@ fn recover(policy: SafetyPolicy, manual: bool) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    if manual && report.helper_damaged {
+        eprintln!(
+            "Журнал службы BYDLO повреждён. Откройте «Настройки → Восстановить сеть». / The BYDLO Helper journal is damaged. Open Settings → Restore network."
+        );
+        return ExitCode::FAILURE;
+    }
     if manual && report.helper_busy {
         eprintln!(
             "Служба BYDLO занята. Повторите восстановление позже. / BYDLO Helper is busy. Retry recovery later."

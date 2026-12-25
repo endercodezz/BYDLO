@@ -268,6 +268,7 @@ fn targets(
             Net::Address(Address {
                 link: link.clone(),
                 cidr: tun_addresses(family),
+                mtu: None,
                 present: true,
             })
         }));
@@ -389,6 +390,9 @@ mod tests {
         fn set_address(&mut self, link: &str, cidr: &Cidr, present: bool) -> io::Result<()> {
             self.0.borrow_mut().net.set_address(link, cidr, present)
         }
+        fn set_mtu(&mut self, link: &str, mtu: u16) -> io::Result<()> {
+            self.0.borrow_mut().net.set_mtu(link, mtu)
+        }
         fn route(&self, route: &linux_net::Route) -> io::Result<bool> {
             self.0.borrow().net.route(route)
         }
@@ -491,7 +495,7 @@ mod tests {
     fn profile(engine: TunEngine) -> Config {
         if engine == TunEngine::AmneziaWg {
             Config(format!(
-                "[Interface]\nPrivateKey={KEY}\nAddress=10.8.0.2/32\nDNS=10.8.0.1\nJc=4\nH4=12345\n\
+                "[Interface]\nPrivateKey={KEY}\nAddress=10.8.0.2/32\nDNS=10.8.0.1\nMTU=1380\nJc=4\nH4=12345\n\
                 [Peer]\nPublicKey=AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=\nEndpoint=203.0.113.7:51820\nAllowedIPs=0.0.0.0/0\n"
             ))
         } else {
@@ -535,6 +539,7 @@ mod tests {
                     assert!(body.contains("jc=4\n") && body.contains("h4=12345\n"));
                     assert!(body.contains("endpoint=203.0.113.7:51820\n"));
                     assert!(body.ends_with("\n\n"));
+                    assert_eq!(world.net.mtu, [(link.clone(), 1380)]);
                 }
                 world.exited = true;
                 world.net.remove_link(&link);

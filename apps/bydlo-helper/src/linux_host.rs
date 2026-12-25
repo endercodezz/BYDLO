@@ -21,7 +21,7 @@ use netlink_packet_core::{
 use netlink_packet_route::{
     AddressFamily, RouteNetlinkMessage,
     address::{AddressAttribute, AddressMessage},
-    link::{LinkFlags, LinkMessage},
+    link::{LinkAttribute, LinkFlags, LinkMessage},
     route::{RouteAddress, RouteAttribute, RouteMessage, RouteProtocol, RouteScope, RouteType},
     rule::{RuleAction, RuleAttribute, RuleFlags, RuleMessage},
 };
@@ -215,13 +215,34 @@ fn kind(engine: TunEngine) -> Option<Id> {
     }
 }
 
-fn openvpn_binary() -> io::Result<&'static Path> {
-    use std::os::unix::fs::PermissionsExt;
-    let path = Path::new(option_env!("BYDLO_OPENVPN_PATH").unwrap_or("/usr/sbin/openvpn"));
+/// The distribution's OpenVPN. A package that keeps it elsewhere (NixOS) names the path in
+/// `openvpn-path` beside the helper; only a file that `trusted` accepts can do that.
+fn openvpn_path(dir: &Path, trusted: fn(&Path) -> io::Result<()>) -> io::Result<PathBuf> {
+    use std::io::Read;
+    let setting = dir.join("openvpn-path");
+    match setting.symlink_metadata() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok("/usr/sbin/openvpn".into()),
+        Err(e) => return Err(e),
+        Ok(_) => {}
+    }
+    trusted(&setting)?;
+    let mut text = String::new();
+    std::fs::File::open(&setting)?
+        .take(4096)
+        .read_to_string(&mut text)?;
+    let path = PathBuf::from(text.trim_end());
     if !path.is_absolute() {
         return Err(io::ErrorKind::InvalidInput.into());
     }
-    crate::install::ensure_root_owned(path)?;
+    Ok(path)
+}
+
+fn openvpn_binary() -> io::Result<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let exe = std::env::current_exe()?;
+    let dir = exe.parent().ok_or(io::ErrorKind::NotFound)?;
+    let path = openvpn_path(dir, crate::install::ensure_root_owned)?;
+    crate::install::ensure_root_owned(&path)?;
     let meta = path.symlink_metadata()?;
     if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 {
         return Err(io::ErrorKind::PermissionDenied.into());
@@ -404,6 +425,15 @@ impl System for Host {
                 }
                 _ => false,
             }))
+    }
+    fn set_mtu(&mut self, link: &str, mtu: u16) -> io::Result<()> {
+        ensure_process_allows(GuardedAction::PrivilegedOperation)?;
+        let index = self.netlink.index(link)?.ok_or(io::ErrorKind::NotFound)?;
+        let mut message = LinkMessage::default();
+        message.header.index = index;
+        message.attributes.push(LinkAttribute::Mtu(mtu.into()));
+        self.netlink
+            .change(RouteNetlinkMessage::SetLink(message), 0)
     }
     fn set_address(&mut self, link: &str, cidr: &Cidr, present: bool) -> io::Result<()> {
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;
@@ -800,6 +830,33 @@ mod resolved {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_package_names_openvpn_only_through_a_trusted_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let trusted = |_: &Path| Ok(());
+        let denied = |_: &Path| Err(io::ErrorKind::PermissionDenied.into());
+        // Without the file nothing is checked and the distribution's path is used.
+        assert_eq!(
+            openvpn_path(dir.path(), denied).unwrap(),
+            Path::new("/usr/sbin/openvpn")
+        );
+        let setting = dir.path().join("openvpn-path");
+        std::fs::write(&setting, "/nix/store/x-openvpn/bin/openvpn\n").unwrap();
+        assert_eq!(
+            openvpn_path(dir.path(), trusted).unwrap(),
+            Path::new("/nix/store/x-openvpn/bin/openvpn")
+        );
+        assert!(openvpn_path(dir.path(), denied).is_err());
+        // The real rule refuses a file that others can replace, whoever runs the test.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&setting, std::fs::Permissions::from_mode(0o666)).unwrap();
+        assert!(openvpn_path(dir.path(), crate::install::ensure_root_owned).is_err());
+        for bad in ["", "openvpn", "../openvpn"] {
+            std::fs::write(&setting, bad).unwrap();
+            assert!(openvpn_path(dir.path(), trusted).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn a_kernel_dump_of_our_rules_matches_them() {

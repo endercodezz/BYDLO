@@ -37,7 +37,8 @@ cargo run -p bydlo -- --mock
 
 ## NixOS
 
-`nix build` собирает пакет, `nix flake check` проверяет его. В `nix develop` есть нужный Rust и библиотеки, включены
+`nix build .#bydlo-source` собирает пакет из исходников, `nix build` берёт [готовый релиз](#пакет-nixos), если он указан.
+`nix flake check` проверяет оба. В `nix develop` есть нужный Rust и библиотеки, включены
 `BYDLO_SAFE_DEV` и `BYDLO_MOCK`. Оверлей `bydlo.overlays.default` добавляет пакет как `pkgs.bydlo`.
 Модуль и установка описаны в [NIXOS.md](NIXOS.md).
 
@@ -170,7 +171,8 @@ Ruleset ветки `main` требует `Rust (ubuntu-latest)`, `Rust (windows-
 2. собирает AmneziaWG, а на Apple Silicon ещё OpenVPN с OpenSSL и сверяет SHA-256 с
    [lock-файлом](../components/components.lock.json);
 3. собирает архив для каждой платформы, из него — установщики и пакеты, а отдельно — APK;
-4. ставит пакеты Linux в контейнеры Debian, Ubuntu, Fedora, openSUSE и Arch, проверяет файлы и удаляет их;
+4. ставит пакеты Linux в контейнеры Debian, Ubuntu, Fedora, openSUSE и Arch, проверяет файлы и удаляет их; собирает
+   из архива пакет NixOS;
 5. считает `SHA256SUMS`, публикует аттестацию сборки (Sigstore) и создаёт черновик релиза.
 
 Мейнтейнер проверяет черновик и публикует его вручную. Ручной запуск workflow сохраняет только артефакты GitHub Actions.
@@ -211,6 +213,20 @@ Ruleset ветки `main` требует `Rust (ubuntu-latest)`, `Rust (windows-
   ([ADR-0004](adr/0004-privileges.md#дополнение-appimage-690)).
 
 Репозитория apt для 0.9 нет.
+
+### Пакет NixOS
+
+[`nix/release.nix`](../nix/release.nix) берёт архив Linux x86_64 из релиза и только исправляет пути к библиотекам. Версию
+и SHA-256 задаёт [`nix/release.json`](../nix/release.json). Сразу после публикации релиза обновите его в `main` через PR:
+
+```json
+{
+  "version": "0.9.0-beta.1",
+  "sha256": "<строка для bydlo-0.9.0-beta.1-linux-x86_64.tar.gz из SHA256SUMS>"
+}
+```
+
+С `null` пакет собирается из исходников.
 
 ### Установщик macOS
 

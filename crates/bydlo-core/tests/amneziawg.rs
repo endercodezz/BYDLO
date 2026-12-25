@@ -51,6 +51,26 @@ fn uapi_snapshot() {
 }
 
 #[test]
+fn version_2_parameters_reach_the_engine_and_the_canonical_file() {
+    let extra = "MTU = 1380\nS3 = 8\nS4 = 16\nI1 = <b 0x0a> <r 16>\nI2 =\n[Peer]";
+    let input = source("203.0.113.7:51820", "0.0.0.0/0")
+        .replace("[Peer]", extra)
+        .replace("H1 = 1", "H1 = 10-20");
+    let wg = wireguard(&input).unwrap();
+    let device = amneziawg(&wg).unwrap();
+    let uapi = device.uapi.expose();
+    for line in ["h1=10-20\n", "i1=<b 0x0a><r 16>\n", "s3=8\n", "s4=16\n"] {
+        assert!(uapi.contains(line), "{line}");
+    }
+    assert!(!uapi.contains("i2") && !uapi.contains("mtu"));
+    assert_eq!(device.mtu, Some(1380));
+    let conf = amneziawg_conf(&wg);
+    let again = wireguard(conf.expose()).unwrap();
+    assert_eq!(amneziawg_conf(&again).expose(), conf.expose());
+    assert_eq!(amneziawg(&again).unwrap().mtu, Some(1380));
+}
+
+#[test]
 fn ipv6_endpoint_is_bracketed_and_names_are_refused() {
     let wg = wireguard(&source("[2001:db8::1]:443", "10.0.0.0/8")).unwrap();
     let device = amneziawg(&wg).unwrap();

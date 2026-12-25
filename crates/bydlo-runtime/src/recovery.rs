@@ -23,6 +23,8 @@ pub enum Resource {
 #[derive(Default, Debug)]
 pub struct Report {
     pub helper_busy: bool,
+    /// The helper cannot read its journal and waits for [`archive_damaged`].
+    pub helper_damaged: bool,
     pub restored: Vec<Resource>,
     pub skipped: Vec<Resource>,
     pub retry: Vec<Resource>,
@@ -77,6 +79,14 @@ struct Journal<T> {
     version: u8,
     changes: Vec<Change<T>>,
 }
+impl<T> Journal<T> {
+    fn new() -> Self {
+        Self {
+            version: 1,
+            changes: vec![],
+        }
+    }
+}
 
 #[allow(missing_debug_implementations)]
 pub struct Lease<B: Backend> {
@@ -86,39 +96,74 @@ pub struct Lease<B: Backend> {
     // A failed checkpoint must not make completed operations eligible for replay
     // in this process, or allow the next session to start with a stale disk copy.
     checkpoint_pending: bool,
+    // The file on disk is not a journal of this version. Nothing changes until the user
+    // agrees to put it aside: it may name changes that were never undone.
+    damaged: bool,
     backend: B,
 }
 
 impl<B: Backend> Lease<B> {
+    /// Fails with [`Error::Invalid`] when the journal cannot be read.
     pub fn open(dir: &Path, backend: B) -> Result<Self, Error> {
+        let lease = Self::open_any(dir, backend)?;
+        if lease.damaged {
+            return Err(Error::Invalid);
+        }
+        Ok(lease)
+    }
+    /// Also takes the lease of a damaged journal. It refuses every change until
+    /// [`Self::archive_damaged`].
+    pub fn open_any(dir: &Path, backend: B) -> Result<Self, Error> {
         let lock = exclusive_lock(dir, "session.lock").map_err(|e| match e {
             fs::TryLockError::WouldBlock => Error::Active,
             _ => Error::Storage,
         })?;
         let path = dir.join("rollback.json");
-        let journal: Journal<B::Snapshot> = match fs::read(&path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| Error::Invalid)?,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Journal {
-                version: 1,
-                changes: vec![],
-            },
+        let journal: Option<Journal<B::Snapshot>> = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Some(Journal::new()),
             Err(_) => return Err(Error::Storage),
         };
-        if journal.version != 1
-            || journal
-                .changes
-                .iter()
-                .any(|c| B::resource(&c.before) != B::resource(&c.applied))
-        {
-            return Err(Error::Invalid);
-        }
+        let journal = journal.filter(|journal| {
+            journal.version == 1
+                && journal
+                    .changes
+                    .iter()
+                    .all(|c| B::resource(&c.before) == B::resource(&c.applied))
+        });
         Ok(Self {
             _lock: lock,
             path,
-            journal,
+            damaged: journal.is_none(),
+            journal: journal.unwrap_or_else(Journal::new),
             checkpoint_pending: false,
             backend,
         })
+    }
+    pub fn damaged(&self) -> bool {
+        self.damaged
+    }
+    /// Keep a copy of the damaged file next to the journal and start a new one. Only after
+    /// the user agreed: changes named only in that file are not undone.
+    pub fn archive_damaged(&mut self) -> Result<(), Error> {
+        if !self.damaged {
+            return Ok(());
+        }
+        let copy = || {
+            let dir = self.path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            let mut copy = tempfile::Builder::new()
+                .prefix("rollback-damaged-")
+                .suffix(".json")
+                .tempfile_in(dir)?;
+            io::Write::write_all(&mut copy, &fs::read(&self.path)?)?;
+            copy.as_file().sync_all()?;
+            copy.keep().map_err(|e| e.error).map(drop)
+        };
+        copy().map_err(|_| Error::Storage)?;
+        self.journal.changes.clear();
+        self.save()?;
+        self.damaged = false;
+        Ok(())
     }
     /// Read-only liveness checks must not bypass the journal for mutations.
     pub fn backend(&self) -> &B {
@@ -139,6 +184,9 @@ impl<B: Backend> Lease<B> {
     /// The caller holds this lease until the engine and all mutations finish.
     /// No detached writes can race a replacement session.
     pub fn apply(&mut self, targets: Vec<B::Snapshot>) -> Result<(), Error> {
+        if self.damaged {
+            return Err(Error::Invalid);
+        }
         if self.checkpoint_pending || !self.journal.changes.is_empty() {
             return Err(Error::Pending);
         }
@@ -183,6 +231,9 @@ impl<B: Backend> Lease<B> {
     /// Keep every applied change, for example a driver the user chose to install.
     /// Sessions never commit: their changes are always rolled back.
     pub fn commit(&mut self) -> Result<(), Error> {
+        if self.damaged {
+            return Err(Error::Invalid);
+        }
         if self.checkpoint_pending {
             return Err(Error::Pending);
         }
@@ -195,6 +246,9 @@ impl<B: Backend> Lease<B> {
     }
 
     pub fn restore(&mut self) -> Result<Report, Error> {
+        if self.damaged {
+            return Err(Error::Invalid);
+        }
         let mut report = Report::default();
         let mut checkpoint = Ok(());
         for index in (0..self.journal.changes.len()).rev() {
@@ -432,6 +486,13 @@ impl Backend for User {
 pub(crate) struct ProxyLease(Lease<User>);
 impl ProxyLease {
     pub(crate) fn open(policy: SafetyPolicy) -> Result<Self, Error> {
+        let lease = Self::open_any(policy)?;
+        if lease.0.damaged {
+            return Err(Error::Invalid);
+        }
+        Ok(lease)
+    }
+    fn open_any(policy: SafetyPolicy) -> Result<Self, Error> {
         policy
             .with_process()
             .ensure_allowed(GuardedAction::PrivilegedOperation)
@@ -440,18 +501,21 @@ impl ProxyLease {
         let dir = store.directory().join("user-network");
         #[cfg(target_os = "linux")]
         let lease = {
-            let mut lease = Lease::open(
+            let mut lease = Lease::open_any(
                 &dir,
                 User {
                     tool: Default::default(),
                     notify: false,
                 },
             )?;
-            lease.validate_proxy_journal()?;
+            match lease.validate_proxy_journal() {
+                Err(Error::Invalid) => lease.damaged = true,
+                result => result?,
+            }
             lease
         };
         #[cfg(not(target_os = "linux"))]
-        let lease = Lease::open(&dir, User)?;
+        let mut lease = Lease::open_any(&dir, User)?;
         #[cfg(not(target_os = "linux"))]
         if lease.journal.changes.len() > 1
             || lease
@@ -460,7 +524,7 @@ impl ProxyLease {
                 .iter()
                 .any(|change| !change.applied.is_loopback())
         {
-            return Err(Error::Invalid);
+            lease.damaged = true;
         }
         Ok(Self(lease))
     }
@@ -515,6 +579,7 @@ fn merge_helper(
         Some(Ok(true)) => report.restored.push(resource),
         Some(Ok(false)) => (),
         Some(Err(crate::engines::Error::Busy)) => report.helper_busy = true,
+        Some(Err(crate::engines::Error::Journal)) => report.helper_damaged = true,
         _ => report.retry.push(resource),
     }
 }
@@ -542,6 +607,26 @@ pub fn restore_network(policy: SafetyPolicy) -> Result<Report, Error> {
     Ok(report)
 }
 
+/// Settings → Start a new journal, after the user confirmed it. Copies of the damaged files
+/// stay next to the journals of this user and of the helper. Intact journals are not touched.
+pub fn archive_damaged(policy: SafetyPolicy) -> Result<(), Error> {
+    ProxyLease::open_any(policy)?.0.archive_damaged()?;
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    {
+        let result = std::thread::Builder::new()
+            .spawn(crate::engines::helper::archive_journal)
+            .ok()
+            .and_then(|task| task.join().ok());
+        match result {
+            Some(Ok(())) => Ok(()),
+            Some(Err(crate::engines::Error::Busy)) => Err(Error::Active),
+            _ => Err(Error::Storage),
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Resource::*, *};
@@ -556,6 +641,9 @@ mod tests {
         merge_helper(&mut report, Tun, Some(Err(crate::engines::Error::Busy)));
         assert!(report.helper_busy);
         assert_eq!(report.restored, [Proxy]);
+        assert_eq!(report.retry, [Dns]);
+        merge_helper(&mut report, Tun, Some(Err(crate::engines::Error::Journal)));
+        assert!(report.helper_damaged);
         assert_eq!(report.retry, [Dns]);
     }
 
@@ -741,6 +829,42 @@ mod tests {
         lease.restore().unwrap();
         lease.apply(vec![(Dns, 2)]).unwrap();
         assert_eq!(lease.restore().unwrap().restored, [Dns]);
+    }
+    #[test]
+    fn a_damaged_journal_is_copied_before_a_new_one_starts() {
+        let other = r#"{"version":2,"changes":[]}"#;
+        let mixed = r#"{"version":1,"changes":[{"before":["Dns",1],"applied":["Tun",1]}]}"#;
+        for bytes in ["bad", "", other, mixed] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut os = Fake::new(dir.path());
+            fs::write(&os.path, bytes).unwrap();
+            let mut lease = Lease::open_any(dir.path(), &mut os).unwrap();
+            assert!(lease.damaged());
+            assert!(matches!(lease.apply(vec![(Dns, 1)]), Err(Error::Invalid)));
+            assert!(matches!(lease.restore(), Err(Error::Invalid)));
+            assert!(matches!(lease.commit(), Err(Error::Invalid)));
+            assert_eq!(fs::read(&lease.path).unwrap(), bytes.as_bytes());
+            lease.archive_damaged().unwrap();
+            lease.archive_damaged().unwrap();
+            lease.apply(vec![(Dns, 1)]).unwrap();
+            assert_eq!(lease.restore().unwrap().restored, [Dns]);
+            drop(lease);
+            let copies: Vec<_> = fs::read_dir(dir.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| {
+                    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                    name.starts_with("rollback-damaged-") && name.ends_with(".json")
+                })
+                .collect();
+            assert_eq!(copies.len(), 1);
+            assert_eq!(fs::read(&copies[0]).unwrap(), bytes.as_bytes());
+            assert!(Lease::open(dir.path(), &mut os).is_ok());
+        }
+        assert!(matches!(
+            archive_damaged(SafetyPolicy::from_sources(|_| None, ["--mock"])),
+            Err(Error::Unavailable)
+        ));
     }
     #[test]
     fn invalid_journal_is_preserved_and_mock_denied() {
