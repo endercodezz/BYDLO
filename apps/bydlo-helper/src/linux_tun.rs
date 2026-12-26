@@ -334,10 +334,14 @@ impl<H: Host> Platform for Linux<H> {
                 return Ok(session(engine, link, checked, Vec::new()));
             }
         };
-        let checked = generate::linux_tun(kind, &config.0, &link, POLICY.mark)
+        let environment = H::environment();
+        let mut checked = generate::linux_tun(kind, &config.0, &link, POLICY.mark)
             .map_err(|_| Refusal::InvalidConfig)?;
+        if !environment.ipv6 {
+            checked = generate::without_ipv6(&checked).map_err(|_| Refusal::InvalidConfig)?;
+        }
         let dns = generate::device_dns(&checked).map_err(|_| Refusal::InvalidConfig)?;
-        Ok(targets(engine, link, checked, H::environment(), dns))
+        Ok(targets(engine, link, checked, environment, dns))
     }
 }
 
@@ -912,6 +916,33 @@ mod tests {
         );
         let world = host.0.borrow();
         assert!(world.child.is_none() && clean(&world));
+    }
+
+    /// #938: the kernel refuses an IPv6 address, and sing-box would not start.
+    #[test]
+    fn a_system_without_ipv6_gets_no_ipv6_settings() {
+        let original = ENVIRONMENT.with(Cell::get);
+        let mut steps = Vec::new();
+        for ipv6 in [true, false] {
+            ENVIRONMENT.with(|e| e.set(Environment { ipv6, ..original }));
+            for (engine, kind) in [
+                (TunEngine::SingBox, Engine::SingBox),
+                (TunEngine::Xray, Engine::Xray),
+            ] {
+                let host = FakeHost::default();
+                let plan = backend(&host).plan(engine, "test", &config(kind)).unwrap();
+                steps.push(plan.len());
+                let Snapshot::Device(device) = &plan[0] else {
+                    panic!("the engine comes first");
+                };
+                let config = device.config.take().unwrap();
+                let address = config.expose().contains("fdfe:dcba:9876::1");
+                assert_eq!(address, ipv6 && engine == TunEngine::SingBox);
+            }
+        }
+        // Routes, rules and the address of Xray.
+        assert!(steps[0] > steps[2] && steps[1] > steps[3], "{steps:?}");
+        ENVIRONMENT.with(|e| e.set(original));
     }
 
     #[test]
