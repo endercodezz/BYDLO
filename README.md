@@ -14,7 +14,8 @@
 BYDLO — бесплатный клиент с открытым исходным кодом для VPN, прокси и обхода блокировок. В одном окне он управляет
 готовыми движками — sing-box, Xray-core, AmneziaWG и OpenVPN, — а также
 [Zapret](https://github.com/bol-van/zapret2) со стратегиями
-[Flowseal](https://github.com/Flowseal/zapret-discord-youtube) (в Windows и Linux), `tpws` (в macOS) и
+[Flowseal](https://github.com/Flowseal/zapret-discord-youtube) (в Windows и Linux), `tpws` (в macOS),
+[ByeDPI](https://github.com/hufrea/byedpi) (в Android) и
 [tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) для Telegram.
 
 <p align="center">

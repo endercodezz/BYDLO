@@ -39,7 +39,7 @@
 |---|---|---|---|---|
 | TgWsProxy: локальный порт, ключ, резервный TCP | ✅ | 🧩 | 🧩 | 🧩 работает и при закрытом окне ¹⁶ |
 | TgWsProxy: доступ из LAN, PROXY v1, Fake TLS, Worker и CF-домены | 🧩 | 🧩 | 🧩 | 🧩 |
-| Обход DPI | 🧩 x64: Zapret (zapret2 + стратегии Flowseal); ARM64 ⏳ после 0.9.0 — нет подписанного WinDivert ([#980](https://github.com/endercodezz/BYDLO/issues/980)) | 🧩 Zapret: `nfqws2` + nftables ⁷ | 🧩 Apple Silicon: `tpws`, только TCP ⁸ | ⏳ ⁸ |
+| Обход DPI | 🧩 x64: Zapret (zapret2 + стратегии Flowseal); ARM64 ⏳ после 0.9.0 — нет подписанного WinDivert ([#980](https://github.com/endercodezz/BYDLO/issues/980)) | 🧩 Zapret: `nfqws2` + nftables ⁷ | 🧩 Apple Silicon: `tpws`, только TCP ⁸ | 🧩 ByeDPI, только TCP ⁸ |
 
 ### Приложение и система
 
@@ -102,8 +102,9 @@
    не подключаются.
 7. Нужен `nft`. В 0.9.0 для Linux Zapret войдёт только после ручной проверки.
 8. Ядро zapret2 не поддерживает macOS, поэтому там работает [`tpws`](ARCHITECTURE.md#adr-0019-tpws-на-macos). Он не изменяет QUIC
-   и другой UDP и не действует на программы, запущенные от root. `nfqws2` на Android требует root, в 0.9.0 войдёт ByeDPI
-   ([#978](https://github.com/endercodezz/BYDLO/issues/978)).
+   и другой UDP и не действует на программы, запущенные от root. `nfqws2` на Android требует root, поэтому там работает
+   [ByeDPI](ARCHITECTURE.md#adr-0020-byedpi-на-android): без сервера, но с разрешением на VPN и не одновременно с VPN.
+   Браузеры при нём переходят с QUIC на TCP, а соединения по IPv6 не работают.
 9. Без трея закрытие окна завершает приложение.
 10. Подробнее — в [требованиях Linux](#требования-linux).
 11. Xray 26 не подключается к публичному серверу VLESS без TLS, REALITY или шифрования VLESS. Такие профили BYDLO

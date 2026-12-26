@@ -61,6 +61,10 @@ APK содержит `libbydlo-engines.so` ([ADR-0016](docs/ARCHITECTURE.md#adr-
 WireGuard LLC; изменения Amnezia). Оттуда же взят патч рантайма [Go](https://github.com/golang/go) (BSD-3-Clause),
 который учитывает время сна устройства.
 
+В ту же библиотеку входит [ByeDPI 0.17.3](https://github.com/hufrea/byedpi/tree/v0.17.3)
+([MIT](https://github.com/hufrea/byedpi/blob/v0.17.3/LICENSE), © 2024 hufrea), исходники без изменений
+([ADR-0020](docs/ARCHITECTURE.md#adr-0020-byedpi-на-android)).
+
 ### TgWsProxy
 
 Модуль `bydlo_runtime::tg_ws` — перенос на Rust

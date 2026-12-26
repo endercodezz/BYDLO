@@ -76,6 +76,8 @@ export enum Notice {
     helper-required,
     zapret-failed,
     zapret-stopped,
+    byedpi-failed,
+    byedpi-or-vpn,
     language-switch-failed,
     autostart-failed,
     theme-exported,
@@ -548,7 +550,7 @@ export component Desktop inherits Window {
     /// Windows user proxy, or a Linux desktop with a known proxy store (GNOME family, KDE).
     in property <bool> system-proxy-available;
     in property <bool> system-proxy-needs-helper;
-    /// The helper has a DPI bypass here: Zapret on Windows and Linux, tpws on macOS.
+    /// A DPI bypass exists here: Zapret on Windows and Linux, tpws on macOS, ByeDPI on Android.
     in property <bool> zap-supported;
     /// It is tpws, which has other limits and its own name (ADR-0019).
     in property <bool> zap-tpws;
@@ -908,6 +910,8 @@ export component Desktop inherits Window {
         if notice == Notice.zapret-failed { return @tr("Zapret did not start. Install the helper and turn off device mode."); }
         if notice == Notice.zapret-stopped && zap-tpws { return @tr("tpws stopped with an error. Check that the helper is running and turn tpws on again."); }
         if notice == Notice.zapret-stopped { return @tr("Zapret stopped with an error. Check that the helper is running and turn Zapret on again."); }
+        if notice == Notice.byedpi-failed { return @tr("ByeDPI stopped with an error. Start it again or choose another strategy."); }
+        if notice == Notice.byedpi-or-vpn { return @tr("Android runs only one of them at a time: the VPN connection or ByeDPI. Turn off the other one first."); }
         if notice == Notice.autostart-failed { return @tr("Could not change the login entry."); }
         if notice == Notice.language-switch-failed { return @tr("Could not switch language."); }
         if notice == Notice.theme-exported { return @tr("Theme saved."); }
@@ -1395,8 +1399,8 @@ export component Desktop inherits Window {
                         activate => { root.copy-link(); }
                     }
                     Rectangle { height: 1px; background: root.line; }
-                    if root.mock && !root.android : SwitchRow {
-                        label: @tr("Simulate Zapret");
+                    if root.mock : SwitchRow {
+                        label: root.android ? @tr("Simulate ByeDPI") : @tr("Simulate Zapret");
                         ink: root.ink; accent: root.accent-color; checked <=> root.zap;
                     }
                     if !root.mock && !root.zap-supported : VerticalLayout {
@@ -1413,9 +1417,9 @@ export component Desktop inherits Window {
                             spacing: 12px;
                             VerticalLayout {
                                 spacing: 5px;
-                                Text { text: root.zap-tpws ? "tpws" : @tr("Zapret"); color: root.ink; font-size: 16px; font-weight: 500; }
+                                Text { text: root.android ? "ByeDPI" : root.zap-tpws ? "tpws" : @tr("Zapret"); color: root.ink; font-size: 16px; font-weight: 500; }
                                 Text {
-                                    text: root.zap-tpws ? @tr("DPI bypass for TCP connections. QUIC and other UDP are not changed.") : root.windows ? @tr("DPI bypass with Flowseal strategies") : @tr("DPI bypass with zapret2");
+                                    text: root.android ? @tr("DPI bypass for TCP connections without a server. Browsers switch from QUIC to TCP.") : root.zap-tpws ? @tr("DPI bypass for TCP connections. QUIC and other UDP are not changed.") : root.windows ? @tr("DPI bypass with Flowseal strategies") : @tr("DPI bypass with zapret2");
                                     color: root.muted; wrap: word-wrap; font-size: 13px;
                                 }
                             }
@@ -1435,12 +1439,12 @@ export component Desktop inherits Window {
                                 selected(_) => { root.zap-strategy = self.current-index; }
                             }
                         }
-                        if !root.zap-tpws : Action {
+                        if !root.zap-tpws && !root.android : Action {
                             label: root.tools-expanded ? @tr("Hide advanced") : @tr("Advanced");
                             ink: root.muted;
                             activate => { root.tools-expanded = !root.tools-expanded; }
                         }
-                        if root.tools-expanded && !root.zap-tpws : HorizontalLayout {
+                        if root.tools-expanded && !root.zap-tpws && !root.android : HorizontalLayout {
                             height: 40px;
                             Text { text: @tr("Game filter"); color: root.ink; vertical-alignment: center; }
                             ComboBox {
@@ -1452,7 +1456,7 @@ export component Desktop inherits Window {
                             }
                         }
                         Text {
-                            text: root.zap-tpws ? @tr("If a site still does not open, stop tpws and try another strategy. Programs that run as root are not covered.") : @tr("If a site still does not open, stop Zapret and try another strategy.");
+                            text: root.android ? @tr("If a site still does not open, stop ByeDPI and try another strategy. It uses the VPN permission of Android, but there is no server: your address stays the same.") : root.zap-tpws ? @tr("If a site still does not open, stop tpws and try another strategy. Programs that run as root are not covered.") : @tr("If a site still does not open, stop Zapret and try another strategy.");
                             color: root.muted; wrap: word-wrap; font-size: 13px;
                         }
                     }
@@ -1942,7 +1946,7 @@ export component Desktop inherits Window {
                     SectionLabel { text: @tr("About BYDLO · {}", root.app-version); color: root.muted; }
                     Text { text: @tr("© 2026 endercodezz and BYDLO contributors. Free software under GPL-3.0, without any warranty."); color: root.ink; wrap: word-wrap; }
                     if root.nix-update != "" : Text { text: root.nix-update; color: root.ink; wrap: word-wrap; }
-                    Text { text: @tr("Thanks to {}", "SagerNet, XTLS, WireGuard, Amnezia, OpenVPN, OpenSSL, bol-van, Flowseal, TgWsProxy, Slint"); color: root.ink; wrap: word-wrap; }
+                    Text { text: @tr("Thanks to {}", "SagerNet, XTLS, WireGuard, Amnezia, OpenVPN, OpenSSL, bol-van, hufrea, Flowseal, TgWsProxy, Slint"); color: root.ink; wrap: word-wrap; }
                     if !root.android : Action { label: @tr("Quit"); ink: root.ink; outlined: true; activate => { root.quit(); } }
                 }
             }

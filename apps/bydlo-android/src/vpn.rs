@@ -4,7 +4,9 @@ use super::{
     polls::{self, Hidden, Polling},
 };
 use bydlo_runtime::{
-    Routing, engines,
+    Routing,
+    byedpi::Strategy,
+    engines,
     profiles::Profiles,
     vpn::{self, Error, Status},
 };
@@ -47,36 +49,51 @@ pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> Pol
     let last = shown.clone();
     let elapsed = Cell::new(None);
     let refresh = move |ui: &Desktop| {
-        let status = vpn::status();
+        let state = (vpn::status(), vpn::byedpi().is_some());
+        let (status, byedpi) = state;
         ui.set_system_vpn(managed());
         if ui.get_system_vpn()
             && let Some(index) = vpn::active().and_then(|i| i32::try_from(i).ok())
         {
             ui.set_selected(index);
         }
-        if let Status::Connected { since } = status {
+        if let (Status::Connected { since }, false) = state {
             let t = since.elapsed().as_secs();
             if elapsed.replace(Some(t)) != Some(t) {
                 ui.set_elapsed(format!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60).into());
             }
         }
-        if last.replace(Some(status)) == Some(status) {
+        if last.replace(Some(state)) == Some(state) {
             return;
         }
+        // ByeDPI uses the same service, but it is not a connection of the VPN page.
+        let running = byedpi && !matches!(status, Status::Idle | Status::Failed(_));
+        ui.set_zap(running);
+        ui.set_zap_busy(byedpi && status == Status::Stopping);
         ui.set_phase(match status {
+            _ if byedpi => Phase::Idle,
             Status::Idle | Status::Failed(_) => Phase::Idle,
             Status::Connecting => Phase::Connecting,
             Status::Connected { .. } => Phase::Connected,
             Status::Stopping => Phase::Stopping,
         });
         if let Status::Failed(error) = status {
-            ui.set_notice(notice(error));
+            ui.set_notice(match notice(error) {
+                Notice::ConnectionFailed if byedpi => Notice::ByedpiFailed,
+                notice => notice,
+            });
         }
     };
+    if let Some(strategy) = vpn::byedpi()
+        && let Some(index) = Strategy::all().position(|other| other == strategy)
+    {
+        ui.set_zap_strategy(i32::try_from(index).unwrap_or_default());
+    }
     refresh(ui);
 
     let weak = ui.as_weak();
     let sync_status = refresh.clone();
+    let (byedpi_shown, sync_byedpi) = (shown.clone(), refresh.clone());
     let chosen = packages.clone();
     ui.on_toggle(move || {
         let Some(ui) = weak.upgrade() else { return };
@@ -86,6 +103,10 @@ pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> Pol
         }
         if ui.get_phase() != Phase::Idle {
             vpn::disconnect();
+            return;
+        }
+        if ui.get_zap() {
+            ui.set_notice(Notice::ByedpiOrVpn);
             return;
         }
         let Some(profiles) = &profiles else { return };
@@ -106,6 +127,35 @@ pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> Pol
         // Every connection warns again, also about names that Settings already show.
         ui.set_missing_apps("".into());
         chosen.check(&ui);
+    });
+
+    let weak = ui.as_weak();
+    ui.on_zapret(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        if managed() {
+            ui.invoke_vpn_settings();
+            return;
+        }
+        if ui.get_zap() {
+            vpn::disconnect();
+            return;
+        }
+        if ui.get_phase() != Phase::Idle {
+            ui.set_notice(Notice::ByedpiOrVpn);
+            return;
+        }
+        ui.set_notice(Notice::None);
+        let strategy = usize::try_from(ui.get_zap_strategy())
+            .ok()
+            .and_then(|index| Strategy::all().nth(index))
+            .unwrap_or(Strategy::AUTO);
+        let prefs = ui.prefs();
+        let rules = prefs.rules(false);
+        let retry = prefs.retry;
+        let options = prefs.android.unwrap_or_default();
+        vpn::start_byedpi(strategy, Routing::Custom(&rules), &options, retry);
+        byedpi_shown.set(None);
+        sync_byedpi(&ui);
     });
 
     let weak = ui.as_weak();

@@ -962,9 +962,10 @@ fn install(data: &Path, inputs: &Path, kind: Kind) -> Result<PathBuf, String> {
         .map_err(|e| format!("install {}: {e}", engine_name(kind)))
 }
 
-/// sing-box parses the Android documents for OpenVPN (#729) and ByeDPI. Nothing connects: `check` only
-/// reads the configuration, and the pinned desktop build has the same OpenVPN client.
-fn check_openvpn(singbox: &Path, dir: &Path) -> Result<(), String> {
+/// sing-box parses the Android documents for OpenVPN (#729) and ByeDPI (#978). Nothing
+/// connects: `check` only reads the configuration, and the pinned desktop build has the same
+/// OpenVPN client.
+fn check_android(singbox: &Path, dir: &Path) -> Result<(), String> {
     let pem = std::env::var_os("BYDLO_E2E_CERT").ok_or("BYDLO_E2E_CERT")?;
     let pem = std::fs::read_to_string(pem).map_err(|e| e.to_string())?;
     let key = "0123456789abcdef0123456789abcdef\n".repeat(16);
@@ -1030,7 +1031,7 @@ async fn run(policy: SafetyPolicy) -> Result<(), String> {
         }
     }
     if tls {
-        match check_openvpn(&singbox, &data) {
+        match check_android(&singbox, &data) {
             Ok(()) => println!("ok    Android OpenVPN document"),
             Err(error) => {
                 failed += 1;
