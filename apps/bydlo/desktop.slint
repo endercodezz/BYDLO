@@ -702,7 +702,11 @@ export component Desktop inherits Window {
     private property <color> status-color: failed ? danger : waiting ? pending : phase == Phase.connected ? highlight : ink;
     private property <[string]> pages: [@tr("VPN"), @tr("Tools"), @tr("Settings")];
     private property <[image]> symbols: [@image-url("../../ui/icons/vpn.svg"), @image-url("../../ui/icons/tools.svg"), @image-url("../../ui/icons/settings.svg")];
-    out property <string> status: phase == Phase.connecting ? @tr("Connecting…") :
+    /// "Connect at launch" waits for the network. Choosing another profile ends the wait.
+    in property <bool> network-waiting;
+    private property <bool> can-select: phase == Phase.idle || (network-waiting && phase == Phase.connecting);
+    out property <string> status: phase == Phase.connecting && network-waiting ? @tr("Waiting for the network…") :
+        phase == Phase.connecting ? @tr("Connecting…") :
         phase == Phase.connected && split-openvpn ? @tr("Partial VPN") :
         phase == Phase.connected ? (device-active ? @tr("Connected · whole device") : @tr("Connected")) :
         phase == Phase.stopping ? @tr("Stopping…") : @tr("Disconnected");
@@ -1043,14 +1047,20 @@ export component Desktop inherits Window {
                                 Command {
                                     horizontal-stretch: 1;
                                     ink: root.highlight;
-                                    enabled: root.phase == Phase.idle && !root.loading && root.editing < 0;
+                                    enabled: root.can-select && !root.loading && root.editing < 0;
                                     background: root.selected == i ? root.ink.with-alpha(0.07) :
                                         self.hovered ? root.ink.with-alpha(0.05) : transparent;
                                     label: profile.name + ", " + profile.protocol
                                         + (i < root.latency.length && root.latency[i] != 0 ? ", " + root.latency-text(root.latency[i]) : "");
-                                    accessible-item-selectable: root.phase == Phase.idle;
+                                    accessible-item-selectable: root.can-select;
                                     accessible-item-selected: root.selected == i;
-                                    activate => { root.selected = i; root.profile-selected(i); }
+                                    activate => {
+                                        if root.phase != Phase.idle {
+                                            if root.selected == i { return; }
+                                            root.toggle();
+                                        }
+                                        root.selected = i; root.profile-selected(i);
+                                    }
                                     HorizontalLayout {
                                         padding-left: 12px; padding-right: 12px; spacing: 12px;
                                         Text {

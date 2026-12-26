@@ -147,6 +147,7 @@ use std::{num::NonZeroU16, path::Path};
 use tokio::sync::{oneshot, watch};
 
 impl Profiles {
+    /// `at_launch`: nobody pressed the button, so wait for the network and the helper.
     pub fn connect(
         &self,
         index: usize,
@@ -154,6 +155,7 @@ impl Profiles {
         prefs: Settings,
         store: &Store,
         log: crate::network::RequestLog,
+        at_launch: bool,
     ) -> Option<Session> {
         let profile = self.0.get(index)?.clone();
         let data = store.directory().to_owned();
@@ -174,6 +176,12 @@ impl Profiles {
         let (engine, meter) = engines::session_with_options(policy, proxy, log);
         let state = engine.state();
         let events = engine.logs();
+        let startup = if at_launch {
+            engines::Startup::patient()
+        } else {
+            engines::Startup::default()
+        };
+        let waiting = startup.waiting.clone();
         let rules = prefs.rules(options.tun);
         let port = crate::storage::local_proxy(prefs.network.proxy_port, false).port();
         let task = tokio::spawn(async move {
@@ -209,6 +217,7 @@ impl Profiles {
                 engines::RECONNECT_DELAY,
                 shutdown,
                 Some(first_start),
+                startup,
             )
             .await
         });
@@ -218,6 +227,7 @@ impl Profiles {
             meter,
             stop: Some(stop),
             connected,
+            waiting,
             state,
             task,
         })
@@ -268,6 +278,7 @@ pub struct Session {
     meter: watch::Receiver<crate::network::counters::Meter>,
     stop: Option<oneshot::Sender<()>>,
     connected: oneshot::Receiver<()>,
+    waiting: std::sync::Arc<std::sync::atomic::AtomicBool>,
     state: watch::Receiver<engines::State>,
     pub task: tokio::task::JoinHandle<Result<(), engines::Error>>,
 }
@@ -295,6 +306,11 @@ impl Session {
     /// Connected in device mode, but the helper could not change the system DNS.
     pub fn dns_unchanged(&self) -> bool {
         self.meter.borrow().dns_unchanged
+    }
+
+    /// The first start failed for a reason that may pass, and another one follows.
+    pub fn waiting(&self) -> bool {
+        self.stop.is_some() && self.waiting.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Called only on terminal failure, after the retry loop has finished.
@@ -587,6 +603,7 @@ mod tests {
                 Settings::default(),
                 &Store::at("unused".into()),
                 Default::default(),
+                false,
             )
             .unwrap();
         session

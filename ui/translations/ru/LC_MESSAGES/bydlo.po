@@ -37,6 +37,10 @@ msgid "Connecting…"
 msgstr "Подключение…"
 
 msgctxt "Desktop"
+msgid "Waiting for the network…"
+msgstr "Ожидание сети…"
+
+msgctxt "Desktop"
 msgid "Connected"
 msgstr "Подключено"
 

@@ -7,7 +7,7 @@ pub mod library;
 mod reconnect;
 pub use guardian::run_guardian;
 pub use reconnect::run_connection;
-pub(crate) use reconnect::run_tracked;
+pub(crate) use reconnect::{Startup, run_tracked};
 #[cfg(test)]
 mod tests;
 

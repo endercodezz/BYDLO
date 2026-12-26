@@ -584,6 +584,15 @@ fn merge_helper(
     }
 }
 
+/// [`restore_network`] before "Connect at launch": waits a little for an installed helper.
+pub fn restore_at_start(policy: SafetyPolicy) -> Result<Report, Error> {
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    if let Ok(task) = std::thread::Builder::new().spawn(crate::engines::helper::wait_started) {
+        let _ = task.join();
+    }
+    restore_network(policy)
+}
+
 /// Settings → Restore network. Never stop an active engine or reset the OS.
 pub fn restore_network(policy: SafetyPolicy) -> Result<Report, Error> {
     let report = ProxyLease::open(policy)?.restore()?;

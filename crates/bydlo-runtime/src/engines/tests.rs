@@ -16,6 +16,8 @@ struct Fake {
     lives: Duration,
     unsuitable: bool,
     restart_error: Option<Error>,
+    /// Errors of the first starts, the last one first.
+    first_errors: Vec<Error>,
 }
 struct Child {
     stops: Arc<AtomicUsize>,
@@ -73,6 +75,9 @@ impl Runner for Fake {
                 2 | 3 => return Err(error),
                 _ => self.crash = false,
             }
+        }
+        if let Some(error) = self.first_errors.pop() {
+            return Err(error);
         }
         if self.unsuitable {
             return Err(Error::Version);
@@ -452,6 +457,7 @@ async fn retry_budget_reaps_each_crash_and_stops_at_limit() {
                 Duration::ZERO,
                 rx,
                 Some(first_start),
+                Startup::default(),
             ),
         )
         .await
@@ -501,6 +507,69 @@ async fn failed_restarts_consume_one_attempt_each() {
             assert_eq!(task.await, Err(error));
             assert_eq!(start.elapsed(), Duration::from_secs(2));
         }
+    }
+}
+
+/// #941: at login the network and the helper may not be ready yet.
+#[tokio::test(start_paused = true)]
+async fn a_connection_at_launch_waits_for_the_network() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = profile();
+    let c = local(&p, &tmp);
+    let run = |errors: Vec<Error>, startup: Startup, rx, first| {
+        let s = Supervisor::new(
+            SafetyPolicy::default(),
+            Fake {
+                first_errors: errors,
+                ..Default::default()
+            },
+        );
+        run_tracked(s, &c, 0, RECONNECT_DELAY, rx, Some(first), startup)
+    };
+    let begin = tokio::time::Instant::now;
+
+    // Two failed starts, then a connection.
+    let (stop, rx) = oneshot::channel();
+    let (first, connected) = oneshot::channel();
+    let startup = Startup::patient();
+    let waiting = startup.waiting.clone();
+    let start = begin();
+    let errors = vec![Error::HelperUnavailable, Error::Process];
+    let (result, ()) = tokio::join!(run(errors, startup, rx, first), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(waiting.load(Ordering::Relaxed));
+        connected.await.unwrap();
+        assert_eq!(start.elapsed().as_secs(), 2 + 4);
+        assert!(!waiting.load(Ordering::Relaxed));
+        stop.send(()).unwrap();
+    });
+    assert_eq!(result, Ok(()));
+
+    // Cancelling ends the wait at once.
+    let (stop, rx) = oneshot::channel();
+    let (first, _connected) = oneshot::channel();
+    let start = begin();
+    let errors = vec![Error::Process; 9];
+    let (result, ()) = tokio::join!(run(errors, Startup::patient(), rx, first), async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        stop.send(()).unwrap();
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(start.elapsed().as_secs(), 3);
+
+    // The wait has a limit, a permanent error and the button have none.
+    for (error, startup, seconds) in [
+        (Error::Process, Startup::patient(), 2 + 4 + 8 + 16 + 32),
+        (Error::Proxy, Startup::patient(), 0),
+        (Error::HelperRequired, Startup::patient(), 0),
+        (Error::Process, Startup::default(), 0),
+    ] {
+        let (_stop, rx) = oneshot::channel();
+        let (first, _connected) = oneshot::channel();
+        let start = begin();
+        let result = run(vec![error; 9], startup, rx, first).await;
+        assert_eq!(result, Err(error));
+        assert_eq!(start.elapsed().as_secs(), seconds);
     }
 }
 

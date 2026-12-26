@@ -1,4 +1,25 @@
 use super::*;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
+/// What happens when the first start fails. By default the user sees the error at once.
+#[derive(Debug, Default)]
+pub(crate) struct Startup {
+    attempts: Attempts,
+    /// True from the first failed start to a connection.
+    pub(crate) waiting: Arc<AtomicBool>,
+}
+impl Startup {
+    /// A connection at login: Wi-Fi or the helper may need about a minute more.
+    pub(crate) fn patient() -> Self {
+        Self {
+            attempts: Attempts::new(5, RECONNECT_DELAY),
+            ..Self::default()
+        }
+    }
+}
 
 /// Own one connection until the caller sends (or drops) shutdown.
 /// Only unexpected exits start a retry cycle. Never retry a failed
@@ -11,7 +32,16 @@ pub async fn run_connection(
     delay: Duration,
     shutdown: oneshot::Receiver<()>,
 ) -> Result<(), Error> {
-    run_tracked(engine, connection, retries, delay, shutdown, None).await
+    run_tracked(
+        engine,
+        connection,
+        retries,
+        delay,
+        shutdown,
+        None,
+        Startup::default(),
+    )
+    .await
 }
 
 pub(crate) async fn run_tracked(
@@ -21,10 +51,12 @@ pub(crate) async fn run_tracked(
     delay: Duration,
     mut shutdown: oneshot::Receiver<()>,
     mut first_start: Option<oneshot::Sender<()>>,
+    mut startup: Startup,
 ) -> Result<(), Error> {
     let mut state = engine.state();
     let mut attempts = Attempts::new(retries, delay);
     let mut pause = None;
+    let mut connected = false;
     loop {
         if let Some(pause) = pause {
             tokio::select! {
@@ -41,19 +73,26 @@ pub(crate) async fn run_tracked(
         let Some(result) = started else {
             return engine.stop().await;
         };
-        // Initial failures still go straight to the user. Once a running
+        // Initial failures go straight to the user, except at login. Once a running
         // session was lost, a transient launch failure costs one attempt.
         if let Err(error) = result {
-            if pause.is_none() || !error.transient() {
+            if !error.transient() {
                 return Err(error);
             }
-            pause = attempts.next();
+            pause = if connected {
+                attempts.next()
+            } else {
+                startup.attempts.next()
+            };
             if pause.is_none() {
                 return Err(error);
             }
+            startup.waiting.store(!connected, Ordering::Relaxed);
             engine.stop().await?;
             continue;
         }
+        connected = true;
+        startup.waiting.store(false, Ordering::Relaxed);
         let since = tokio::time::Instant::now();
         // A short-lived connection can start and fail between two UI polls.
         if let Some(tx) = first_start.take() {

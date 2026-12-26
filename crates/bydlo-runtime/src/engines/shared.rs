@@ -21,7 +21,7 @@ pub(crate) const RECONNECT_DELAY: Duration = Duration::from_secs(2);
 pub(crate) const RECONNECT_STABLE: Duration = Duration::from_secs(60);
 
 /// The attempts to restore one lost connection. The pauses double.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Attempts {
     limit: u8,
     used: u8,
@@ -83,6 +83,8 @@ pub enum Error {
     Config(#[from] generate::Error),
     #[error("device mode requires the privileged helper")]
     HelperRequired,
+    #[error("the installed helper does not answer")]
+    HelperUnavailable,
     #[error("custom executables cannot run with elevated privileges")]
     CustomTun,
     #[error("system proxy unavailable or recovery pending")]
@@ -116,7 +118,10 @@ impl Error {
     /// A restart that failed this way may work later. Safety refusals, configuration errors
     /// and failed rollbacks never do.
     pub(crate) fn transient(self) -> bool {
-        matches!(self, Self::Process | Self::StartTimeout | Self::Exited)
+        matches!(
+            self,
+            Self::Process | Self::StartTimeout | Self::Exited | Self::HelperUnavailable
+        )
     }
 }
 /// Files that the user chose instead of the bundled engines (ADR-0013). Never verified, so

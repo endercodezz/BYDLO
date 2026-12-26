@@ -46,7 +46,7 @@ async fn connect() -> Result<Option<Pipe>, Error> {
     };
     let pipe = ClientOptions::new()
         .open(bydlo_ipc::WINDOWS_PIPE)
-        .map_err(|_| Error::HelperRequired)?;
+        .map_err(|_| Error::HelperUnavailable)?;
     let mut pid = 0;
     // SAFETY: the connected pipe outlives the call and pid is a valid out parameter.
     if unsafe { GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) } == 0
@@ -57,6 +57,11 @@ async fn connect() -> Result<Option<Pipe>, Error> {
     }
     Ok(Some(pipe))
 }
+
+#[cfg(target_os = "linux")]
+const SERVICE_FILE: &str = "/etc/systemd/system/bydlo-helper.service";
+#[cfg(target_os = "macos")]
+const SERVICE_FILE: &str = "/Library/LaunchDaemons/org.bydlo.helper.plist";
 
 /// None when the helper is not installed. Only a root server is trusted: the socket
 /// lives in root-owned `/run`, and the peer credentials must name UID 0.
@@ -71,12 +76,18 @@ async fn connect() -> Result<Option<Pipe>, Error> {
                 return Err(Error::HelperRequired);
             }
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return if std::path::Path::new(SERVICE_FILE).exists() {
+                Err(Error::HelperUnavailable)
+            } else {
+                Ok(None)
+            };
+        }
         Err(_) => return Err(Error::HelperRequired),
     }
     let stream = Pipe::connect(SOCKET)
         .await
-        .map_err(|_| Error::HelperRequired)?;
+        .map_err(|_| Error::HelperUnavailable)?;
     if !stream.peer_cred().is_ok_and(|cred| cred.uid() == 0) {
         return Err(Error::HelperRequired);
     }
@@ -154,6 +165,21 @@ pub(crate) fn wait_ready() -> Result<(), Error> {
         .await
         .map_err(|_| Error::StartTimeout)
     })
+}
+
+/// At login the installed service may start after the app. Runs on a blocking thread.
+pub(crate) fn wait_started() {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    let _ = rt.block_on(timeout(Duration::from_secs(30), async {
+        while matches!(connect().await, Err(Error::HelperUnavailable)) {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+    }));
 }
 
 // Called by the synchronous settings action on a dedicated thread, including
@@ -268,7 +294,7 @@ async fn idle_after_disconnect() -> Result<(), Error> {
                     } => return Err(Error::Journal),
                     _ => return Err(Error::Proxy),
                 },
-                Err(Error::HelperRequired) | Ok(None) => (),
+                Err(Error::HelperRequired | Error::HelperUnavailable) | Ok(None) => (),
                 Err(error) => return Err(error),
             }
             tokio::time::sleep(Duration::from_millis(250)).await;

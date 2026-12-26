@@ -85,7 +85,8 @@ pub(super) fn connect_at_start(ui: &Desktop, policy: SafetyPolicy, state: &Rc<Re
     if !ui.get_connect_at_start() || ui.get_mock() || ui.get_safe() {
         return;
     }
-    let work = tokio::task::spawn_blocking(move || recovery::restore_network(policy));
+    let work = tokio::task::spawn_blocking(move || recovery::restore_at_start(policy));
+    let vpn = state.clone();
     let weak = ui.as_weak();
     let _ = slint::spawn_local(async move {
         let result = work.await.unwrap_or(Err(recovery::Error::Storage));
@@ -97,6 +98,7 @@ pub(super) fn connect_at_start(ui: &Desktop, policy: SafetyPolicy, state: &Rc<Re
         let (state, report) = recovery_outcome(result);
         if matches!(state, RecoveryState::Done | RecoveryState::Nothing) && report.retry.is_empty()
         {
+            vpn.borrow_mut().at_launch = true;
             ui.invoke_toggle();
         } else {
             show_recovery(&ui, state, &report);
@@ -115,6 +117,8 @@ pub(super) struct Vpn {
     pub(super) login: Option<PendingLogin>,
     /// The saved choice, set once by the first load.
     pub(super) remembered: Option<usize>,
+    /// The next connection was not started by the user (#941).
+    at_launch: bool,
 }
 
 impl Vpn {
@@ -126,11 +130,13 @@ impl Vpn {
     }
 
     pub(super) fn toggle(&mut self, ui: &Desktop, policy: SafetyPolicy, store: &Store) {
+        let at_launch = std::mem::take(&mut self.at_launch);
         if !ui.get_can_toggle() {
             return;
         }
         if let Some(session) = self.session.as_mut() {
             session.stop();
+            ui.set_network_waiting(false);
             ui.set_phase(Phase::Stopping);
             return;
         }
@@ -145,6 +151,7 @@ impl Vpn {
             ui.prefs(),
             store,
             self.log.clone(),
+            at_launch,
         );
         if self.session.is_some() {
             ui.set_connection_lost(false);
@@ -170,6 +177,7 @@ impl Vpn {
                 }
             }
             self.session = None;
+            ui.set_network_waiting(false);
             ui.set_split_openvpn(false);
             self.previous = None;
             ui.set_phase(Phase::Idle);
@@ -188,7 +196,7 @@ impl Vpn {
                 Ok(Err(Error::AmneziaWgMissing)) => Notice::AwgMissing,
                 Ok(Err(Error::OpenVpnMissing)) => Notice::OpenvpnMissing,
                 Ok(Err(Error::StrictReversePath)) => Notice::StrictReversePath,
-                Ok(Err(Error::HelperRequired)) => Notice::HelperRequired,
+                Ok(Err(Error::HelperRequired | Error::HelperUnavailable)) => Notice::HelperRequired,
                 Ok(Err(Error::Config(ConfigError::Option))) => Notice::UnsupportedOptions,
                 Ok(Err(Error::Config(ConfigError::PlainVless))) => Notice::XrayPlainVless,
                 Ok(Err(Error::PortUnavailable)) => Notice::PortBusy,
@@ -200,6 +208,7 @@ impl Vpn {
             };
             ui.set_notice(error);
         } else {
+            ui.set_network_waiting(session.waiting());
             let phase = match session.state() {
                 State::Running => Phase::Connected,
                 State::Stopping => Phase::Stopping,
@@ -301,7 +310,7 @@ fn openvpn_actions(ui: &Desktop, policy: SafetyPolicy, vpn: Rc<RefCell<Vpn>>, st
                 Err(Error::Safety(_)) => Notice::SafetyLock,
                 Err(Error::Unsupported) => Notice::ProtocolUnsupported,
                 Err(Error::OpenVpnMissing) => Notice::OpenvpnMissing,
-                Err(Error::HelperRequired) => Notice::HelperRequired,
+                Err(Error::HelperRequired | Error::HelperUnavailable) => Notice::HelperRequired,
                 Err(_) => Notice::DriverInstallFailed,
             };
             let _ = weak.upgrade_in_event_loop(move |ui| {
