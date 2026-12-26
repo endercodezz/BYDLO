@@ -98,18 +98,22 @@ impl Importer {
                         *this.login.borrow_mut() = Some((config, name));
                         ui.set_login_open(true);
                     }
-                    Ok(Parsed::Ready(data)) if shared => {
-                        let contents = Contents {
-                            profiles: data.profiles,
-                            ..Contents::default()
-                        };
-                        preview(ui, &this.pending, contents);
-                    }
+                    Ok(Parsed::Ready(data)) if shared => this.ask(ui, data),
                     Ok(Parsed::Ready(data)) => this.add(ui, data),
                     Err(notice) => ui.set_notice(notice),
                 }
             },
         );
+    }
+
+    /// Content from another app is added only after the user has seen it.
+    fn ask(&self, ui: &Desktop, data: Subscription) {
+        let report = import::ImportReport::of(&data);
+        let contents = Contents {
+            profiles: data.profiles,
+            ..Contents::default()
+        };
+        preview(ui, &self.pending, contents, report);
     }
 
     fn add(&self, ui: &Desktop, data: Subscription) {
@@ -179,7 +183,7 @@ fn parse(opened: Opened) -> Result<Parsed, Notice> {
 #[allow(clippy::unwrap_used)]
 pub(crate) mod tests {
     use super::*;
-    use crate::transfer::tests::Fake;
+    use crate::transfer::{finish_report, tests::Fake};
 
     fn content(kind: Kind, name: Option<&str>, text: &str) -> Opened {
         Opened {
@@ -239,12 +243,28 @@ pub(crate) mod tests {
             *fake.opened.borrow(),
             [None, Some(Kind::Config), Some(Kind::Image)]
         );
-        let data = import::parse_subscription("socks://user:secret@example.org:1080#Home").unwrap();
-        let contents = Contents {
-            profiles: data.profiles,
-            ..Contents::default()
-        };
-        preview(&ui, &importer.pending, contents);
+        let ask = |text: &str| importer.ask(&ui, import::parse_subscription(text).unwrap());
+        let skipped = || (ui.get_transfer_invalid(), ui.get_transfer_options());
+        let home = "socks://user:secret@example.org:1080#Home";
+        // Entries that cannot be imported are counted before and after the answer.
+        ask(&format!("{home}\nunknown://example.org\n"));
+        assert_eq!(skipped(), (1, 0));
+        let report = std::mem::take(&mut importer.pending.borrow_mut().report);
+        finish_report(&ui, report, 2);
+        assert_eq!(ui.get_notice(), Notice::ImportReport);
+        assert_eq!(
+            (ui.get_import_invalid(), ui.get_import_duplicates()),
+            (1, 2)
+        );
+        ask(
+            "proxies:\n  - {type: socks5, name: A, server: a.example, port: 1080, x: 1}\n  - {type: snell, name: B, server: b.example, port: 1}\n",
+        );
+        assert_eq!(skipped(), (1, 1));
+        ui.set_notice(Notice::None);
+        ask(home);
+        assert_eq!(skipped(), (0, 0));
+        finish_report(&ui, import::ImportReport::default(), 1);
+        assert_eq!(ui.get_notice(), Notice::None);
         assert_eq!(ui.get_transfer_step(), 3);
         use slint::Model;
         let rows: Vec<_> = ui.get_transfer_preview().iter().collect();

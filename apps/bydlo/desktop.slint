@@ -607,6 +607,9 @@ export component Desktop inherits Window {
     /// Profiles in the file, those of subscriptions included.
     in property <int> transfer-count;
     in property <int> transfer-desktop-skipped;
+    // What content shared by another app has besides the profiles above.
+    in property <int> transfer-invalid;
+    in property <int> transfer-options;
     in property <bool> transfer-has-exclusions;
     out property <string> transfer-exclusion: @tr("outside the VPN");
     private property <bool> transfer-blocked: transfer-step == 3 && transfer-has-exclusions && phase != Phase.idle;
@@ -2237,6 +2240,14 @@ export component Desktop inherits Window {
                         : root.transfer-preview.length == 0 ? @tr("The file has no profiles.")
                         : @tr("Profiles in the file: {}. Existing profiles, subscriptions and exclusions are kept; identical ones are skipped.", root.transfer-count);
                     color: root.muted; wrap: word-wrap; font-size: 13px;
+                }
+                if root.transfer-step == 3 && root.transfer-invalid > 0 : Text {
+                    text: @tr("Invalid or unsupported entries that will be skipped: {}.", root.transfer-invalid);
+                    color: root.danger; wrap: word-wrap; font-size: 13px;
+                }
+                if root.transfer-step == 3 && root.transfer-options > 0 : Text {
+                    text: @tr("Profiles with ignored options: {}.", root.transfer-options);
+                    color: root.danger; wrap: word-wrap; font-size: 13px;
                 }
                 if root.transfer-blocked : Text {
                     text: @tr("The file changes what goes outside the VPN. Disconnect to import it.");
