@@ -126,6 +126,16 @@ jobs:
           export BYDLO_DATA_DIR="$RUNNER_TEMP/bydlo-data"
           export BYDLO_E2E_INPUTS="$RUNNER_TEMP/e2e-inputs"
           cargo test --locked -p bydlo-runtime --test e2e
+      # The real packet filter that keeps DNS inside the VPN (#1010). Its rules end with the test.
+      - name: DNS outside the VPN is closed (Windows)
+        if: runner.os == 'Windows'
+        env:
+          BYDLO_E2E: "1"
+        run: |
+          test=windows_dns::tests::windows_closes_port_53_except_for_the_session
+          cargo test --locked -p bydlo-helper --bin bydlo-helper -- --ignored --exact "$test" \
+            | tee "$RUNNER_TEMP/dns.log"
+          grep -q "1 passed" "$RUNNER_TEMP/dns.log"
 
   # ByeDPI and sing-box of the Android library (ADR-0020), built for this runner. A local proxy
   # takes the place of the TUN device and a server on 127.0.0.1 the place of a site.

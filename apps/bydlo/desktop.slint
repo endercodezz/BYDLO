@@ -90,6 +90,7 @@ export enum Notice {
     unsupported-options,
     xray-plain-vless,
     dns-unchanged,
+    dns-unprotected,
     strict-reverse-path,
     login-refused,
     server-silent,
@@ -932,6 +933,7 @@ export component Desktop inherits Window {
         if notice == Notice.adapter-failed { return @tr("The VPN network interface could not be created. Close other VPN apps and try again."); }
         if notice == Notice.network-conflict { return @tr("Disconnected: another program keeps changing the routes or DNS. Turn off its network control or use Proxy mode."); }
         if notice == Notice.dns-unchanged { return @tr("Connected, but the system DNS is unchanged: another program manages /etc/resolv.conf. DNS queries may bypass the VPN."); }
+        if notice == Notice.dns-unprotected { return @tr("Connected, but Windows did not accept the rules that keep DNS inside the VPN. DNS queries may bypass it."); }
         if notice == Notice.version-mismatch { return @tr("The helper or a component does not match this BYDLO version. Reinstall BYDLO and the helper."); }
         return "";
     }
