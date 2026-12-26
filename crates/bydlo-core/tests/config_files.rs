@@ -401,3 +401,42 @@ fn wireguard_links_take_an_mtu_and_an_empty_reserved() {
         assert!(mtu(bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn wireguard_files_are_read_as_wg_reads_them() {
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    let parse = |interface: &str, peer: &str| {
+        wireguard(&format!(
+            "[interface]\nprivatekey={key}\n{interface}\n[PEER]\nPUBLICKEY={key}\nendpoint=192.0.2.1:51820\n{peer}\n"
+        ))
+    };
+    let wg = parse(
+        "address = 10.8.0.2, fd00::2\ndns=1.1.1.1\nmtu=1380\njc=4\ni1=",
+        "allowedips=192.0.2.9,0.0.0.0/0\npersistentkeepalive = Off",
+    )
+    .unwrap();
+    assert_eq!(wg.addresses, ["10.8.0.2/32", "fd00::2/128"]);
+    assert_eq!(wg.peers[0].allowed_ips, ["192.0.2.9/32", "0.0.0.0/0"]);
+    assert_eq!((wg.mtu, wg.peers[0].keepalive), (Some(1380), None));
+    assert_eq!(wg.awg.len(), 1);
+    assert_eq!(wg.awg["Jc"], "4");
+
+    let (interface, peer) = ("Address=10.8.0.2", "AllowedIPs=0.0.0.0/0");
+    assert!(parse(interface, peer).is_ok());
+    for bad in [
+        "Address=10.8.0.2/",
+        "Address=10.8.0",
+        "Address=example.org",
+        "MTU=1400\nmtu=1400",
+        "Jc=4\njc=4",
+        "postup=x",
+        "[interface]",
+    ] {
+        assert!(
+            parse(&format!("{interface}\n{bad}"), peer).is_err(),
+            "{bad}"
+        );
+    }
+    let twice = format!("{peer}\nPersistentKeepalive=off\npersistentkeepalive=off");
+    assert!(parse(interface, &twice).is_err());
+}
