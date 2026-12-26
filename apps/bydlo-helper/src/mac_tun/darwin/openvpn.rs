@@ -2,7 +2,7 @@ use super::{Net, Session, command, peer};
 use bydlo_core::profile::Secret;
 use bydlo_helper::{
     cancel, failure,
-    openvpn::{management, monitor},
+    openvpn::{Kind, RELEASE, management, monitor},
 };
 use bydlo_ipc::limits;
 use std::{
@@ -43,11 +43,7 @@ pub(super) fn start(s: &mut Session, cmd: &mut Command, config: Secret<String>) 
     // The parent is root-only. A management-client exits if its helper disappears.
     let path = s.dir.join("management.sock");
     let listener = UnixListener::bind(&path)?;
-    let full = !config
-        .expose()
-        .lines()
-        .take_while(|line| !line.starts_with('<'))
-        .any(|line| line == "route-nopull");
+    let kind = Kind::of(&config);
     cmd.args([
         "--config",
         "stdin",
@@ -77,11 +73,11 @@ pub(super) fn start(s: &mut Session, cmd: &mut Command, config: Secret<String>) 
     pipe.write_all(config.expose().as_bytes())?;
     drop(pipe);
     let mut socket = accept(s, listener)?;
-    socket.write_all(b"state on\nhold release\n")?;
+    socket.write_all(RELEASE)?;
     let (tx, rx) = mpsc::sync_channel(1);
     s.control = Some(std::thread::Builder::new().spawn(move || {
         let mut input = BufReader::new(socket);
-        let result = management(&mut input, full);
+        let result = management(&mut input, kind);
         let connected = result.is_ok();
         if tx.send(result).is_ok() && connected {
             monitor(input);

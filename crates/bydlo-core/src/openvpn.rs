@@ -752,6 +752,27 @@ impl Config {
         Secret::new(out)
     }
 
+    /// OpenVPN gives a silent server up to two minutes, longer than a whole start may take.
+    /// With several servers the next one has to get its turn. The last value counts.
+    fn next_server(&self) -> &'static str {
+        if self.remotes.len() > 1 {
+            "connect-timeout 5\n"
+        } else {
+            ""
+        }
+    }
+
+    /// Configuration for the privileged helper on Linux and macOS. The helper passes its own
+    /// settings as arguments.
+    pub fn render_unix(&self) -> Secret<String> {
+        let base = self.render();
+        let next = self.next_server();
+        let mut out = String::with_capacity(base.expose().len() + next.len());
+        out.push_str(base.expose());
+        out.push_str(next);
+        Secret::new(out)
+    }
+
     /// Configuration for the privileged helper on Windows. Adds the fixed settings BYDLO
     /// owns: the DCO driver, a dedicated adapter, no external programs and a bounded log.
     pub fn render_windows(&self, adapter: &str) -> Result<Secret<String>, Error> {
@@ -772,7 +793,8 @@ impl Config {
         let _ = write!(
             out,
             "windows-driver ovpn-dco\ndev-node {adapter}\nscript-security 1\nverb 3\n\
-             auth-retry none\n"
+             auth-retry none\n{}",
+            self.next_server()
         );
         Ok(Secret::new(out))
     }

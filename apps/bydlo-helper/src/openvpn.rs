@@ -20,14 +20,38 @@ pub fn validate(text: &str) -> Result<Secret<String>, Refusal> {
     if profile.needs_credentials() {
         return Err(Refusal::InvalidConfig);
     }
-    Ok(profile.render())
+    Ok(profile.render_unix())
+}
+
+/// What the helper has to know about a validated profile.
+#[derive(Debug, Clone, Copy)]
+pub struct Kind {
+    /// The whole device uses the tunnel.
+    pub full: bool,
+    /// OpenVPN goes on with the next server when one fails.
+    pub several: bool,
+}
+impl Kind {
+    /// `config` is the text from [`validate`]: every inline block follows the options.
+    pub fn of(config: &Secret<String>) -> Self {
+        let options = || {
+            config
+                .expose()
+                .lines()
+                .take_while(|line| !line.starts_with('<'))
+        };
+        Self {
+            full: !options().any(|line| line == "route-nopull"),
+            several: options().filter(|line| line.starts_with("remote ")).count() > 1,
+        }
+    }
 }
 
 const BAD: io::ErrorKind = io::ErrorKind::InvalidData;
 
 /// Parse a management-client transcript from the authenticated child. Ignore
 /// unrelated environment variables (including credentials); never log input.
-pub fn management(input: &mut impl BufRead, full: bool) -> io::Result<Plan> {
+pub fn management(input: &mut impl BufRead, kind: Kind) -> io::Result<Plan> {
     let mut mtu = None;
     let mut device = None;
     let mut addresses = Vec::new();
@@ -102,6 +126,9 @@ pub fn management(input: &mut impl BufRead, full: bool) -> io::Result<Plan> {
             let mut fields = state.split(',');
             fields.next().ok_or(BAD)?.parse::<u64>().map_err(|_| BAD)?;
             match (fields.next(), fields.next()) {
+                // One server failed before the tunnel was set up. A refused login is final.
+                (Some("RECONNECTING"), reason)
+                    if kind.several && !up && reason != Some("auth-failure") => {}
                 (Some("EXITING" | "RECONNECTING"), _) => {
                     return Err(io::ErrorKind::ConnectionAborted.into());
                 }
@@ -118,7 +145,7 @@ pub fn management(input: &mut impl BufRead, full: bool) -> io::Result<Plan> {
                             bits: bits as u8,
                         });
                     }
-                    if full {
+                    if kind.full {
                         // Route both families to the disposable link even if the
                         // peer only assigned one. No fallback to the ISP's default.
                         for ip in [
@@ -151,6 +178,10 @@ pub fn management(input: &mut impl BufRead, full: bool) -> io::Result<Plan> {
     Err(BAD.into())
 }
 
+/// Follow the state and start. Without `hold off` OpenVPN would wait again before every
+/// further server.
+pub const RELEASE: &[u8] = b"state on\nhold off\nhold release\n";
+
 pub fn monitor(mut input: impl BufRead) {
     // Never reuse a previous lease after reconnect or renegotiated addresses.
     let mut line = Vec::new();
@@ -168,5 +199,55 @@ pub fn monitor(mut input: impl BufRead) {
         {
             return;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_failed_server_leaves_the_turn_to_the_next_one() {
+        const UP: &str = ">UPDOWN:UP\n>UPDOWN:ENV,ifconfig_local=10.8.0.2\n>UPDOWN:ENV,END\n";
+        const CONNECTED: &str = ">STATE:9,CONNECTED,SUCCESS,10.8.0.2,192.0.2.1\n";
+        let connects = |text: String, several| {
+            let kind = Kind {
+                full: true,
+                several,
+            };
+            management(&mut text.as_bytes(), kind).is_ok()
+        };
+        for reason in ["server_poll", "tls-error", "connection-failed"] {
+            let text =
+                format!(">STATE:1,WAIT,,,\n>STATE:2,RECONNECTING,{reason},,\n{UP}{CONNECTED}");
+            assert!(connects(text.clone(), true), "{reason}");
+            assert!(!connects(text, false), "{reason}");
+        }
+        for text in [
+            format!(">STATE:2,RECONNECTING,auth-failure,,\n{UP}{CONNECTED}"),
+            format!(">STATE:2,EXITING,tls-error,,\n{UP}{CONNECTED}"),
+            // The settings of a tunnel that is gone again must not be used.
+            format!("{UP}>STATE:2,RECONNECTING,ping-restart,,\n{CONNECTED}"),
+        ] {
+            assert!(!connects(text.clone(), true), "{text}");
+        }
+    }
+
+    #[test]
+    fn servers_and_routes_are_read_from_the_options_only() {
+        let profile = |options: &str| {
+            let text = format!(
+                "client\ndev tun\nremote vpn.example.org 1194\n{options}\
+                 <ca>\n-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n</ca>\n\
+                 <cert>\n-----BEGIN CERTIFICATE-----\nYWJj\n-----END CERTIFICATE-----\n</cert>\n\
+                 <key>\n-----BEGIN PRIVATE KEY-----\nZmFrZQ==\n-----END PRIVATE KEY-----\n</key>\n"
+            );
+            let kind = Kind::of(&validate(&text).unwrap());
+            (kind.full, kind.several)
+        };
+        assert_eq!(profile(""), (true, false));
+        assert_eq!(profile("remote-random\n"), (true, false));
+        assert_eq!(profile("remote 192.0.2.1 443 tcp\n"), (true, true));
+        assert_eq!(profile("route-nopull\n"), (false, false));
     }
 }
