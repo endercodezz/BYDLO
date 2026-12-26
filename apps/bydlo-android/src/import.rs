@@ -262,7 +262,7 @@ pub(crate) mod tests {
             (1, 2)
         );
         ask(
-            "proxies:\n  - {type: socks5, name: A, server: a.example, port: 1080, x: 1}\n  - {type: snell, name: B, server: b.example, port: 1}\n",
+            "proxies:\n  - {type: trojan, name: A, server: a.example, port: 443, password: p, x: 1}\n  - {type: snell, name: B, server: b.example, port: 1}\n",
         );
         assert_eq!(skipped(), (1, 1));
         ui.set_notice(Notice::None);
