@@ -1,7 +1,7 @@
 //! Interactive maintainer check only. Never run this example in CI or agent sessions.
 use bydlo_runtime::{
     safety::{GuardedAction, SafetyPolicy},
-    tg_ws::{Config, Stats, TgWsProxy},
+    tg_ws::{Config, Event, Stats, TgWsProxy},
 };
 use std::{
     error::Error,
@@ -139,7 +139,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 eprintln!("Попытка WSS · {host}");
             }
         },
-        |error| eprintln!("Ошибка сеанса. {error}"),
+        |event| match event {
+            Event::Connected => eprintln!("Подключение к Telegram установлено."),
+            Event::Domains => eprintln!("Список CF-доменов загружен."),
+            Event::Failed(error) => eprintln!("Ошибка подключения. {error}"),
+            Event::Ended(error) => eprintln!("Сеанс прерван. {error}"),
+        },
     );
     tokio::pin!(serve);
     let mut reported = false;

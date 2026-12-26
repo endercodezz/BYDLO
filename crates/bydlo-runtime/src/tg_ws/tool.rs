@@ -1,6 +1,6 @@
 //! Settings and lifecycle. The installation lock spans key selection through listener shutdown.
 use super::{
-    Config, DomainSource, Error, Secret, TgWsProxy, Zeroizing,
+    Config, DomainSource, Error, Event, Secret, TgWsProxy, Zeroizing,
     config::{MAX_DOMAINS, domain, local},
 };
 use crate::{
@@ -231,6 +231,18 @@ fn set(flag: &Option<Arc<AtomicBool>>) -> bool {
     flag.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
 }
 
+/// A warning stays only while the problem does.
+fn note(event: &Event, client: &AtomicBool, domains: &AtomicBool) {
+    let (flag, failed) = match event {
+        Event::Failed(Error::Domains) => (domains, true),
+        Event::Domains => (domains, false),
+        Event::Failed(_) => (client, true),
+        Event::Connected => (client, false),
+        Event::Ended(_) => return,
+    };
+    flag.store(failed, Ordering::Relaxed);
+}
+
 #[allow(missing_debug_implementations)] // Contains the Telegram URI.
 pub struct Telegram {
     stop: oneshot::Sender<()>,
@@ -276,13 +288,7 @@ impl Telegram {
                         let _ = rx.await;
                     },
                     move |host| log.telegram(host),
-                    move |error| {
-                        let flag = match error {
-                            Error::Domains => &no_domains,
-                            _ => &failed,
-                        };
-                        flag.store(true, Ordering::Relaxed);
-                    },
+                    move |event| note(&event, &failed, &no_domains),
                 )
                 .await
         });
@@ -530,6 +536,27 @@ pub(super) mod tests {
         let _running = installation(&store).unwrap();
         assert!(installation(&store).is_err());
         assert_eq!(save(&store, &port("23456")), Err(ToolError::Unavailable));
+    }
+
+    #[test]
+    fn a_success_clears_only_its_own_warning() {
+        let (client, domains) = (AtomicBool::new(false), AtomicBool::new(false));
+        let after = |event: Event| {
+            note(&event, &client, &domains);
+            (
+                client.load(Ordering::Relaxed),
+                domains.load(Ordering::Relaxed),
+            )
+        };
+        assert_eq!(after(Event::session(true, Error::Timeout)), (false, false));
+        assert_eq!(after(Event::session(false, Error::Timeout)), (true, false));
+        assert_eq!(after(Event::Failed(Error::Domains)), (true, true));
+        assert_eq!(after(Event::Connected), (false, true));
+        // An interrupted session is not a failed connection and does not hide one.
+        assert_eq!(after(Event::Ended(Error::Socket)), (false, true));
+        assert_eq!(after(Event::Failed(Error::Upstream)), (true, true));
+        assert_eq!(after(Event::Ended(Error::Socket)), (true, true));
+        assert_eq!(after(Event::Domains), (true, false));
     }
 
     pub(in crate::tg_ws) fn fake(crash: bool) -> Telegram {
