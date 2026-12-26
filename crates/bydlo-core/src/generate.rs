@@ -300,6 +300,16 @@ fn flow(value: &str, sing: bool) -> Result<&str> {
     }
 }
 
+/// The domain name in a `Host` header, without a port. An IP address is no name for TLS.
+fn domain(header: &str) -> Option<&str> {
+    let name = match header.rsplit_once(':') {
+        Some((name, port)) if port.parse::<u16>().is_ok() => name,
+        _ => header,
+    };
+    let host = crate::import::host(name).ok()?;
+    host.parse::<std::net::IpAddr>().is_err().then_some(name)
+}
+
 struct Stream<'a> {
     security: &'a str,
     tls: Value,
@@ -339,7 +349,11 @@ fn stream_settings<'a>(
         return Err(Error::PlainVless);
     }
     let mut websocket = json!({});
-    let mut options = TlsOptions::default();
+    let mut options = TlsOptions {
+        server_name: p.server_name.as_deref(),
+        ..TlsOptions::default()
+    };
+    let mut ws_host = None;
     let (mut obfs, mut obfs_password) = (None, None);
     for (key, value) in input.options.expose() {
         match key.as_str() {
@@ -359,8 +373,7 @@ fn stream_settings<'a>(
                 return Err(Error::Option);
             }
             "path" if ws => websocket["path"] = json!(value),
-            "host" if ws && sing => websocket["headers"] = json!({"Host":value}),
-            "host" if ws => websocket["host"] = json!(value),
+            "host" if ws => ws_host = Some(value.as_str()),
             "serviceName" | "path" | "host" | "type"
                 if kind == Kind::Vmess && (value.is_empty() || value == "none") => {}
             // WebSocket runs over HTTP/1.1. Without a list both engines offer exactly that; with
@@ -385,10 +398,23 @@ fn stream_settings<'a>(
         }
         _ => return Err(Error::Option),
     }
+    if ws && security == "tls" {
+        // A server behind a CDN often has only one of the two names. Like other clients, take
+        // the missing one from the other: the address may be an IP or a foreign domain.
+        options.server_name = options.server_name.or(ws_host.and_then(domain));
+        ws_host = ws_host.or(options.server_name);
+    }
+    if let Some(host) = ws_host {
+        if sing {
+            websocket["headers"] = json!({"Host":host})
+        } else {
+            websocket["host"] = json!(host)
+        }
+    }
     let tls = if security == "none" {
         Value::Null
     } else {
-        tls_settings(engine, p, reality, options)?
+        tls_settings(engine, reality, options)?
     };
     Ok(Stream {
         security,
@@ -450,19 +476,16 @@ pub fn xray_requires_security(host: &str) -> bool {
 
 #[derive(Default)]
 struct TlsOptions<'a> {
+    server_name: Option<&'a str>,
     fingerprint: Option<&'a str>,
     public_key: Option<&'a str>,
     short_id: &'a str,
     alpn: Option<&'a str>,
 }
 
-fn tls_settings(
-    engine: Engine,
-    p: &Profile,
-    reality: bool,
-    options: TlsOptions<'_>,
-) -> Result<Value> {
+fn tls_settings(engine: Engine, reality: bool, options: TlsOptions<'_>) -> Result<Value> {
     let TlsOptions {
+        server_name,
         mut fingerprint,
         public_key,
         short_id,
@@ -473,7 +496,7 @@ fn tls_settings(
     if let Some(alpn) = alpn {
         tls["alpn"] = json!(alpn.split(',').collect::<Vec<_>>());
     }
-    if let Some(name) = &p.server_name {
+    if let Some(name) = server_name {
         tls[if sing { "server_name" } else { "serverName" }] = json!(name)
     }
     if reality {
