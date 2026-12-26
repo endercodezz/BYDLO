@@ -102,6 +102,7 @@ fn press(ui: &Desktop, label: &str) {
 }
 
 fn key(ui: &Desktop, key: slint::platform::Key) {
+    use slint::platform::WindowEvent;
     let text = slint::SharedString::from(key);
     let window = ui.window();
     window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
