@@ -136,7 +136,12 @@ mod tests {
     fn a_failed_save_leaves_no_key_behind() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::at(dir.path().into());
-        store.save_desktop(Default::default()).unwrap();
+        store
+            .save_desktop(crate::storage::Settings {
+                tray: true,
+                ..Default::default()
+            })
+            .unwrap();
         // The previous settings cannot be backed up, so the new ones are not written.
         let backup = dir.path().join("state.bak");
         fs::remove_file(&backup).unwrap();
