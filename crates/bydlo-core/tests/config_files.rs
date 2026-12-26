@@ -353,7 +353,7 @@ fn repeated_wireguard_lists_are_joined_and_other_repeats_refused() {
         "Jc=4\nJc=4",
         "Address=",
         "Address=x",
-        "DNS=1.1.1.1\nDNS=x",
+        "DNS=1.1.1.1\nDNS=1.1.1",
     ] {
         assert!(
             parse(&format!("{interface}\n{bad}"), peer).is_err(),
