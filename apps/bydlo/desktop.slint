@@ -879,7 +879,7 @@ export component Desktop inherits Window {
         if notice == Notice.protocol-unsupported { return @tr("This VPN protocol is not available on this platform yet."); }
         if notice == Notice.vpn-settings-unavailable { return @tr("Cannot open VPN settings. Open them in Android settings."); }
         if notice == Notice.vpn-permission { return @tr("Allow BYDLO to set up a VPN connection."); }
-        if notice == Notice.openvpn-missing { return root.openvpn-version != "" ? @tr("The OpenVPN component is missing from the helper installation.") : @tr("Install the openvpn package from your Linux distribution."); }
+        if notice == Notice.openvpn-missing { return @tr("The OpenVPN component is missing from the helper installation."); }
         if notice == Notice.driver-install-failed { return @tr("Driver setup failed. If Windows asked for a restart, restart and try again."); }
         if notice == Notice.driver-installed { return @tr("OpenVPN DCO driver installed."); }
         if notice == Notice.invalid-login { return @tr("OpenVPN login is missing or contains unsupported characters."); }

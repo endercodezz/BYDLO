@@ -64,15 +64,10 @@ impl Connection<'_> {
         if config.needs_credentials() {
             return Err(Error::Config(generate::Error::Credentials));
         }
-        let version = if cfg!(target_os = "linux") {
-            // The helper selects the root-controlled distribution package (ADR-0013).
-            "system".to_owned()
-        } else {
-            Package::current(Id::OpenVpn)
-                .map_err(|_| Error::Unsupported)?
-                .version()
-                .to_owned()
-        };
+        let version = Package::current(Id::OpenVpn)
+            .map_err(|_| Error::Unsupported)?
+            .version()
+            .to_owned();
         Ok(TunRequest {
             engine: bydlo_ipc::TunEngine::OpenVpn,
             version,

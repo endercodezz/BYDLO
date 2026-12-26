@@ -105,10 +105,27 @@
       "source": "https://github.com/openssl/openssl/releases/download/openssl-3.5.10/openssl-3.5.10.tar.gz",
       "source_sha256": "809c73022dfbda5dc7c6c6908cb838d59cbbace61c02f4e6b5cbf0b3c456ca03"
     },
+    "libcap-ng": {
+      "version": "0.8.5",
+      "source": "https://people.redhat.com/sgrubb/libcap-ng/libcap-ng-0.8.5.tar.gz",
+      "source_sha256": "3ba5294d1cbdfa98afaacfbc00b6af9ed2b83e8a21817185dfd844cc8c7ac6ff"
+    },
     "source": "https://github.com/OpenVPN/openvpn/releases/download/v2.7.10/openvpn-2.7.10.tar.gz",
     "source_sha256": "0584613ade97a5ab67bf3e7b99feaaf6a70d50f8a2600a66cc32ed2458d64d63",
     "license": "GPL-2.0-only",
     "assets": {
+      "linux-x86_64": {
+        "build": "components/openvpn/build-linux.sh",
+        "url": "https://github.com/endercodezz/BYDLO/releases/download/openvpn-v2.7.10/openvpn-linux-x86_64.tar.gz",
+        "size": 2697281,
+        "sha256": "c23e1258d5b0337d068d48039bfff21bdf74ef838ed94d0baa528866c74d327b"
+      },
+      "linux-aarch64": {
+        "build": "components/openvpn/build-linux.sh",
+        "url": "https://github.com/endercodezz/BYDLO/releases/download/openvpn-v2.7.10/openvpn-linux-aarch64.tar.gz",
+        "size": 3044867,
+        "sha256": "590c2ba157bf6ecaf0bc6b5dd8f775958ef73f9120bf1bd6bdd408dc98faa09c"
+      },
       "macos-aarch64": {
         "build": "components/openvpn/build.sh",
         "url": "https://github.com/endercodezz/BYDLO/releases/download/openvpn-v2.7.10/openvpn-macos-aarch64.tar.gz",

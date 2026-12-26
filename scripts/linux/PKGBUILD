@@ -10,8 +10,7 @@ url='https://github.com/endercodezz/BYDLO'
 license=('GPL-3.0-or-later')
 depends=('glibc' 'gcc-libs' 'fontconfig' 'libxkbcommon' 'libxkbcommon-x11' 'wayland'
          'libx11' 'libxcb' 'libxcursor' 'libxi' 'libxrandr')
-optdepends=('nftables: Zapret'
-            'openvpn: OpenVPN profiles')
+optdepends=('nftables: Zapret')
 provides=('bydlo')
 conflicts=('bydlo')
 install=bydlo.install

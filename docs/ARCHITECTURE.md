@@ -359,13 +359,13 @@ Helper принимает только безопасное подмножест
 |---|---|
 | Windows | OpenVPN 2.7 с DCO из официального MSI, установщик не запускается. Драйвер ставится с отдельного согласия |
 | macOS | Своя сборка OpenVPN 2.7 с OpenSSL. Homebrew не подходит: его каталог принадлежит пользователю, а helper запускает только файлы root |
-| Linux | Пока системный `/usr/sbin/openvpn` с проверкой владельца и прав файла и каталогов. Сборка в комплекте — [#976](https://github.com/endercodezz/BYDLO/issues/976) |
+| Linux | Своя сборка OpenVPN 2.7 с OpenSSL и libcap-ng. Из системы нужна только glibc |
 | NixOS | `pkgs.openvpn`: путь записан в файл `openvpn-path` рядом с helper. Изменить его может только root |
 | Android | Клиент [sing-openvpn](https://github.com/SagerNet/sing-openvpn) внутри sing-box |
 
-На Linux файл и каталоги над ним должны принадлежать root и быть закрыты для записи. Исключение — каталоги со sticky-битом
-вроде `/nix/store`. Ссылка вместо самой программы запрещена, ссылка `/usr/sbin` на `/usr/bin` допустима. Ни приложение,
-ни профиль не могут изменить путь.
+Файл из `openvpn-path` и каталоги над ним должны принадлежать root и быть закрыты для записи. Исключение — каталоги
+со sticky-битом вроде `/nix/store`. Ссылка вместо самой программы запрещена. Ни приложение, ни профиль не могут изменить
+путь. Если файл не прошёл проверку, комплектный OpenVPN вместо него не запускается.
 
 **Android.** Код внутри процесса приложения должен быть совместим с GPL-3.0-or-later, поэтому OpenVPN 2.x (GPL-2.0 без «или
 новее») не подходит. OpenVPN 3 Core остаётся запасным: он требует своей сборки C++ и OpenSSL. Отличия sing-openvpn
@@ -387,7 +387,6 @@ Helper принимает только безопасное подмножест
 
 | Задача | Решение |
 |---|---|
-| [#976](https://github.com/endercodezz/BYDLO/issues/976) | OpenVPN для Linux в комплекте, как на macOS |
 | [#977](https://github.com/endercodezz/BYDLO/issues/977) | Обход DPI на macOS: zapret2 её не поддерживает, предпочтителен `tpws` через helper. Только TCP |
 | [#978](https://github.com/endercodezz/BYDLO/issues/978) | Обход DPI на Android: `nfqws2` требует root, поэтому ByeDPI библиотекой через `VpnService` |
 | [#979](https://github.com/endercodezz/BYDLO/issues/979) | Сборки для Windows ARM64 и Linux ARM64 |

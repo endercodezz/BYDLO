@@ -68,11 +68,15 @@ jobs:
         with:
           name: amneziawg-go
           path: .tmp/inputs
-      - name: Build pinned OpenVPN and OpenSSL for Apple Silicon
-        if: runner.os == 'macOS'
+      - name: Build pinned OpenVPN and its libraries
+        if: runner.os != 'Windows'
         run: |
           source scripts/env.sh
-          bash components/openvpn/build.sh
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bash components/openvpn/build-linux.sh
+          else
+            bash components/openvpn/build.sh
+          fi
       - name: Build the platform archive from pinned inputs
         run: |
           source scripts/env.sh

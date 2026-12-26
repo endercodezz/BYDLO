@@ -19,8 +19,9 @@ def pinned(lock, pins):
     """Yield (label, url, expected size or None) for every pinned download."""
     for key, release in lock.items():
         yield f"{key} source", release["source"], None
-        if "openssl" in release:
-            yield f"{key} OpenSSL source", release["openssl"]["source"], None
+        for library in ("openssl", "libcap-ng"):
+            if library in release:
+                yield f"{key} {library} source", release[library]["source"], None
         # Built by the release workflow from the pinned sources below; never published.
         if "build" in release:
             continue

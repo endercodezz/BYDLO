@@ -325,8 +325,8 @@ fn tool_catalog_matches_supported_platforms() {
     for os in ["linux", "windows", "macos"] {
         for arch in ["x86_64", "aarch64"] {
             let p = Package::for_target(Id::OpenVpn, format!("{os}-{arch}"));
-            if os == "macos" && arch == "aarch64" {
-                assert_eq!(p.unwrap().filename(), "openvpn-macos-aarch64.tar.gz");
+            if os == "linux" || (os == "macos" && arch == "aarch64") {
+                assert_eq!(p.unwrap().filename(), format!("openvpn-{os}-{arch}.tar.gz"));
                 continue;
             }
             assert_eq!(p.is_ok(), os == "windows", "{os}-{arch}");
@@ -521,7 +521,7 @@ fn helper_wire_names_match_catalog_identifiers() {
 }
 
 #[test]
-fn mac_openvpn_extracts_only_the_binary_and_licenses() {
+fn built_openvpn_extracts_only_the_binary_and_licenses() {
     let bytes = tar_gz(&[
         ("openvpn", "engine"),
         ("LICENSE.txt", "vpn"),
@@ -555,7 +555,7 @@ fn built_assets_are_platform_specific() {
             if let Ok(p) = Package::for_target(id, platform.into()) {
                 assert_eq!(
                     p.is_built(),
-                    id == Id::AmneziaWg || (id == Id::OpenVpn && platform == "macos-aarch64"),
+                    id == Id::AmneziaWg || (id == Id::OpenVpn && platform != "windows-x86_64"),
                     "{id:?} {platform}"
                 );
             }
