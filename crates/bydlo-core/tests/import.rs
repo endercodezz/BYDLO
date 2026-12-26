@@ -200,6 +200,50 @@ fn mixed_subscription_keeps_valid_links_and_reports_decoded_positions() -> Resul
 }
 
 #[test]
+fn repeated_vmess_keys_are_refused_in_any_order_and_type() -> Result<(), E> {
+    let fields = [
+        ("id", format!("\"{ID}\"")),
+        ("add", "\"fake-secret.example\"".into()),
+        ("port", "443".into()),
+        ("tls", "\"tls\"".into()),
+    ];
+    let link = |extra: &str, last: bool| {
+        let body = fields
+            .clone()
+            .map(|(k, v)| format!("\"{k}\":{v}"))
+            .join(",");
+        let body = match (extra, last) {
+            ("", _) => body,
+            (_, true) => format!("{body},{extra}"),
+            (_, false) => format!("{extra},{body}"),
+        };
+        format!("vmess://{}", STANDARD.encode(format!("{{{body}}}")))
+    };
+    let profile = parse_link(&link("", true))?.profile;
+    assert_eq!(profile.security.as_deref(), Some("tls"));
+    for key in ["id", "add", "port", "tls", "\\u0074ls"] {
+        for value in ["\"\"", "\"tls\"", "443", "null", "{}"] {
+            for last in [false, true] {
+                let bad = link(&format!("\"{key}\":{value}"), last);
+                assert!(matches!(parse_link(&bad), Err(E::Json)), "{key} {value}");
+                let body = format!("hy2://ok@example.net:443\n{bad}\nhy2://ok@example.net:444");
+                let result = parse_subscription(&body)?;
+                assert_eq!(result.profiles.len(), 2);
+                assert_eq!(result.skipped.len(), 1);
+                assert_eq!(result.skipped[0].number, 2);
+                let shown = format!("{} {:?}", result.skipped[0].error, result.skipped);
+                assert!(!shown.contains("fake-secret") && !shown.contains(ID));
+                assert!(!shown.contains(&bad["vmess://".len()..]));
+            }
+        }
+    }
+    // An unknown key is still accepted once and refused twice.
+    assert!(parse_link(&link("\"x\":1", true)).is_ok());
+    assert!(parse_link(&link("\"x\":1,\"x\":1", true)).is_err());
+    Ok(())
+}
+
+#[test]
 fn unsupported_subscription_reports_first_nonblank_line() {
     let body = "\nwireguard://example.com\nother://example.net";
     for result in [

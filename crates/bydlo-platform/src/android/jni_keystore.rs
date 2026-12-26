@@ -138,6 +138,11 @@ pub fn request_vpn() -> Result<(), KeyringUnavailable> {
     call(jni_str!("connectVpn"), &[]).map(drop)
 }
 
+/// Those of the packages (one per line) that Android does not show to this app.
+pub fn missing_packages(names: &str) -> Result<Vec<u8>, KeyringUnavailable> {
+    call(jni_str!("missingPackages"), names.as_bytes())
+}
+
 /// Tell the user that the local proxy has ended. The text names no server.
 pub fn notify_lost() -> Result<(), KeyringUnavailable> {
     call(jni_str!("notifyLost"), &[]).map(drop)

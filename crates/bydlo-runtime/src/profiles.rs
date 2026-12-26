@@ -517,6 +517,11 @@ impl Profiles {
         self.1.iter().map(|source| source.name.as_str())
     }
 
+    /// Number of servers in each subscription, in the order of [`Self::subscription_names`].
+    pub fn subscription_sizes(&self) -> impl Iterator<Item = usize> {
+        self.1.iter().map(|source| source.members.len())
+    }
+
     /// Unlocked profiles for internal runtime operations.
     pub(crate) fn items(&self) -> impl Iterator<Item = &ImportedProfile> {
         self.0.iter().map(Arc::as_ref)

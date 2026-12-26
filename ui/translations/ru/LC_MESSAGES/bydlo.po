@@ -1172,8 +1172,16 @@ msgid "Refresh"
 msgstr "Обновить"
 
 msgctxt "Desktop"
-msgid "Remove with servers"
-msgstr "Удалить с серверами"
+msgid "Remove with servers…"
+msgstr "Удалить с серверами…"
+
+msgctxt "Desktop"
+msgid "Remove subscription?"
+msgstr "Удалить подписку?"
+
+msgctxt "Desktop"
+msgid "“{0}”, its saved URL and its servers ({1}) will be removed from this device. BYDLO cannot show the URL again."
+msgstr "«{0}», её сохранённая ссылка и серверы ({1}) будут удалены с этого устройства. Показать ссылку ещё раз BYDLO не сможет."
 
 msgctxt "Desktop"
 msgid "Add"
@@ -1212,8 +1220,12 @@ msgid "org.example.app, org.example.chat"
 msgstr "org.example.app, org.example.chat"
 
 msgctxt "Desktop"
-msgid "Check the package names in Settings and make sure the excluded apps are installed."
-msgstr "Проверьте имена пакетов в настройках и убедитесь, что исключённые приложения установлены."
+msgid "Check the package names of the excluded apps in Settings → Advanced."
+msgstr "Проверьте имена пакетов исключённых приложений в «Настройки → Дополнительно»."
+
+msgctxt "Desktop"
+msgid "Not found on this device: {}. An app with a typo in its package name goes through the VPN. Apps without a launcher icon can also appear here."
+msgstr "Не найдены на устройстве: {}. Приложение с опечаткой в имени пакета пойдёт через VPN. Сюда могут попасть и приложения без значка в меню."
 
 msgctxt "Desktop"
 msgid "Enable an engine for this profile in Settings → Advanced."

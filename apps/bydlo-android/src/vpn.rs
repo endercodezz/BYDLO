@@ -40,6 +40,7 @@ pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> sli
             ui.set_notice(Notice::VpnSettingsUnavailable);
         }
     });
+    let packages = Rc::new(Packages::default());
     let shown = Rc::new(Cell::new(None));
     let last = shown.clone();
     let elapsed = Cell::new(None);
@@ -74,6 +75,7 @@ pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> sli
 
     let weak = ui.as_weak();
     let sync_status = refresh.clone();
+    let chosen = packages.clone();
     ui.on_toggle(move || {
         let Some(ui) = weak.upgrade() else { return };
         if managed() {
@@ -99,6 +101,9 @@ pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> sli
         // Apply the transition before another tap can select a different server.
         shown.set(None);
         sync_status(&ui);
+        // Every connection warns again, also about names that Settings already show.
+        ui.set_missing_apps("".into());
+        chosen.check(&ui);
     });
 
     let weak = ui.as_weak();
@@ -107,14 +112,45 @@ pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> sli
         slint::TimerMode::Repeated,
         Duration::from_millis(250),
         move || {
-            if super::window_visible()
-                && let Some(ui) = weak.upgrade()
-            {
+            if !super::window_visible() {
+                packages.forget();
+            } else if let Some(ui) = weak.upgrade() {
                 refresh(&ui);
+                packages.poll(&ui);
             }
         },
     );
     timer
+}
+
+/// Watches for excluded apps that are not on the device (#942). A typo would silently send
+/// an app through the VPN.
+#[derive(Default)]
+struct Packages {
+    /// The list at the previous tick. Do not ask about a name that is still being typed.
+    typed: RefCell<Option<slint::SharedString>>,
+    checked: RefCell<Option<slint::SharedString>>,
+}
+
+impl Packages {
+    /// Apps may be installed or removed while another window is on the screen.
+    fn forget(&self) {
+        self.checked.replace(None);
+    }
+
+    fn poll(&self, ui: &Desktop) {
+        let apps = ui.get_excluded_apps();
+        let settled = self.typed.replace(Some(apps.clone())).as_ref() == Some(&apps);
+        if settled && self.checked.borrow().as_ref() != Some(&apps) {
+            self.check(ui);
+        }
+    }
+
+    fn check(&self, ui: &Desktop) {
+        let apps = ui.get_excluded_apps();
+        ui.show_missing_apps(&vpn::missing_apps(&apps));
+        self.checked.replace(Some(apps));
+    }
 }
 
 fn notice(error: Error) -> Notice {
@@ -259,7 +295,6 @@ extern "system" fn Java_org_bydlo_preview_Native_end<'l>(
     vpn::end(match reason {
         1 => Some(Error::Permission),
         2 => Some(Error::Interface),
-        3 => Some(Error::ExcludedApp),
         _ => None,
     });
 }

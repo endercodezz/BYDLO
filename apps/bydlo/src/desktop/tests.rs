@@ -81,6 +81,217 @@ fn click(ui: &Desktop, x: f32, y: f32) {
         .dispatch_event(WindowEvent::PointerReleased { position, button });
 }
 
+/// Element queries skip what a ScrollView clips, so make the window as tall as any page.
+fn show_whole_page(ui: &Desktop) {
+    ui.window().set_size(slint::LogicalSize::new(820., 4000.));
+    slint::platform::update_timers_and_animations();
+}
+
+/// Activate a button as assistive technology does.
+#[track_caller]
+fn press(ui: &Desktop, label: &str) {
+    use i_slint_backend_testing::{AccessibleRole, ElementQuery};
+    ElementQuery::from_root(ui)
+        .match_accessible_role(AccessibleRole::Button)
+        .match_accessible_label(label)
+        .find_first()
+        .unwrap_or_else(|| panic!("no button “{label}”"))
+        .invoke_accessible_default_action();
+    // Run the change handlers of the new state.
+    slint::platform::update_timers_and_animations();
+}
+
+fn shows(ui: &Desktop, text: &str) -> bool {
+    i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, text)
+        .next()
+        .is_some()
+}
+
+/// #926: a subscription is removed only after a question with its name and size.
+fn removing_a_subscription_needs_consent(ui: &Desktop) {
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = calls.clone();
+    ui.on_subscription(move |index, remove, _, _| log.borrow_mut().push((index, remove)));
+    let names = ["Работа", "Дом"].map(slint::SharedString::from).to_vec();
+    ui.set_subscription_names(Rc::new(slint::VecModel::from(names)).into());
+    ui.set_subscription_sizes(Rc::new(slint::VecModel::from(vec![12, 3])).into());
+    for (language, remove, question, cancel, confirm) in [
+        (
+            Language::Ru,
+            "Удалить с серверами…",
+            "«Работа», её сохранённая ссылка и серверы (12) будут удалены с этого устройства. \
+             Показать ссылку ещё раз BYDLO не сможет.",
+            "Отмена",
+            "Удалить",
+        ),
+        (
+            Language::En,
+            "Remove with servers…",
+            "“Работа”, its saved URL and its servers (12) will be removed from this device. \
+             BYDLO cannot show the URL again.",
+            "Cancel",
+            "Remove",
+        ),
+    ] {
+        ui.invoke_select_language(language);
+        ui.set_subscriptions_open(true);
+        slint::platform::update_timers_and_animations();
+        press(ui, remove);
+        assert!(shows(ui, question));
+        assert!(calls.borrow().is_empty());
+        if language == Language::Ru {
+            snapshot(ui, 49, 380., 640.);
+        }
+        // Back to the list, which is still open.
+        press(ui, cancel);
+        assert!(ui.get_subscriptions_open() && !shows(ui, question));
+        assert!(calls.borrow().is_empty());
+        press(ui, remove);
+        press(ui, confirm);
+        assert!(!ui.get_subscriptions_open());
+        assert_eq!(calls.take(), [(0, true)]);
+    }
+    // A changed list withdraws the question: its row may belong to another subscription.
+    ui.invoke_select_language(Language::Ru);
+    ui.set_subscriptions_open(true);
+    slint::platform::update_timers_and_animations();
+    press(ui, "Удалить с серверами…");
+    ui.set_profiles(Default::default());
+    slint::platform::update_timers_and_animations();
+    assert!(!shows(ui, "Удалить подписку?") && ui.get_subscriptions_open());
+    ui.set_subscriptions_open(false);
+    ui.set_subscription_names(Default::default());
+    ui.set_subscription_sizes(Default::default());
+    slint::platform::update_timers_and_animations();
+}
+
+/// #942: a missing excluded app is named in Settings and next to an active connection.
+fn missing_excluded_apps_are_shown(ui: &Desktop) {
+    let text = "Не найдены на устройстве: org.example.typo. Приложение с опечаткой в имени \
+                пакета пойдёт через VPN. Сюда могут попасть и приложения без значка в меню.";
+    let device = ui.get_device_mode();
+    show_whole_page(ui);
+    ui.set_android(true);
+    ui.set_device_mode_available(true);
+    ui.set_page(2);
+    press(ui, "Дополнительно");
+    assert!(!shows(ui, text));
+    // Without a connection only Settings warn.
+    ui.show_missing_apps("org.example.typo");
+    assert!(shows(ui, text));
+    assert_eq!(ui.get_notice(), Notice::None);
+    press(ui, "Скрыть дополнительные");
+    ui.set_page(0);
+    ui.set_phase(Phase::Connected);
+    // The local proxy has no exclusions of apps.
+    ui.set_device_mode(false);
+    ui.show_missing_apps("");
+    ui.show_missing_apps("org.example.typo");
+    assert_eq!(ui.get_notice(), Notice::None);
+    ui.set_device_mode(true);
+    ui.show_missing_apps("");
+    ui.show_missing_apps("org.example.typo");
+    assert_eq!(ui.get_notice(), Notice::MissingApps);
+    assert!(!ui.get_connection_error() && shows(ui, text));
+    // A dismissed warning does not return with the window.
+    ui.set_notice(Notice::None);
+    ui.show_missing_apps("org.example.typo");
+    assert_eq!(ui.get_notice(), Notice::None);
+    // It goes away with its reason and never hides another message.
+    ui.set_notice(Notice::MissingApps);
+    ui.show_missing_apps("");
+    assert_eq!(ui.get_notice(), Notice::None);
+    ui.set_notice(Notice::ConnectionFailed);
+    ui.show_missing_apps("org.example.typo");
+    assert_eq!(ui.get_notice(), Notice::ConnectionFailed);
+    ui.show_missing_apps("");
+    ui.set_notice(Notice::None);
+    ui.set_phase(Phase::Idle);
+    ui.set_device_mode(device);
+    ui.set_device_mode_available(desktop::DEVICE_MODE);
+    ui.set_android(false);
+}
+
+/// #931: a screen reader names every field and list, on every page and sheet.
+fn fields_and_lists_are_named(ui: &Desktop) {
+    use i_slint_backend_testing::{AccessibleRole, ElementQuery};
+    let mut seen = std::collections::BTreeSet::new();
+    let mut collect = |place: &str, count: usize| {
+        slint::platform::update_timers_and_animations();
+        let fields: Vec<_> = [AccessibleRole::TextInput, AccessibleRole::Combobox]
+            .into_iter()
+            .flat_map(|role| {
+                ElementQuery::from_root(ui)
+                    .match_accessible_role(role)
+                    .find_all()
+            })
+            .collect();
+        assert_eq!(fields.len(), count, "{place}");
+        for field in fields {
+            let label = field.accessible_label().unwrap_or_default();
+            let hint = field.accessible_placeholder_text().unwrap_or_default();
+            assert!(!label.is_empty(), "no label in {place}, hint “{hint}”");
+            seen.insert(label.to_string());
+        }
+    };
+    let (mock, zapret) = (ui.get_mock(), ui.get_zap_supported());
+    let (available, device) = (ui.get_device_mode_available(), ui.get_device_mode());
+    show_whole_page(ui);
+    ui.invoke_select_language(Language::Ru);
+    ui.set_mock(false);
+    ui.set_zap_supported(true);
+    ui.set_device_mode_available(true);
+    ui.set_device_mode(true);
+    ui.set_page(1);
+    // TgWsProxy first, then Zapret: an open section names its button differently.
+    press(ui, "Дополнительно");
+    press(ui, "Дополнительно");
+    collect("tools", 8);
+    ui.set_page(2);
+    press(ui, "Дополнительно");
+    collect("settings", 7);
+    ui.set_android(true);
+    collect("Android settings", 7);
+    ui.set_android(false);
+    press(ui, "Скрыть дополнительные");
+    ui.set_page(1);
+    press(ui, "Скрыть дополнительные");
+    press(ui, "Скрыть дополнительные");
+    ui.set_page(0);
+    collect("VPN", 0);
+    let names = vec![slint::SharedString::from("A")];
+    ui.set_subscription_names(Rc::new(slint::VecModel::from(names)).into());
+    ui.set_subscriptions_open(true);
+    collect("subscriptions", 3);
+    ui.set_subscriptions_open(false);
+    ui.set_subscription_names(Default::default());
+    ui.set_login_open(true);
+    collect("OpenVPN login", 2);
+    ui.set_login_open(false);
+    ui.set_transfer_step(1);
+    collect("transfer", 2);
+    ui.set_transfer_step(0);
+    snapshot(ui, 50, 820., 580.);
+    press(ui, "Изменить профиль «Helsinki»");
+    collect("profile", 1);
+    press(ui, "Отмена");
+    for label in [
+        "Стратегия",
+        "Язык",
+        "Тема",
+        "Подписка",
+        "Имя профиля",
+        "Пароль",
+        "Приложения вне VPN (имена пакетов через запятую)",
+    ] {
+        assert!(seen.contains(label), "{label} in {seen:?}");
+    }
+    ui.set_mock(mock);
+    ui.set_zap_supported(zapret);
+    ui.set_device_mode_available(available);
+    ui.set_device_mode(device);
+}
+
 #[test]
 fn mock_desktop_session() {
     use i_slint_backend_testing::{TestingBackend, TestingBackendOptions};
@@ -590,6 +801,10 @@ fn mock_desktop_session() {
     assert!(!ui.menu().enabled);
     snapshot(&ui, 11, 380., 580.);
     ui.show_profiles(&vpn.profiles, 0);
+    removing_a_subscription_needs_consent(&ui);
+    ui.show_profiles(&vpn.profiles, 0);
+    fields_and_lists_are_named(&ui);
+    missing_excluded_apps_are_shown(&ui);
     for _ in 0..25 {
         vpn.toggle(&ui, policy, &store);
         assert_eq!(ui.menu().labels[1], "Отключить");

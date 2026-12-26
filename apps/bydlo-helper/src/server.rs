@@ -11,12 +11,13 @@ use bydlo_ipc::{
 use bydlo_runtime::safety::{GuardedAction, SafetyPolicy};
 use std::{
     io,
+    ops::{Deref, DerefMut},
     sync::{Arc, Mutex, MutexGuard, TryLockError},
     time::{Duration, Instant},
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    sync::Semaphore,
+    sync::{Notify, Semaphore},
     time::timeout,
 };
 
@@ -29,15 +30,81 @@ const ACCEPT_RETRY: Duration = Duration::from_millis(100);
 /// The app keeps one connection per session. Past the limit a new client is closed at once.
 const MAX_CLIENTS: usize = 32;
 
+fn unavailable<T>(_: T) -> io::Error {
+    io::Error::other("service unavailable")
+}
+
+/// The services behind one lock. Every release of the lock in the state `Recovering` wakes
+/// [`retry_recovery`], so it needs no timer while nothing has to be restored.
+pub(crate) struct Shared<S: Services> {
+    services: Mutex<S>,
+    recovery: Notify,
+}
+impl<S: Services> Shared<S> {
+    fn new(services: S) -> Self {
+        let recovery = Notify::new();
+        // The cleanup after a crash may have failed before the server started.
+        if services.activity() == Activity::Recovering {
+            recovery.notify_one();
+        }
+        Self {
+            services: Mutex::new(services),
+            recovery,
+        }
+    }
+    fn guard<'a>(&'a self, services: MutexGuard<'a, S>) -> Guard<'a, S> {
+        Guard {
+            services,
+            recovery: &self.recovery,
+        }
+    }
+    fn lock(&self) -> io::Result<Guard<'_, S>> {
+        let services = self.services.lock().map_err(unavailable)?;
+        Ok(self.guard(services))
+    }
+    /// `None` while another operation runs.
+    fn try_lock(&self) -> io::Result<Option<Guard<'_, S>>> {
+        match self.services.try_lock() {
+            Ok(services) => Ok(Some(self.guard(services))),
+            Err(TryLockError::Poisoned(_)) => Err(unavailable(())),
+            Err(TryLockError::WouldBlock) => Ok(None),
+        }
+    }
+}
+
+struct Guard<'a, S: Services> {
+    services: MutexGuard<'a, S>,
+    recovery: &'a Notify,
+}
+impl<S: Services> Deref for Guard<'_, S> {
+    type Target = S;
+    fn deref(&self) -> &S {
+        &self.services
+    }
+}
+impl<S: Services> DerefMut for Guard<'_, S> {
+    fn deref_mut(&mut self) -> &mut S {
+        &mut self.services
+    }
+}
+impl<S: Services> Drop for Guard<'_, S> {
+    fn drop(&mut self) {
+        // A panic poisons the lock. The retry then ends the server, and the system restarts it.
+        if std::thread::panicking() || self.services.activity() == Activity::Recovering {
+            self.recovery.notify_one();
+        }
+    }
+}
+
 /// One client. The guard also runs when the server is stopped during an operation: it cancels
 /// a start, waits for its rollback and then ends what this client still owns.
 struct Session<S: Services> {
-    services: Arc<Mutex<S>>,
+    services: Arc<Shared<S>>,
     connection: Arc<Mutex<Connection>>,
     operation: Token,
 }
 impl<S: Services> Session<S> {
-    fn close(services: &Mutex<S>, connection: &Mutex<Connection>) {
+    fn close(services: &Shared<S>, connection: &Mutex<Connection>) {
         // Always in this order, as in `perform`.
         if let Ok(mut services) = services.lock()
             && let Ok(mut connection) = connection.lock()
@@ -54,41 +121,35 @@ impl<S: Services> Drop for Session<S> {
 }
 
 /// Take the services within `limit`. One operation runs at a time; a poisoned lock is an error.
-fn acquire<'a, S>(
-    services: &'a Mutex<S>,
+fn acquire<'a, S: Services>(
+    services: &'a Shared<S>,
     limit: Duration,
     token: &Token,
-) -> io::Result<Option<MutexGuard<'a, S>>> {
+) -> io::Result<Option<Guard<'a, S>>> {
     let deadline = Instant::now() + limit;
     loop {
-        match services.try_lock() {
-            Ok(services) => return Ok(Some(services)),
-            Err(TryLockError::Poisoned(_)) => {
-                return Err(io::Error::other("service unavailable"));
-            }
-            Err(TryLockError::WouldBlock) if token.cancelled() || Instant::now() >= deadline => {
-                return Ok(None);
-            }
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(10)),
+        if let Some(services) = services.try_lock()? {
+            return Ok(Some(services));
         }
+        if token.cancelled() || Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(10));
     }
 }
 
 /// Handle one request on a worker thread.
 fn perform<S: Services>(
     policy: SafetyPolicy,
-    services: &Mutex<S>,
+    services: &Shared<S>,
     connection: &Mutex<Connection>,
     token: &Token,
     request: &Request,
 ) -> io::Result<(Response, Next)> {
-    let unavailable = |_| io::Error::other("service unavailable");
     let refused = |reason| Ok((Response::Refused { reason }, Next::Continue));
     let mut guard = match request {
         // A stop always gets its turn, even after its client has gone.
-        Request::StopTun {} | Request::StopProxy {} | Request::StopZapret {} => services
-            .lock()
-            .map_err(|_| io::Error::other("service unavailable"))?,
+        Request::StopTun {} | Request::StopProxy {} | Request::StopZapret {} => services.lock()?,
         Request::Status {} => match acquire(services, STATUS_WAIT, token)? {
             Some(guard) => guard,
             None => {
@@ -111,7 +172,7 @@ fn perform<S: Services>(
 pub(crate) async fn run<T, S>(
     mut stream: T,
     policy: SafetyPolicy,
-    services: Arc<Mutex<S>>,
+    services: Arc<Shared<S>>,
 ) -> Result<(), FrameError>
 where
     T: AsyncRead + AsyncWrite + Unpin,
@@ -196,7 +257,7 @@ where
     let greeting = session
         .connection
         .lock()
-        .map_err(|_| io::Error::other("service unavailable"))?
+        .map_err(unavailable)?
         .greet(&request);
     if let Some(answer) = greeting {
         return Ok(answer);
@@ -229,7 +290,7 @@ pub(crate) async fn serve<S: Services + Send + 'static>(
     policy: SafetyPolicy,
     services: S,
 ) -> io::Result<()> {
-    let services = Arc::new(Mutex::new(services));
+    let services = Arc::new(Shared::new(services));
     // Keep retries scoped to this server, including when service shutdown cancels it.
     tokio::select! {
         result = accept(owner, policy, services.clone()) => result,
@@ -237,37 +298,39 @@ pub(crate) async fn serve<S: Services + Send + 'static>(
     }
 }
 
+/// Repeat a failed rollback after 1, 2, 4 … 60 seconds. Between failures it only waits for
+/// [`Shared`] to report one.
 async fn retry_recovery<S: Services + Send + 'static>(
     policy: SafetyPolicy,
-    services: Arc<Mutex<S>>,
+    services: Arc<Shared<S>>,
 ) -> io::Result<()> {
     const FIRST: Duration = Duration::from_secs(1);
     const MAX: Duration = Duration::from_secs(60);
-    let mut delay = FIRST;
     loop {
-        tokio::time::sleep(delay).await;
-        let services = services.clone();
-        // Check and restore under the same lock as IPC. Never retry a stale session
-        // after a manual restore and a new connection during the delay.
-        let restored = tokio::task::spawn_blocking(move || {
-            let mut service = services
-                .lock()
-                .map_err(|_| io::Error::other("service unavailable"))?;
-            if service.activity() != Activity::Recovering {
-                return Ok(true);
+        services.recovery.notified().await;
+        let mut delay = FIRST;
+        loop {
+            tokio::time::sleep(delay).await;
+            let services = services.clone();
+            // Check and restore under the same lock as IPC. Never retry a stale session
+            // after a manual restore and a new connection during the delay.
+            let restored = tokio::task::spawn_blocking(move || {
+                let mut service = services.lock()?;
+                if service.activity() != Activity::Recovering {
+                    return Ok(true);
+                }
+                policy
+                    .ensure_allowed(GuardedAction::PrivilegedOperation)
+                    .map_err(io::Error::other)?;
+                Ok::<_, io::Error>(service.restore_network().is_ok())
+            })
+            .await
+            .map_err(io::Error::other)??;
+            if restored {
+                break;
             }
-            policy
-                .ensure_allowed(GuardedAction::PrivilegedOperation)
-                .map_err(io::Error::other)?;
-            Ok::<_, io::Error>(service.restore_network().is_ok())
-        })
-        .await
-        .map_err(io::Error::other)??;
-        delay = if restored {
-            FIRST
-        } else {
-            (delay * 2).min(MAX)
-        };
+            delay = (delay * 2).min(MAX);
+        }
     }
 }
 
@@ -288,7 +351,7 @@ where
 async fn accept<S: Services + Send + 'static>(
     owner: Owner,
     policy: SafetyPolicy,
-    services: Arc<Mutex<S>>,
+    services: Arc<Shared<S>>,
 ) -> io::Result<()> {
     use bydlo_ipc::UNIX_SOCKET as SOCKET;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
@@ -331,7 +394,7 @@ async fn accept<S: Services + Send + 'static>(
 async fn accept<S: Services + Send + 'static>(
     owner: Owner,
     policy: SafetyPolicy,
-    services: Arc<Mutex<S>>,
+    services: Arc<Shared<S>>,
 ) -> io::Result<()> {
     let sddl = format!("D:P(A;;GA;;;SY)(A;;GRGW;;;{})", owner.as_str());
     let mut first = true;
@@ -375,7 +438,7 @@ mod tests {
 
     async fn exchange(input: Vec<u8>) -> Vec<Response> {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
-        let task = tokio::spawn(run(server, policy(), Arc::new(Mutex::new(Unavailable))));
+        let task = tokio::spawn(run(server, policy(), Arc::new(Shared::new(Unavailable))));
         client.write_all(&input).await.unwrap();
         client.shutdown().await.unwrap();
         let mut output = Vec::new();
@@ -394,7 +457,7 @@ mod tests {
 
     #[tokio::test]
     async fn closing_client_does_not_block_the_ipc_thread() {
-        let services = Arc::new(Mutex::new(Slow::default()));
+        let services = Arc::new(Shared::new(Slow::default()));
         let (mut first, first_task) = client(&services).await;
         let (mut second, second_task) = client(&services).await;
         let log = services.lock().unwrap().log.clone();
@@ -506,7 +569,7 @@ mod tests {
         decode(&body).unwrap()
     }
     type Task = tokio::task::JoinHandle<Result<(), FrameError>>;
-    async fn client(services: &Arc<Mutex<Slow>>) -> (Client, Task) {
+    async fn client(services: &Arc<Shared<Slow>>) -> (Client, Task) {
         let (mut client, server) = tokio::io::duplex(4096);
         let task = tokio::spawn(run(server, policy(), services.clone()));
         let protocol = PROTOCOL_VERSION;
@@ -529,7 +592,7 @@ mod tests {
 
     #[tokio::test]
     async fn status_answers_during_a_start_and_a_lost_client_cancels_it() {
-        let services = Arc::new(Mutex::new(Slow::default()));
+        let services = Arc::new(Shared::new(Slow::default()));
         let log = services.lock().unwrap().log.clone();
         let (mut slow, task) = client(&services).await;
         send(&mut slow, start("slow")).await;
@@ -556,7 +619,7 @@ mod tests {
 
     #[tokio::test]
     async fn stopping_the_server_during_a_start_rolls_back_at_once() {
-        let services = Arc::new(Mutex::new(Slow::default()));
+        let services = Arc::new(Shared::new(Slow::default()));
         let log = services.lock().unwrap().log.clone();
         let (mut slow, task) = client(&services).await;
         send(&mut slow, start("slow")).await;

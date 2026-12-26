@@ -59,6 +59,7 @@ export enum Notice {
     driver-required,
     protocol-unsupported,
     excluded-app,
+    missing-apps,
     engine-disabled,
     vpn-permission,
     vpn-settings-unavailable,
@@ -417,6 +418,9 @@ export component Desktop inherits Window {
     in-out property <bool> xray-enabled: true;
     in-out property <bool> awg-enabled: true;
     in-out property <string> excluded-apps;
+    /// Excluded apps that are not on this device, comma-separated (#942).
+    in property <string> missing-apps;
+    private property <string> missing-text: @tr("Not found on this device: {}. An app with a typo in its package name goes through the VPN. Apps without a launcher icon can also appear here.", missing-apps);
     // Settings → Advanced: saved values and the text being edited (#773, #785).
     in property <string> net-port;
     in property <string> net-dns;
@@ -475,7 +479,7 @@ export component Desktop inherits Window {
     in-out property <bool> auto-update;
     changed loading => { if root.loading { root.editing = -1; root.sharing = -1; } }
     // An open sheet refers to a row of the previous list.
-    changed profiles => { root.editing = -1; root.sharing = -1; }
+    changed profiles => { root.editing = -1; root.sharing = -1; root.feed = 0; root.confirm-feed = false; }
     /// Row whose link the user wants to share (#778). The sheet warns before it shows anything.
     in-out property <int> sharing: -1;
     in-out property <bool> share-picture;
@@ -660,7 +664,12 @@ export component Desktop inherits Window {
     callback import-source(int);
     callback subscription(int, bool, string, string);
     in property <[string]> subscription-names;
-    private property <bool> subscriptions-open;
+    /// Servers of each subscription, for the question before its removal.
+    in property <[int]> subscription-sizes;
+    in-out property <bool> subscriptions-open;
+    private property <int> feed;
+    private property <bool> confirm-feed;
+    changed subscriptions-open => { root.feed = 0; root.confirm-feed = false; }
     out property <bool> can-manage-subscriptions: !mock && !safe && !loading
         && !transfer-busy && phase == Phase.idle && storage-state == StorageState.ready;
     callback quit();
@@ -741,7 +750,8 @@ export component Desktop inherits Window {
         if notice == Notice.driver-required { return @tr("Install the OpenVPN DCO driver in Settings first."); }
         if notice == Notice.awg-rejected { return @tr("Invalid or unsupported AmneziaWG configuration."); }
         if notice == Notice.awg-missing { return @tr("The AmneziaWG component is missing from the helper installation."); }
-        if notice == Notice.excluded-app { return @tr("Check the package names in Settings and make sure the excluded apps are installed."); }
+        if notice == Notice.excluded-app { return @tr("Check the package names of the excluded apps in Settings → Advanced."); }
+        if notice == Notice.missing-apps { return root.missing-text; }
         if notice == Notice.engine-disabled { return @tr("Enable an engine for this profile in Settings → Advanced."); }
         if notice == Notice.protocol-unsupported { return @tr("This VPN protocol is not available on this platform yet."); }
         if notice == Notice.vpn-settings-unavailable { return @tr("Cannot open VPN settings. Open them in Android settings."); }
@@ -1277,6 +1287,7 @@ export component Desktop inherits Window {
                             Text { text: @tr("Strategy"); color: root.ink; vertical-alignment: center; }
                             ComboBox {
                                 width: 200px; enabled: !root.zap && !root.zap-busy;
+                                accessible-label: @tr("Strategy");
                                 model: root.zap-strategies; current-index: root.zap-strategy;
                                 selected(_) => { root.zap-strategy = self.current-index; }
                             }
@@ -1291,6 +1302,7 @@ export component Desktop inherits Window {
                             Text { text: @tr("Game filter"); color: root.ink; vertical-alignment: center; }
                             ComboBox {
                                 width: 200px; enabled: !root.zap && !root.zap-busy;
+                                accessible-label: @tr("Game filter");
                                 model: [@tr("Off"), @tr("TCP"), @tr("UDP"), @tr("TCP and UDP")];
                                 current-index: root.zap-game;
                                 selected(_) => { root.zap-game = self.current-index; }
@@ -1344,6 +1356,7 @@ export component Desktop inherits Window {
                         Text { text: @tr("Language"); color: root.ink; vertical-alignment: center; }
                         ComboBox {
                             width: 168px;
+                            accessible-label: @tr("Language");
                             private property <string> russian: @tr("Русский");
                             private property <string> english: @tr("English");
                             model: [self.russian, self.english];
@@ -1371,6 +1384,7 @@ export component Desktop inherits Window {
                         height: 40px;
                         Text { text: @tr("Theme"); color: root.ink; vertical-alignment: center; }
                         ComboBox {
+                            accessible-label: @tr("Theme");
                             width: 168px; model: [@tr("System"), @tr("Light"), @tr("Dark")];
                             current-index <=> root.theme;
                         }
@@ -1509,7 +1523,12 @@ export component Desktop inherits Window {
                         LineEdit {
                             text <=> root.excluded-apps;
                             placeholder-text: @tr("org.example.app, org.example.chat");
+                            accessible-label: @tr("Apps outside the VPN (comma-separated package names)");
                             enabled: root.phase == Phase.idle;
+                        }
+                        if root.missing-apps != "" : Text {
+                            text: root.missing-text;
+                            color: root.danger; wrap: word-wrap; font-size: 12px;
                         }
                     }
                     if !root.android : Text {
@@ -1870,6 +1889,7 @@ export component Desktop inherits Window {
                 }
                 if !root.confirm-delete : LineEdit {
                     text <=> root.draft-name;
+                    accessible-label: @tr("Profile name");
                 }
                 if root.confirm-delete : Text {
                     text: @tr("“{}” and its saved credentials will be removed from this device.", root.profiles[root.editing].name);
@@ -1972,34 +1992,68 @@ export component Desktop inherits Window {
             border-color: root.line; border-width: 1px; border-radius: 8px;
             subscriptions := VerticalLayout {
                 padding: 18px; spacing: 10px;
-                Text { text: @tr("Subscription by URL"); color: root.ink; font-size: 16px; font-weight: 600; }
-                if root.subscription-names.length > 0 : VerticalLayout {
-                    spacing: 6px;
-                    saved := ComboBox { model: root.subscription-names; current-index: 0; }
+                Text {
+                    text: root.confirm-feed ? @tr("Remove subscription?") : @tr("Subscription by URL");
+                    color: root.ink; font-size: 16px; font-weight: 600;
+                }
+                if root.confirm-feed && root.feed < root.subscription-names.length : VerticalLayout {
+                    spacing: 10px;
+                    Text {
+                        text: @tr("“{0}”, its saved URL and its servers ({1}) will be removed from this device. BYDLO cannot show the URL again.",
+                            root.subscription-names[root.feed], root.subscription-sizes[root.feed]);
+                        color: root.ink; wrap: word-wrap;
+                    }
                     HorizontalLayout {
                         spacing: 8px;
                         Action {
-                            label: @tr("Refresh"); ink: root.highlight; outlined: true;
-                            activate => { root.subscription(saved.current-index, false, "", ""); root.subscriptions-open = false; }
+                            label: @tr("Dialog" => "Cancel"); ink: root.ink;
+                            activate => { root.confirm-feed = false; }
                         }
                         Action {
-                            label: @tr("Remove with servers"); ink: root.ink;
-                            activate => { root.subscription(saved.current-index, true, "", ""); root.subscriptions-open = false; }
+                            label: @tr("Remove"); ink: root.danger; outlined: true;
+                            activate => { root.subscription(root.feed, true, "", ""); root.subscriptions-open = false; }
                         }
                     }
                 }
-                feed-name := LineEdit { placeholder-text: @tr("New subscription name"); }
-                address := LineEdit { placeholder-text: @tr("HTTPS URL"); input-type: InputType.password; }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Action {
-                        label: @tr("Dialog" => "Cancel"); ink: root.ink;
-                        activate => { root.subscriptions-open = false; }
+                if !root.confirm-feed : VerticalLayout {
+                    spacing: 10px;
+                    if root.subscription-names.length > 0 : VerticalLayout {
+                        spacing: 6px;
+                        ComboBox {
+                            model: root.subscription-names; current-index <=> root.feed;
+                            accessible-label: @tr("Subscription");
+                        }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            Action {
+                                label: @tr("Refresh"); ink: root.highlight; outlined: true;
+                                activate => { root.subscription(root.feed, false, "", ""); root.subscriptions-open = false; }
+                            }
+                            Action {
+                                label: @tr("Remove with servers…"); ink: root.danger;
+                                activate => { root.confirm-feed = true; }
+                            }
+                        }
                     }
-                    Action {
-                        label: @tr("Add"); ink: root.highlight; outlined: true;
-                        enabled: feed-name.text != "" && address.text != "";
-                        activate => { root.subscription(-1, false, feed-name.text, address.text); root.subscriptions-open = false; }
+                    feed-name := LineEdit {
+                        placeholder-text: @tr("New subscription name");
+                        accessible-label: self.placeholder-text;
+                    }
+                    address := LineEdit {
+                        placeholder-text: @tr("HTTPS URL"); input-type: InputType.password;
+                        accessible-label: self.placeholder-text;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        Action {
+                            label: @tr("Dialog" => "Cancel"); ink: root.ink;
+                            activate => { root.subscriptions-open = false; }
+                        }
+                        Action {
+                            label: @tr("Add"); ink: root.highlight; outlined: true;
+                            enabled: feed-name.text != "" && address.text != "";
+                            activate => { root.subscription(-1, false, feed-name.text, address.text); root.subscriptions-open = false; }
+                        }
                     }
                 }
             }
@@ -2027,11 +2081,12 @@ export component Desktop inherits Window {
                 }
                 user := LineEdit {
                     visible: root.login-open; height: root.login-open ? self.preferred-height : 0px;
-                    placeholder-text: @tr("Username");
+                    placeholder-text: @tr("Username"); accessible-label: self.placeholder-text;
                 }
                 password := LineEdit {
                     visible: root.login-open; height: root.login-open ? self.preferred-height : 0px;
                     placeholder-text: @tr("Password"); input-type: InputType.password;
+                    accessible-label: self.placeholder-text;
                 }
                 if root.consent-open : Text {
                     text: @tr("Install the OpenVPN DCO driver?");
@@ -2157,11 +2212,13 @@ export component Desktop inherits Window {
                     visible: root.transfer-step != 3; height: root.transfer-step != 3 ? self.preferred-height : 0px;
                     enabled: !root.transfer-busy;
                     placeholder-text: @tr("Password"); input-type: InputType.password;
+                    accessible-label: self.placeholder-text;
                 }
                 second := LineEdit {
                     visible: root.transfer-step == 1; height: root.transfer-step == 1 ? self.preferred-height : 0px;
                     enabled: !root.transfer-busy;
                     placeholder-text: @tr("Repeat password"); input-type: InputType.password;
+                    accessible-label: self.placeholder-text;
                 }
                 if root.transfer-step == 1 && first.text != "" && !transfer-box.strong : Text {
                     text: @tr("Use at least 8 characters.");

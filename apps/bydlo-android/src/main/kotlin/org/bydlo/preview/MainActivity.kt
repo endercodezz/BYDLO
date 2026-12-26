@@ -175,6 +175,18 @@ class MainActivity : NativeActivity() {
         return ByteArray(0)
     }
 
+    /** One package name per line. Returns those that Android does not show to BYDLO. */
+    @Suppress("unused")
+    fun missingPackages(names: ByteArray): ByteArray =
+        String(names).lines().filter { name ->
+            try {
+                packageManager.getApplicationInfo(name, 0)
+                false
+            } catch (e: PackageManager.NameNotFoundException) {
+                true
+            }
+        }.joinToString("\n").toByteArray()
+
     @Suppress("unused")
     fun notifyLost(@Suppress("UNUSED_PARAMETER") input: ByteArray): ByteArray {
         TunnelService.showLost(this)

@@ -423,6 +423,8 @@ mod tests {
         assert!(loaded.items().eq(remaining.items()));
         assert_eq!(loaded.labels().len(), 1);
         assert_eq!(loaded.subscription_names().next(), Some("A"));
+        assert_eq!(original.subscription_sizes().collect::<Vec<_>>(), [2]);
+        assert_eq!(loaded.subscription_sizes().collect::<Vec<_>>(), [1]);
         let mut refresh = Client::new(Fake(Some(NEW)));
         let (updated, _) = remaining
             .change_with(&store, &keys, Some(&mut refresh), Change::Refresh(0))
