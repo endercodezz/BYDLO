@@ -129,7 +129,8 @@ pub fn families(addresses: &[Prefix], routes: &[Prefix]) -> (bool, bool) {
     (used(true), used(false))
 }
 
-fn routed(routes: &[Prefix], ip: IpAddr) -> bool {
+/// Whether the tunnel would take traffic to `ip`.
+pub fn routed(routes: &[Prefix], ip: IpAddr) -> bool {
     routes
         .iter()
         .any(|r| r.ip.is_ipv4() == ip.is_ipv4() && Prefix { ip, bits: r.bits }.network() == *r)

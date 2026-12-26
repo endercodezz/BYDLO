@@ -10,7 +10,7 @@ use bydlo_core::{
     profile::Secret,
 };
 use bydlo_helper::{
-    awg::{Bypass, Os, families, read_set_reply, set_request},
+    awg::{Bypass, Os, families, read_set_reply, routed, set_request},
     cancel, failure,
 };
 use bydlo_ipc::limits;
@@ -20,6 +20,7 @@ use bydlo_runtime::{
 };
 use process_wrap::std::{ChildWrapper, CommandWrap};
 use std::{
+    cell::Cell,
     io::{self, Write},
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
     path::PathBuf,
@@ -42,11 +43,94 @@ const METRIC: u32 = 5;
 /// Windows attaches IPv4 and IPv6 to a new adapter shortly after creating it.
 const FAMILY_WAIT: Duration = Duration::from_secs(1);
 
-/// Any public address, only looked up in the routing table.
+/// Any public addresses, only looked up in the routing table.
+const PUBLIC_IPV4: Ipv4Addr = Ipv4Addr::new(192, 0, 2, 1);
 const PUBLIC_IPV6: Ipv6Addr = Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 1);
+
+/// How long the original network may be away, for example after sleep.
+const UPLINK_WAIT: Duration = Duration::from_secs(10);
+
+/// The way out of the system before the tunnel. AmneziaWG and Xray stay bound to it, so a
+/// session cannot follow the user to another network.
+pub(super) struct Uplink {
+    route: Bypass,
+    /// Whether the session depends on the gateway and not only on the interface.
+    gateway: bool,
+    lost: Cell<Option<Instant>>,
+}
+impl Uplink {
+    /// Read only. Call before the tunnel gets its routes. `None` without a default route.
+    pub(super) fn current(ipv4: bool, gateway: bool) -> io::Result<Option<Self>> {
+        let probe = if ipv4 {
+            PUBLIC_IPV4.into()
+        } else {
+            PUBLIC_IPV6.into()
+        };
+        Ok(system_route(probe)?.map(|route| Self {
+            route,
+            gateway,
+            lost: Cell::new(None),
+        }))
+    }
+    /// The network is another one for longer than a short interruption.
+    pub(super) fn changed(&self) -> bool {
+        let route = route_on(Some(self.route.interface), self.route.destination);
+        let same = matches!(route, Ok(Some(r)) if !self.gateway || r.gateway == self.route.gateway);
+        self.expired(same, Instant::now())
+    }
+    fn expired(&self, same: bool, now: Instant) -> bool {
+        if same {
+            self.lost.set(None);
+            return false;
+        }
+        let since = self.lost.get().unwrap_or(now);
+        self.lost.set(Some(since));
+        now.duration_since(since) >= UPLINK_WAIT
+    }
+}
+
+#[test]
+fn only_a_lasting_change_of_the_network_ends_a_session() {
+    let uplink = Uplink {
+        route: Bypass {
+            destination: PUBLIC_IPV4.into(),
+            gateway: [192, 0, 2, 254].into(),
+            interface: 7,
+        },
+        gateway: true,
+        lost: Cell::new(None),
+    };
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    assert!(!uplink.expired(true, at(0)));
+    assert!(!uplink.expired(false, at(1)));
+    assert!(!uplink.expired(false, at(10)));
+    // The same network is back, so the next interruption is counted anew.
+    assert!(!uplink.expired(true, at(11)));
+    assert!(!uplink.expired(false, at(12)));
+    assert!(uplink.expired(false, at(22)));
+}
+
+/// Reads the route table only.
+#[test]
+fn the_current_network_is_not_a_changed_one() {
+    for gateway in [true, false] {
+        if let Some(uplink) = Uplink::current(true, gateway).unwrap() {
+            assert!(!uplink.changed());
+            assert!(uplink.lost.get().is_none());
+        }
+    }
+    // No interface has this number.
+    assert!(!matches!(
+        route_on(Some(u64::MAX), PUBLIC_IPV4.into()),
+        Ok(Some(_))
+    ));
+}
 
 struct Running {
     name: String,
+    /// Ways to the peers that the tunnel must not carry itself.
+    uplinks: Vec<Uplink>,
     child: Box<dyn ChildWrapper>,
     _files: tempfile::TempDir,
 }
@@ -135,13 +219,20 @@ fn bypass_row(route: &Bypass) -> MIB_IPFORWARD_ROW2 {
 }
 /// Read only: the route Windows uses for `destination` right now.
 fn system_route(destination: IpAddr) -> io::Result<Option<Bypass>> {
+    route_on(None, destination)
+}
+/// The same, optionally as if only this interface existed.
+fn route_on(interface: Option<u64>, destination: IpAddr) -> io::Result<Option<Bypass>> {
+    let interface = interface.map(|value| NET_LUID_LH { Value: value });
     let target = sockaddr(destination);
     let mut row = MIB_IPFORWARD_ROW2::default();
     let mut source = SOCKADDR_INET::default();
     // SAFETY: read only; every pointer is valid for the call or null where optional.
     let code = unsafe {
         GetBestRoute2(
-            std::ptr::null(),
+            interface
+                .as_ref()
+                .map_or(std::ptr::null(), std::ptr::from_ref),
             0,
             std::ptr::null(),
             &target,
@@ -257,6 +348,12 @@ fn pipe_server_pid(pipe: &std::fs::File) -> io::Result<u32> {
 }
 
 impl WindowsAwg {
+    /// The peers are no longer reachable the way the bypass routes say.
+    pub(super) fn network_changed(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|job| job.uplinks.iter().any(Uplink::changed))
+    }
     /// Open the UAPI pipe of the daemon this helper started, never a squatter's.
     fn pipe(&self, name: &str) -> io::Result<std::fs::File> {
         let job = self
@@ -474,6 +571,7 @@ impl Os for WindowsAwg {
         let output = (child.stdout().take(), child.stderr().take());
         self.running = Some(Running {
             name: name.to_owned(),
+            uplinks: Vec::new(),
             child,
             _files: files,
         });
@@ -509,8 +607,16 @@ impl Os for WindowsAwg {
     }
     fn configure(&mut self, name: &str, device: &AmneziaWg) -> io::Result<()> {
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;
-        if self.running.as_ref().is_none_or(|job| job.name != name) {
-            return Err(io::ErrorKind::NotFound.into());
+        let job = self
+            .running
+            .as_mut()
+            .filter(|job| job.name == name)
+            .ok_or(io::ErrorKind::NotFound)?;
+        for ipv4 in [true, false] {
+            let bound = |ip: IpAddr| ip.is_ipv4() == ipv4 && routed(&device.routes, ip);
+            if device.endpoints.iter().any(|peer| bound(peer.ip())) {
+                job.uplinks.extend(Uplink::current(ipv4, true)?);
+            }
         }
         Self::configure_adapter(
             name,
