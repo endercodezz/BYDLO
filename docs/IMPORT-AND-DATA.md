@@ -252,6 +252,8 @@ Android не копирует данные BYDLO ни в облако, ни пр
 
 - Разбор форматов — в `bydlo-core`, без файлов и сети. `generate` создаёт JSON для версий движков
   из [`components.lock.json`](../components/components.lock.json) и возвращает `Secret<String>`.
+- `instance.lock` занят, пока BYDLO работает, рядом в Linux и macOS лежит `instance.sock`: через него повторный запуск
+  просит показать окно.
 - Запись данных защищена `writer.lock` и идёт через временный файл в том же каталоге. Удаление профиля отмечается
   в `profile-delete.pending`, первый перенос из 0.4 — в `migration-0.4.pending`: по этим файлам прерванная операция
   завершается при следующей загрузке.

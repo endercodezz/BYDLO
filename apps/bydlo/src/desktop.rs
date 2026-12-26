@@ -20,7 +20,15 @@ use bydlo_runtime::{
     storage::{Settings, Store},
 };
 use slint::{CloseRequestResponse, ComponentHandle};
-use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::runtime::Runtime;
 use vpn::Vpn;
 
@@ -111,6 +119,15 @@ fn pause(shown: bool, saving: bool) -> Duration {
     }
 }
 
+fn open_window(ui: &Desktop) {
+    use slint::winit_030::WinitWindowAccessor;
+    let _ = ui.show();
+    ui.window().set_minimized(false);
+    // The window may be open behind others.
+    ui.window()
+        .with_winit_window(|window| window.focus_window());
+}
+
 fn tray_events(ui: &Desktop, wake: &Wake) -> impl FnMut(&Desktop) + use<> {
     let clicked = wake.clone();
     let mut tray = tray::create(ui.menu(), move || clicked.now());
@@ -120,10 +137,7 @@ fn tray_events(ui: &Desktop, wake: &Wake) -> impl FnMut(&Desktop) + use<> {
     move |ui| {
         while let Some(event) = tray.as_mut().and_then(|poll| poll(ui.menu())) {
             match event {
-                Action::Open => {
-                    let _ = ui.show();
-                    ui.window().set_minimized(false);
-                }
+                Action::Open => open_window(ui),
                 Action::Toggle => ui.invoke_toggle(),
                 Action::Quit => ui.invoke_quit(),
             }
@@ -131,7 +145,10 @@ fn tray_events(ui: &Desktop, wake: &Wake) -> impl FnMut(&Desktop) + use<> {
     }
 }
 
-pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn run(
+    policy: SafetyPolicy,
+    mut instance: Option<desktop::Instance>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let runtime = Runtime::new()?;
     let _guard = runtime.enter();
     let store = Arc::new(Store::local()?);
@@ -201,6 +218,21 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
     vpn::bind(&ui, policy, vpn.clone(), store.clone(), wake.clone());
     window_actions(&ui);
 
+    // Another start of the application, or on macOS a click on its icon.
+    let asked = Arc::new(AtomicBool::new(false));
+    let ask = {
+        let (asked, wake) = (asked.clone(), wake.clone());
+        move || {
+            asked.store(true, Ordering::Relaxed);
+            wake.now();
+        }
+    };
+    #[cfg(target_os = "macos")]
+    let _reopen = desktop::Reopen::new(ask.clone());
+    if let Some(instance) = &instance {
+        instance.on_show(ask);
+    }
+
     ui.show()?;
     let mut poll_tray = tray_events(&ui, &wake);
     let weak = ui.as_weak();
@@ -228,6 +260,9 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
             zap(&ui);
             tools::poll(&ui, &telegram);
             poll_tray(&ui);
+            if asked.swap(false, Ordering::Relaxed) {
+                open_window(&ui);
+            }
             let shown = ui.window().is_visible();
             if visible || shown || save.borrow().pending() {
                 save.borrow_mut().poll(&ui);
@@ -244,6 +279,9 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
     })?;
 
     let result = slint::run_event_loop_until_quit();
+    if let Some(instance) = &mut instance {
+        instance.stop_answering();
+    }
     timer.stop();
     vpn.borrow_mut().stop(&runtime);
     tools::stop(&tg, &runtime);

@@ -13,7 +13,26 @@ pub use crate::{
     },
     profiles::{MAX_PROFILES, ProfileError, Profiles},
 };
-pub use bydlo_platform::is_linux_root;
+#[cfg(target_os = "macos")]
+pub use bydlo_platform::instance::Reopen;
+pub use bydlo_platform::{
+    instance::{Claim, Instance},
+    is_linux_root,
+};
+
+/// One application for a user and a data directory. An application that is closing first stops
+/// its engine, so it gets some time.
+pub fn claim() -> std::io::Result<Claim> {
+    let data = bydlo_platform::data_directory().ok_or(std::io::ErrorKind::NotFound)?;
+    bydlo_platform::instance::claim(&data, std::time::Duration::from_secs(10))
+}
+
+/// For a start without a window. The terminal may be absent.
+pub fn notify_running(policy: SafetyPolicy, message: &str) {
+    if !policy.is_safe_dev() && policy.engine_mode() != crate::safety::EngineMode::Mock {
+        bydlo_platform::notification::show(message);
+    }
+}
 
 /// Best effort. Notification services may be absent or blocked by user preferences.
 pub fn notify_disconnect(message: String) {
