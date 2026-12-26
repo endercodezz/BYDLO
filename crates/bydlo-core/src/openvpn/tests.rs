@@ -284,13 +284,31 @@ fn windows_configuration_adds_fixed_settings_only_for_valid_adapters() {
     let tail = text.expose().rsplit("</tls-crypt>\n").next().unwrap();
     assert_eq!(
         tail,
-        "windows-driver ovpn-dco\ndev-node BYDLO-OpenVPN\nscript-security 1\nverb 3\nauth-retry none\n"
+        "windows-driver ovpn-dco\ndev-node BYDLO-OpenVPN\nscript-security 1\nverb 3\nauth-retry none\nconnect-timeout 5\n"
     );
     for adapter in ["", "a b", "x\nup y", &"a".repeat(65)] {
         assert!(config.render_windows(adapter).is_err());
     }
     // The helper never accepts its own additions back as input.
     assert!(parse(text.expose()).is_err());
+}
+
+#[test]
+fn only_a_profile_with_several_servers_limits_the_wait_for_each() {
+    let several = parse(&format!("{}connect-timeout 120\n", base())).unwrap();
+    let text = several.render_unix();
+    let last = text
+        .expose()
+        .lines()
+        .rfind(|line| line.starts_with("connect-timeout"));
+    assert_eq!(last, Some("connect-timeout 5"));
+    // The saved profile keeps the value of its author.
+    assert!(!several.render().expose().contains("connect-timeout 5"));
+
+    let one = parse(&base().replace("remote 192.0.2.10 443 tcp ; fallback\n", "")).unwrap();
+    assert_eq!(one.render_unix().expose(), one.render().expose());
+    let windows = one.render_windows("BYDLO-OpenVPN").unwrap();
+    assert!(!windows.expose().contains("connect-timeout"));
 }
 
 proptest! {

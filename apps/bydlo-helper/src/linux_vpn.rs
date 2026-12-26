@@ -109,9 +109,9 @@ pub fn management(
     input: &mut impl BufRead,
     link: &str,
     env: Environment,
-    full: bool,
+    kind: crate::openvpn::Kind,
 ) -> io::Result<Vec<Net>> {
-    let plan = crate::openvpn::management(input, full)?;
+    let plan = crate::openvpn::management(input, kind)?;
     let ipv6 = env.ipv6
         && plan
             .addresses

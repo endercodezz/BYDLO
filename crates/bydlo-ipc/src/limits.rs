@@ -9,8 +9,9 @@ pub const START_WAIT: Duration = Duration::from_secs(30);
 
 /// The engine opens its control channel.
 pub const CONTROL_CHANNEL: Duration = Duration::from_secs(5);
-/// OpenVPN reports an established tunnel after its control channel is open.
-pub const OPENVPN_CONNECT: Duration = Duration::from_secs(10);
+/// OpenVPN reports an established tunnel after its control channel is open. It gives a silent
+/// server 5 seconds before the next one.
+pub const OPENVPN_CONNECT: Duration = Duration::from_secs(15);
 /// The engine creates its network interface.
 pub const LINK_UP: Duration = Duration::from_secs(6);
 /// The engine exits on request before it is killed.
