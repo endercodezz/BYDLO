@@ -41,21 +41,41 @@ pub(super) fn bind_drops(
 ) {
     use slint::winit_030::{EventResult, WinitWindowAccessor, winit::event::WindowEvent};
     let weak = ui.as_weak();
+    let dropped = Rc::new(RefCell::new(Vec::new()));
+    let paths = dropped.clone();
+    let open = Rc::new(move || {
+        let mut paths: Vec<PathBuf> = paths.take();
+        let Some(ui) = weak.upgrade().filter(|ui| ui.get_can_drop_file()) else {
+            return;
+        };
+        let source = if paths.len() > 1 {
+            Import::Files(paths)
+        } else {
+            let Some(path) = paths.pop() else { return };
+            match drop_kind(&path) {
+                DropKind::Transfer if ui.get_transfer_available() => {
+                    transfer(&ui, path);
+                    return;
+                }
+                DropKind::Transfer => {
+                    ui.set_notice(Notice::TransferDisabled);
+                    return;
+                }
+                kind => Import::File(path, matches!(kind, DropKind::Image)),
+            }
+        };
+        update_profiles(&ui, state.clone(), store.clone(), Some(source));
+    });
     ui.window().on_winit_window_event(move |_, event| {
         let WindowEvent::DroppedFile(path) = event else {
             return EventResult::Propagate;
         };
-        if let Some(ui) = weak.upgrade().filter(|ui| ui.get_can_drop_file()) {
-            match drop_kind(path) {
-                DropKind::Transfer if ui.get_transfer_available() => transfer(&ui, path.clone()),
-                DropKind::Transfer => ui.set_notice(Notice::TransferDisabled),
-                kind => update_profiles(
-                    &ui,
-                    state.clone(),
-                    store.clone(),
-                    Some(Import::File(path.clone(), matches!(kind, DropKind::Image))),
-                ),
-            }
+        // Every file of one drop comes as its own event. Open them together afterwards.
+        let mut files = dropped.borrow_mut();
+        files.push(path.clone());
+        if files.len() == 1 {
+            let open = open.clone();
+            slint::Timer::single_shot(Duration::ZERO, move || open());
         }
         EventResult::PreventDefault
     });
@@ -190,6 +210,8 @@ impl Desktop {
 pub(super) enum Import {
     Clipboard(String),
     File(std::path::PathBuf, bool),
+    /// Dropped together. Their kinds may differ.
+    Files(Vec<PathBuf>),
     /// Already parsed, for example an OpenVPN file after the login was entered.
     Ready(desktop::Subscription),
 }
@@ -262,7 +284,15 @@ impl Import {
         match self.resolve()? {
             Step::Login(_) => Err(Notice::InvalidLogin),
             Step::Import(Self::Ready(data)) => Ok(data),
-            // `resolve` leaves only QR images here.
+            Step::Import(Self::Files(paths)) => import::merge(
+                paths.into_iter().map(|path| match drop_kind(&path) {
+                    // It needs its password and a confirmation, so it is opened alone.
+                    DropKind::Transfer => Err(Notice::InvalidFile),
+                    kind => Self::File(path, matches!(kind, DropKind::Image)).parse(),
+                }),
+                Notice::InvalidFile,
+            ),
+            // Of single files `resolve` leaves only QR images here.
             Step::Import(Self::Clipboard(_)) => Err(Notice::InvalidSubscription),
             Step::Import(Self::File(path, _)) => {
                 let mut bytes = Vec::new();
@@ -404,6 +434,35 @@ mod tests {
             Import::File(file, false).parse(),
             Err(Notice::InvalidFile)
         ));
+    }
+
+    #[test]
+    fn files_dropped_together_are_one_import() {
+        let dir = std::env::temp_dir().join(format!("bydlo-drop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let home = file("home.txt", "socks://example.org:1080#Home");
+        let work = file("work.txt", "socks://example.net:1080#Work");
+        let bad = file("notes.txt", "not a link");
+        let photo = file("photo.png", "not an image");
+        let backup = file("backup.bydlo", "");
+        let import =
+            |paths| ProfileUpdate::prepare(Profiles::default(), None, Import::Files(paths), None);
+        let update = import(vec![home.clone(), work.clone()]).unwrap();
+        assert_eq!(update.notice, Notice::None);
+        let mixed = import(vec![bad.clone(), home, photo.clone(), work, backup]).unwrap();
+        assert_eq!(mixed.notice, Notice::ImportReport);
+        assert_eq!(mixed.report.invalid, 3);
+        for update in [update, mixed] {
+            let names: Vec<_> = update.profiles.labels().map(|(name, _)| name).collect();
+            assert_eq!(names, ["Home", "Work"]);
+        }
+        assert!(matches!(import(vec![photo, bad]), Err(Notice::InvalidQr)));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

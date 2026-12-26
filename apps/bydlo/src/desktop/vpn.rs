@@ -292,13 +292,15 @@ fn openvpn_actions(ui: &Desktop, policy: SafetyPolicy, vpn: Rc<RefCell<Vpn>>, st
     let weak = ui.as_weak();
     let state = vpn.clone();
     ui.on_login_submit(move |user, password| {
-        let Some(ui) = weak.upgrade() else { return };
+        let Some(ui) = weak.upgrade() else {
+            return true;
+        };
         let Some((mut config, name)) = state.borrow_mut().login.take() else {
-            return;
+            return true;
         };
         if config.set_credentials(&user, &password).is_err() {
-            ui.set_notice(Notice::InvalidLogin);
-            return;
+            state.borrow_mut().login = Some((config, name));
+            return false;
         }
         match desktop::openvpn_import(*config, name) {
             Ok(data) => {
@@ -306,6 +308,7 @@ fn openvpn_actions(ui: &Desktop, policy: SafetyPolicy, vpn: Rc<RefCell<Vpn>>, st
             }
             Err(_) => ui.set_notice(Notice::OpenvpnRejected),
         }
+        true
     });
     ui.on_login_cancel(move || {
         vpn.borrow_mut().login.take();

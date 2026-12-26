@@ -8,6 +8,7 @@ use bydlo_core::{
     config_import::{Warning, clash},
     custom,
     generate::amneziawg_conf,
+    import::SkippedLine,
     profile::{Credentials, ImportedProfile, Profile, Protocol, Secret},
     tunnel_import::{Invalid, WireGuard, wireguard, wireguard_link},
 };
@@ -178,6 +179,40 @@ pub fn add(
         index: active.unwrap_or(first),
         profiles,
     })
+}
+
+/// Several files as one import. A file without a usable profile counts as a skipped entry. If
+/// there is no profile at all, the first error is the result, or `empty` without any.
+pub fn merge<E>(
+    files: impl IntoIterator<Item = Result<Subscription, E>>,
+    empty: E,
+) -> Result<Subscription, E> {
+    let mut all = Subscription {
+        profiles: Vec::new(),
+        skipped: Vec::new(),
+        clash_warnings: Vec::new(),
+    };
+    let mut first = None;
+    for (index, file) in files.into_iter().enumerate() {
+        match file {
+            Ok(data) => {
+                all.profiles.extend(data.profiles);
+                all.skipped.extend(data.skipped);
+                all.clash_warnings.extend(data.clash_warnings);
+            }
+            Err(error) => {
+                first = first.or(Some(error));
+                all.skipped.push(SkippedLine {
+                    number: index + 1,
+                    error: ImportError::Link,
+                });
+            }
+        }
+    }
+    if all.profiles.is_empty() {
+        return Err(first.unwrap_or(empty));
+    }
+    Ok(all)
 }
 
 /// Import a device profile without resolving peer names or exposing keys in metadata.
