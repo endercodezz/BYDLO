@@ -13,6 +13,7 @@ use bydlo_runtime::{
         Store, StoreError, Theme, local_proxy,
     },
     transfer::{self, Appearance, Applied, Contents, Exclusions, Secret},
+    vault::VaultError,
 };
 use slint::{ComponentHandle, Model};
 use std::{
@@ -829,6 +830,7 @@ pub(super) fn profile_error(error: ProfileError) -> Notice {
         ProfileError::Changed => Notice::ProfilesChanged,
         #[cfg(target_os = "linux")]
         ProfileError::OfferKeyFile => Notice::OfferKeyFile,
+        ProfileError::Vault(VaultError::MissingKey) => Notice::VaultKeyMissing,
         ProfileError::Vault(_) => Notice::VaultLocked,
         ProfileError::Recovery => Notice::ProfileRecoveryRequired,
         ProfileError::Store(_) => Notice::ProfileStorageFailed,

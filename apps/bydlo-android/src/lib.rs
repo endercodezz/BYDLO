@@ -103,8 +103,8 @@ fn storage(
     } else {
         match Profiles::load(&store) {
             Ok(profiles) => profiles,
-            Err(_) => {
-                ui.set_notice(Notice::ProfileStorageFailed);
+            Err(error) => {
+                ui.set_notice(shared::profile_error(error));
                 return None;
             }
         }

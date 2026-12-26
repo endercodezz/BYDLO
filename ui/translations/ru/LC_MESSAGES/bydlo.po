@@ -121,6 +121,10 @@ msgid "Use a key file"
 msgstr "Использовать файл ключа"
 
 msgctxt "Desktop"
+msgid "The key of the saved profiles is not on this device. To move profiles, export a .bydlo file on the old device, then clear the data of BYDLO in Android settings here and import the file."
+msgstr "На этом устройстве нет ключа от сохранённых профилей. Чтобы перенести профили, экспортируйте файл .bydlo на старом устройстве, затем очистите здесь данные BYDLO в настройках Android и импортируйте файл."
+
+msgctxt "Desktop"
 msgid "Cannot unlock profiles. Check the system keyring."
 msgstr "Не удалось открыть профили. Проверьте системное хранилище ключей."
 

@@ -44,6 +44,7 @@ pub const WRAPPED_KEY: &str = "vault-key.wrapped";
 /// Encrypts and decrypts the vault key with a key that stays inside Android Keystore.
 pub trait Wrap {
     fn wrap(&self, key: &[u8]) -> Result<Vec<u8>, KeyringUnavailable>;
+    /// Empty if Android Keystore works but has no key.
     fn unwrap(&self, wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyringUnavailable>;
 }
 
@@ -68,6 +69,9 @@ impl<W: Wrap> KeyStore for WrappedKey<W> {
             Err(_) => return Err(KeyringUnavailable),
         };
         let mut key = self.wrap.unwrap(&wrapped)?;
+        if key.is_empty() {
+            return Ok(None);
+        }
         if key.len() != 32 {
             key.zeroize();
             return Err(KeyringUnavailable);
@@ -77,7 +81,8 @@ impl<W: Wrap> KeyStore for WrappedKey<W> {
 
     /// Never replaces an existing key: that would make the current vault unreadable.
     fn save(&self, key: &[u8]) -> Result<(), KeyringUnavailable> {
-        if key.len() != 32 {
+        // Wrapping would also create a new Keystore key for the old file.
+        if key.len() != 32 || self.path.exists() {
             return Err(KeyringUnavailable);
         }
         let wrapped = self.wrap.wrap(key)?;
@@ -119,17 +124,22 @@ mod tests {
     /// XOR stands in for Android Keystore; `broken` simulates a locked or missing Keystore.
     struct FakeKeystore {
         broken: Cell<bool>,
+        missing: Cell<bool>,
     }
     impl Wrap for FakeKeystore {
         fn wrap(&self, key: &[u8]) -> Result<Vec<u8>, KeyringUnavailable> {
             if self.broken.get() {
                 return Err(KeyringUnavailable);
             }
+            self.missing.set(false);
             Ok(key.iter().map(|b| b ^ 0x5a).collect())
         }
         fn unwrap(&self, wrapped: &[u8]) -> Result<Zeroizing<Vec<u8>>, KeyringUnavailable> {
             if self.broken.get() {
                 return Err(KeyringUnavailable);
+            }
+            if self.missing.get() {
+                return Ok(Zeroizing::default());
             }
             Ok(Zeroizing::new(wrapped.iter().map(|b| b ^ 0x5a).collect()))
         }
@@ -139,6 +149,7 @@ mod tests {
             dir.join(WRAPPED_KEY),
             FakeKeystore {
                 broken: Cell::new(false),
+                missing: Cell::new(false),
             },
         )
     }
@@ -174,6 +185,21 @@ mod tests {
         keys.wrap.broken.set(true);
         // A locked Keystore must not look like "no key yet": that would create a new vault.
         assert!(keys.load().is_err());
+    }
+
+    #[test]
+    fn data_from_another_device_has_no_key_and_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = store(dir.path());
+        keys.save(&[7; 32]).unwrap();
+        let file = || fs::read(dir.path().join(WRAPPED_KEY)).unwrap();
+        let before = file();
+        keys.wrap.missing.set(true);
+        assert!(keys.load().unwrap().is_none());
+        assert!(keys.save(&[8; 32]).is_err());
+        // No new Keystore key either: the next start must report the same.
+        assert!(keys.wrap.missing.get());
+        assert_eq!(file(), before);
     }
 
     #[test]

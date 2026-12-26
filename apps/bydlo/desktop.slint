@@ -47,6 +47,7 @@ export enum Notice {
     offer-key-file,
     key-file-enabled,
     vault-locked,
+    vault-key-missing,
     profile-recovery-required,
     profile-storage-failed,
     duplicate-profiles,
@@ -740,7 +741,10 @@ export component Desktop inherits Window {
         if notice == Notice.profile-limit { return @tr("Profile limit reached."); }
         if notice == Notice.offer-key-file { return @tr("Secret Service is unavailable. A key file is less secure: anyone who can read your data directory can decrypt your profiles."); }
         if notice == Notice.key-file-enabled { return @tr("Key file enabled. Import your profiles again."); }
-        if notice == Notice.vault-locked { return @tr("Cannot unlock profiles. Check the system keyring."); }
+        if notice == Notice.vault-key-missing && android {
+            return @tr("The key of the saved profiles is not on this device. To move profiles, export a .bydlo file on the old device, then clear the data of BYDLO in Android settings here and import the file.");
+        }
+        if notice == Notice.vault-locked || notice == Notice.vault-key-missing { return @tr("Cannot unlock profiles. Check the system keyring."); }
         if notice == Notice.profile-recovery-required { return @tr("Profile recovery required. The original files are unchanged."); }
         if notice == Notice.profile-storage-failed { return @tr("Cannot read or save profiles. Check the data directory."); }
         if notice == Notice.duplicate-profiles { return @tr("These profiles already exist."); }

@@ -151,6 +151,11 @@ jobs:
             test "${#apk[@]}" -eq 1
             "$tools/apksigner" verify "$apk"
             "$tools/aapt" dump permissions "$apk" > ".tmp/permissions-$variant"
+            # No backup and no direct transfer: every domain is excluded from both (#928).
+            "$tools/aapt" dump xmltree "$apk" AndroidManifest.xml > .tmp/manifest
+            grep -q 'android:dataExtractionRules' .tmp/manifest
+            "$tools/aapt" dump xmltree "$apk" res/xml/data_extraction_rules.xml > .tmp/rules
+            test "$(grep -c 'E: exclude' .tmp/rules)" -eq 18
             for abi in arm64-v8a x86_64; do
               unzip -t "$apk" "lib/$abi/libbydlo_android.so" "lib/$abi/libbydlo-engines.so"
               unzip -p "$apk" "lib/$abi/libbydlo_android.so" > .tmp/app.so
