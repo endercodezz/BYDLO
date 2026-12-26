@@ -222,8 +222,7 @@ struct Shared {
     plan: Option<Arc<Plan>>,
     /// The connection waits for its interface.
     waiting: bool,
-    /// Reconnections left.
-    retries: u8,
+    attempts: engines::Attempts,
     /// The engine has run, so its final failure is a lost connection.
     connected: bool,
     proxy: bool,
@@ -265,7 +264,7 @@ impl<N: Native> Tunnel<N> {
                 last_error: None,
                 plan: None,
                 waiting: false,
-                retries: 0,
+                attempts: engines::Attempts::new(0, engines::RECONNECT_DELAY),
                 connected: false,
                 proxy: false,
                 #[cfg(target_os = "android")]
@@ -315,11 +314,12 @@ impl<N: Native> Tunnel<N> {
                 shared.proxy = !device;
                 shared.plan = Some(Arc::new(config));
                 shared.waiting = true;
-                shared.retries = if retry {
+                let limit = if retry {
                     engines::RECONNECT_ATTEMPTS
                 } else {
                     0
                 };
+                shared.attempts = engines::Attempts::new(limit, engines::RECONNECT_DELAY);
                 shared.connected = false;
                 shared.status = Status::Connecting;
                 Ok(device)
@@ -392,7 +392,13 @@ impl<N: Native> Tunnel<N> {
                     };
                 }
                 Err(error) => {
-                    shared.plan = None;
+                    // A failed restart of a lost connection costs one attempt, see `retry`.
+                    let again = shared.connected
+                        && error.transient()
+                        && !shared.cancelled.load(Ordering::Acquire);
+                    if !again {
+                        shared.plan = None;
+                    }
                     shared.fail(error.into());
                 }
             }
@@ -426,28 +432,34 @@ impl<N: Native> Tunnel<N> {
         // Finish teardown before exposing a state that admits the next start.
         engine.release_failed();
         let mut shared = lock(&self.shared);
-        if shared.session == session && matches!(shared.status, Status::Connected { .. }) {
+        if shared.session == session
+            && let Status::Connected { since } = shared.status
+        {
+            shared.attempts.worked_for(since.elapsed());
+            if error != engines::Error::Exited {
+                shared.plan = None;
+            }
             shared.fail(error.into());
         }
     }
 
-    /// After [`Self::watch`]: the pause before the next attempt, or `None` when the connection
-    /// has ended. Then [`Self::begin`] and [`Self::run`] start it again. As on the desktop,
-    /// only an unexpected exit is worth another attempt.
+    /// After [`Self::watch`] or a failed [`Self::run`]: the pause before the next attempt, or
+    /// `None` when the connection has ended. Then [`Self::begin`] and [`Self::run`] start it
+    /// again. As on the desktop, only an unexpected exit starts the attempts. The plan is gone
+    /// when nothing may be repeated.
     fn retry(&self, session: i64) -> Option<Duration> {
         let mut shared = lock(&self.shared);
         if shared.session != session {
             return None;
         }
-        let lost = shared.status == Status::Failed(engines::Error::Exited.into());
-        if !lost || shared.retries == 0 || shared.plan.is_none() {
+        let failed = matches!(shared.status, Status::Failed(_)) && shared.plan.is_some();
+        let Some(pause) = failed.then(|| shared.attempts.next()).flatten() else {
             shared.plan = None;
             return None;
-        }
-        shared.retries -= 1;
+        };
         shared.waiting = true;
         shared.status = Status::Connecting;
-        Some(engines::RECONNECT_DELAY)
+        Some(pause)
     }
 
     /// True once per connection that worked and then failed for good.
@@ -461,8 +473,10 @@ impl<N: Native> Tunnel<N> {
 
     /// The local proxy has no service: this thread owns it. `pause` waits before an attempt.
     fn serve_proxy(&self, session: i64, pause: impl Fn(Duration)) {
-        while self.run_in(session, None) {
-            self.watch(session);
+        loop {
+            if self.run_in(session, None) {
+                self.watch(session);
+            }
             let Some(delay) = self.retry(session) else {
                 break;
             };
@@ -1165,7 +1179,7 @@ mod tests {
             assert!(tunnel.run(Some(7)));
             crash(&tunnel);
             let last = attempt == engines::RECONNECT_ATTEMPTS;
-            let pause = (!last).then_some(engines::RECONNECT_DELAY);
+            let pause = (!last).then(|| engines::RECONNECT_DELAY * (1 << attempt));
             assert_eq!(tunnel.retry(tunnel.session()), pause);
             assert_eq!(tunnel.lost(tunnel.session()), last);
         }
@@ -1174,6 +1188,67 @@ mod tests {
         let failed = Status::Failed(engines::Error::Exited.into());
         assert_eq!(tunnel.status(), failed);
         assert_eq!(LIBRARY.with(|l| l.starts.load(SeqCst)), 4);
+    }
+
+    /// #925: without a network a restart often fails, and that is not the end.
+    #[test]
+    fn a_failed_restart_costs_one_attempt() {
+        let tunnel = tunnel("");
+        let library = LIBRARY.with(Arc::clone);
+        for recovers in [true, false] {
+            library.code.store(0, SeqCst);
+            retrying(&tunnel, false);
+            let session = tunnel.session();
+            assert!(tunnel.run(Some(7)));
+            crash(&tunnel);
+            library.code.store(3, SeqCst);
+            for seconds in [2, 4] {
+                assert_eq!(tunnel.retry(session), Some(Duration::from_secs(seconds)));
+                assert!(!tunnel.lost(session));
+                assert!(tunnel.begin().is_some());
+                assert!(!tunnel.run(Some(7)));
+            }
+            assert_eq!(tunnel.retry(session), Some(Duration::from_secs(8)));
+            if recovers {
+                library.code.store(0, SeqCst);
+                assert!(tunnel.run(Some(7)));
+                assert!(matches!(tunnel.status(), Status::Connected { .. }));
+                tunnel.end(None);
+                assert_eq!(tunnel.retry(session), None);
+            } else {
+                assert!(!tunnel.run(Some(7)));
+                assert_eq!(tunnel.retry(session), None);
+                assert!(tunnel.lost(session));
+                assert_eq!(tunnel.begin(), None);
+            }
+        }
+        // The user stops while a restart is failing.
+        library.code.store(0, SeqCst);
+        retrying(&tunnel, false);
+        assert!(tunnel.run(Some(7)));
+        crash(&tunnel);
+        assert!(tunnel.retry(tunnel.session()).is_some());
+        library.code.store(3, SeqCst);
+        lock(&tunnel.shared).cancelled.store(true, SeqCst);
+        assert!(!tunnel.run(Some(7)));
+        assert_eq!(tunnel.retry(tunnel.session()), None);
+    }
+
+    #[test]
+    fn a_stable_connection_restores_the_attempts() {
+        let tunnel = tunnel("");
+        retrying(&tunnel, false);
+        let stable = Instant::now()
+            .checked_sub(engines::RECONNECT_STABLE)
+            .unwrap();
+        for _ in 0..2 * engines::RECONNECT_ATTEMPTS {
+            assert!(tunnel.run(Some(7)));
+            lock(&tunnel.shared).status = Status::Connected { since: stable };
+            crash(&tunnel);
+            let pause = tunnel.retry(tunnel.session());
+            assert_eq!(pause, Some(engines::RECONNECT_DELAY));
+        }
+        tunnel.end(None);
     }
 
     #[test]

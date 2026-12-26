@@ -33,9 +33,11 @@ use tokio::{
 
 mod shared;
 pub use bydlo_core::generate::Error as ConfigError;
+#[cfg(test)]
+pub(crate) use shared::RECONNECT_STABLE;
 use shared::Streams;
+pub(crate) use shared::{Attempts, RECONNECT_ATTEMPTS, RECONNECT_DELAY};
 pub use shared::{Connection, Engine, Error, MockEngine, Own, State};
-pub(crate) use shared::{RECONNECT_ATTEMPTS, RECONNECT_DELAY};
 
 /// Only a component ID and generated config may cross the privileged boundary (#558).
 #[allow(missing_debug_implementations)]

@@ -13,13 +13,15 @@ struct Fake {
     hang_start: bool,
     hang_stop: bool,
     crash: bool,
+    lives: Duration,
     unsuitable: bool,
     restart_error: Option<Error>,
 }
 struct Child {
     stops: Arc<AtomicUsize>,
     hang: bool,
-    crash: bool,
+    /// Exits after this time.
+    crash: Option<Duration>,
 }
 impl Runner for Fake {
     type Child = Child;
@@ -43,7 +45,7 @@ impl Runner for Fake {
                 return Ok(Child {
                     stops: self.stops.clone(),
                     hang: false,
-                    crash: false,
+                    crash: None,
                 });
             }
             bydlo_ipc::TunEngine::OpenVpn => {
@@ -51,7 +53,7 @@ impl Runner for Fake {
                 return Ok(Child {
                     stops: self.stops.clone(),
                     hang: false,
-                    crash: false,
+                    crash: None,
                 });
             }
         };
@@ -60,7 +62,7 @@ impl Runner for Fake {
         Ok(Child {
             stops: self.stops.clone(),
             hang: false,
-            crash: false,
+            crash: None,
         })
     }
     async fn launch(&mut self, plan: Plan, _: broadcast::Sender<Event>) -> Result<Child, Error> {
@@ -82,14 +84,17 @@ impl Runner for Fake {
         Ok(Child {
             stops: self.stops.clone(),
             hang: self.hang_stop,
-            crash: self.crash,
+            crash: self.crash.then_some(self.lives),
         })
     }
 }
 impl Process for Child {
     async fn wait(&mut self) -> Result<(), Error> {
-        if self.crash {
+        if let Some(lives) = self.crash {
             tokio::task::yield_now().await;
+            if !lives.is_zero() {
+                tokio::time::sleep(lives).await;
+            }
             Ok(())
         } else {
             std::future::pending().await
@@ -495,6 +500,44 @@ async fn failed_restarts_consume_one_attempt_each() {
         } else {
             assert_eq!(task.await, Err(error));
             assert_eq!(start.elapsed(), Duration::from_secs(2));
+        }
+    }
+}
+
+/// #925: a stable connection is not the same outage as the previous one.
+#[tokio::test(start_paused = true)]
+async fn a_stable_connection_restores_the_retry_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = profile();
+    let c = local(&p, &tmp);
+    for (lives, stable) in [(59, false), (60, true)] {
+        let lives = Duration::from_secs(lives);
+        let s = Supervisor::new(
+            SafetyPolicy::default(),
+            Fake {
+                crash: true,
+                lives,
+                ..Default::default()
+            },
+        );
+        let mut events = s.logs();
+        let (tx, rx) = oneshot::channel();
+        let start = tokio::time::Instant::now();
+        let task = run_connection(s, &c, 3, Duration::from_secs(2), rx);
+        if stable {
+            let (result, ()) = tokio::join!(task, async {
+                for _ in 0..10 {
+                    assert_eq!(events.recv().await.unwrap(), Event::Started);
+                    assert_eq!(events.recv().await.unwrap(), Event::Error);
+                }
+                // The pause does not grow either.
+                assert_eq!(start.elapsed().as_secs(), 10 * 60 + 9 * 2);
+                tx.send(()).unwrap();
+            });
+            result.unwrap();
+        } else {
+            assert_eq!(task.await, Err(Error::Exited));
+            assert_eq!(start.elapsed().as_secs(), 4 * 59 + 2 + 4 + 8);
         }
     }
 }
