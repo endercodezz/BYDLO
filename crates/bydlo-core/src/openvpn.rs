@@ -256,6 +256,10 @@ fn directive(args: &[&str], line: usize) -> Result<Option<String>, Error> {
         ("verb" | "mute", [n]) if number(n, 11) => return Ok(None),
         // Installers add it for older clients. An unknown directive is still refused here.
         ("ignore-unknown-option", [_, ..]) => return Ok(None),
+        // VPN services still write these. OpenVPN 2.7 ignores the first two, the third changes
+        // nothing for a client with a remote, and the last one is a buffer reserve for TAP.
+        ("fast-io" | "tun-ipv6" | "ping-timer-rem", []) => return Ok(None),
+        ("tun-mtu-extra", [n]) if number(n, 65_535) => return Ok(None),
         (
             "persist-key"
             | "persist-tun"
@@ -515,9 +519,10 @@ pub fn parse(input: &str) -> Result<Config, Error> {
             continue;
         }
         // `setenv opt X` is the directive X that older clients may skip: the same rules apply.
-        // Every other variable is refused, except one that only OpenVPN itself reads.
+        // Every other variable is refused, except one that only OpenVPN itself reads and a hint
+        // for graphical clients that the server needs no client certificate.
         let args = match args.as_slice() {
-            ["setenv", "FORWARD_COMPATIBLE", "0" | "1"] => continue,
+            ["setenv", "FORWARD_COMPATIBLE" | "CLIENT_CERT", "0" | "1"] => continue,
             ["setenv", "opt", args @ ..] if !args.is_empty() => args,
             args => args,
         };
