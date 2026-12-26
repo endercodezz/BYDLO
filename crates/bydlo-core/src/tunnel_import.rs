@@ -1,7 +1,12 @@
 //! File import only. No path resolution, process starts or platform operations.
 use crate::{import::host, profile::Secret};
 use base64::{Engine, engine::general_purpose::STANDARD};
-use std::{collections::BTreeMap, net::IpAddr, num::NonZeroU16};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, btree_map::Entry},
+    net::IpAddr,
+    num::NonZeroU16,
+};
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -27,7 +32,7 @@ pub struct Peer {
     pub allowed_ips: Vec<String>,
     pub keepalive: Option<u16>,
 }
-type Fields<'a> = BTreeMap<&'a str, &'a str>;
+type Fields<'a> = BTreeMap<&'a str, Cow<'a, str>>;
 fn key(s: &str) -> Option<[u8; 32]> {
     STANDARD.decode(s).ok()?.try_into().ok()
 }
@@ -115,19 +120,37 @@ fn awg_parameter(key: &str, value: &str) -> Option<String> {
     }
 }
 
+/// Add one line. `wg` and `wg-quick` join repeated lists; any other repeated field is an error.
+fn insert<'a>(fields: &mut Fields<'a>, name: &'a str, value: &'a str) -> bool {
+    match fields.entry(name) {
+        Entry::Vacant(field) => {
+            field.insert(value.into());
+            true
+        }
+        Entry::Occupied(mut field) if matches!(name, "Address" | "DNS" | "AllowedIPs") => {
+            let list = field.get_mut().to_mut();
+            list.push(',');
+            list.push_str(value);
+            true
+        }
+        Entry::Occupied(_) => false,
+    }
+}
+
 fn peer(mut fields: Fields<'_>) -> Option<Peer> {
-    let (server, port) = fields.remove("Endpoint")?.rsplit_once(':')?;
+    let endpoint = fields.remove("Endpoint")?;
+    let (server, port) = endpoint.rsplit_once(':')?;
     let endpoint = (host(server).ok()?, port.parse().ok()?);
-    let public_key = key(fields.remove("PublicKey")?)?;
+    let public_key = key(&fields.remove("PublicKey")?)?;
     let preshared_key = match fields.remove("PresharedKey") {
-        Some(v) => Some(Secret::new(key(v)?)),
+        Some(v) => Some(Secret::new(key(&v)?)),
         None => None,
     };
     let keepalive = match fields.remove("PersistentKeepalive") {
         Some(v) => Some(v.parse().ok()?),
         None => None,
     };
-    let allowed_ips = networks(fields.remove("AllowedIPs")?)?;
+    let allowed_ips = networks(&fields.remove("AllowedIPs")?)?;
     fields.is_empty().then_some(Peer {
         public_key,
         preshared_key,
@@ -169,11 +192,11 @@ pub fn wireguard(input: &str) -> Result<WireGuard, Invalid> {
         // The AmneziaVPN app writes unused signature packets as empty values.
         let optional = current.is_none() && matches!(k.trim(), "I1" | "I2" | "I3" | "I4" | "I5");
         if (v.trim().is_empty() && !optional)
-            || current
-                .as_mut()
-                .unwrap_or(&mut interface)
-                .insert(k.trim(), v.trim())
-                .is_some()
+            || !insert(
+                current.as_mut().unwrap_or(&mut interface),
+                k.trim(),
+                v.trim(),
+            )
         {
             return Err(err);
         }
@@ -183,12 +206,12 @@ pub fn wireguard(input: &str) -> Result<WireGuard, Invalid> {
     let private_key = Secret::new(
         interface
             .remove("PrivateKey")
-            .and_then(key)
+            .and_then(|v| key(&v))
             .ok_or(Invalid(1))?,
     );
     let addresses = interface
         .remove("Address")
-        .and_then(networks)
+        .and_then(|v| networks(&v))
         .ok_or(Invalid(1))?;
     let mut dns = vec![];
     if let Some(list) = interface.remove("DNS") {
@@ -215,7 +238,7 @@ pub fn wireguard(input: &str) -> Result<WireGuard, Invalid> {
     }
     let mut awg = BTreeMap::new();
     for (k, v) in interface {
-        let value = awg_parameter(k, v).ok_or(Invalid(1))?;
+        let value = awg_parameter(k, &v).ok_or(Invalid(1))?;
         if !value.is_empty() {
             awg.insert(k.to_owned(), value);
         }
@@ -255,6 +278,9 @@ pub fn wireguard_link(input: &str) -> Result<WireGuard, Invalid> {
                 (&mut peer, "AllowedIPs")
             }
             "keepalive" => (&mut peer, "PersistentKeepalive"),
+            "mtu" => (&mut interface, "MTU"),
+            // The engine cannot set these bytes. Zeros are what it sends anyway.
+            "reserved" if value.split(',').all(|n| matches!(n.trim(), "" | "0")) => continue,
             _ => return Err(Invalid(0)),
         };
         section.push_str(&format!("{field}={value}\n"));

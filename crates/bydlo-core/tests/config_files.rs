@@ -324,3 +324,80 @@ fn clash_shadowsocks_with_a_plugin_is_skipped() {
     warnings.push(Warning::Options(8));
     assert_eq!(list.warnings, warnings);
 }
+
+#[test]
+fn repeated_wireguard_lists_are_joined_and_other_repeats_refused() {
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+    let parse = |interface: &str, peer: &str| {
+        wireguard(&format!(
+            "[Interface]\nPrivateKey={key}\n{interface}\n[Peer]\nPublicKey={key}\nEndpoint=192.0.2.1:51820\n{peer}\n"
+        ))
+    };
+    let lists = |wg: bydlo_core::tunnel_import::WireGuard| {
+        (wg.addresses, wg.dns, wg.peers[0].allowed_ips.clone())
+    };
+    let one = parse(
+        "Address=10.0.0.2/32,fd00::2/128\nDNS=1.1.1.1,2606:4700::1111",
+        "AllowedIPs=0.0.0.0/0,::/0",
+    );
+    let two = parse(
+        "Address=10.0.0.2/32\nDNS=1.1.1.1\nAddress=fd00::2/128\nDNS=2606:4700::1111",
+        "AllowedIPs=0.0.0.0/0\nAllowedIPs=::/0",
+    );
+    assert_eq!(lists(one.unwrap()), lists(two.unwrap()));
+
+    let (interface, peer) = ("Address=10.0.0.2/32", "AllowedIPs=0.0.0.0/0");
+    assert!(parse(interface, peer).is_ok());
+    for bad in [
+        "MTU=1400\nMTU=1400",
+        "Jc=4\nJc=4",
+        "Address=",
+        "Address=x",
+        "DNS=1.1.1.1\nDNS=x",
+    ] {
+        assert!(
+            parse(&format!("{interface}\n{bad}"), peer).is_err(),
+            "{bad}"
+        );
+    }
+    let secret = format!("PrivateKey={key}");
+    assert!(parse(&format!("{interface}\n{secret}"), peer).is_err());
+    for bad in [
+        "Endpoint=192.0.2.1:51820",
+        "PersistentKeepalive=5\nPersistentKeepalive=5",
+    ] {
+        assert!(
+            parse(interface, &format!("{peer}\n{bad}")).is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn wireguard_links_take_an_mtu_and_an_empty_reserved() {
+    let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA%3D";
+    let mtu = |rest: &str| {
+        let link = format!(
+            "wireguard://{key}@192.0.2.1:51820?publickey={key}&address=10.0.0.2%2F32{rest}"
+        );
+        bydlo_core::tunnel_import::wireguard_link(&link).map(|wg| wg.mtu)
+    };
+    assert_eq!(mtu("#name"), Ok(None));
+    assert_eq!(mtu("&reserved=0%2C0%2C0&mtu=1280#name"), Ok(Some(1280)));
+    for ignored in ["&reserved=", "&reserved=0", "&reserved=0,0,0"] {
+        assert_eq!(mtu(ignored), Ok(None));
+    }
+    // Without `allowedips` the tunnel carries IPv6.
+    for bad in [
+        "&mtu=1279",
+        "&mtu=9001",
+        "&mtu=",
+        "&mtu=x",
+        "&mtu=1400&mtu=1400",
+        "&reserved=1,2,3",
+        "&reserved=AAAA",
+        "&unknown=1",
+    ] {
+        assert!(mtu(bad).is_err(), "{bad}");
+    }
+}

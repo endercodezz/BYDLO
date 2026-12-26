@@ -88,13 +88,13 @@
 
 - В файле нужны одна секция `[Interface]` с `PrivateKey` и `Address` и хотя бы одна `[Peer]` с `PublicKey`, `AllowedIPs`
   и `Endpoint`.
-- Поддержаны `DNS` (только IP-адреса), `MTU`, `PresharedKey`, `PersistentKeepalive` и параметры AmneziaWG. Другие поля
-  и повторы отклоняются.
+- Поддержаны `DNS` (только IP-адреса), `MTU`, `PresharedKey`, `PersistentKeepalive` и параметры AmneziaWG. Повторы
+  `Address`, `DNS` и `AllowedIPs` объединяются, как в `wg-quick`. Другие поля и повторы отклоняются.
 - `MTU` — от 576 до 9000, а если в профиле есть IPv6 — от 1280. Без него действует значение по умолчанию.
 - Параметры AmneziaWG: числа `Jc`, `Jmin`, `Jmax`, `S1`–`S4`; `H1`–`H4` — число или диапазон `a-b`; `I1`–`I5` — теги
   `<b 0x…>`, `<r N>`, `<rc N>`, `<rd N>`, `<t>`, всего до 4096 байт на пакет. Пустые `I1`–`I5` не учитываются.
 - Формат ссылки: `wireguard://ключ@хост:порт?address=адрес/префикс&publickey=ключ`. Можно добавить `dns`, `presharedkey`,
-  `keepalive` и `allowedips`. Без `allowedips` в туннель идёт весь IPv4 и IPv6. Спецсимволы в ключах кодируйте как `%XX`.
+  `keepalive`, `mtu` и `allowedips`. Пустой или нулевой `reserved` не учитывается, другой отклоняется. Без `allowedips` в туннель идёт весь IPv4 и IPv6. Спецсимволы в ключах кодируйте как `%XX`.
 
 На компьютере имя сервера из `Endpoint` определяется через системный DNS при подключении, а не при импорте. На Android
 нужен IP-адрес.
