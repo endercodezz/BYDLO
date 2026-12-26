@@ -129,7 +129,8 @@ jobs:
   # Level 2: device mode through the helper, Linux only. Everything runs inside two network
   # namespaces of the disposable runner, so the runner's own connection is never touched:
   # client 198.51.100.2 (helper as root, the test as the runner user) <-> target
-  # 198.51.100.1 (sing-box server) with the echo target 203.0.113.10 behind it.
+  # 198.51.100.1 (sing-box and OpenVPN servers) with the echo target 203.0.113.10 behind it.
+  # The helper runs as the installed systemd unit, so its restrictions are checked too (#910).
   device:
     name: e2e device mode (Linux netns)
     runs-on: ubuntu-latest
@@ -163,6 +164,32 @@ jobs:
           bin=$(cargo test --locked -p bydlo-runtime --test e2e --no-run --message-format=json \
             | jq -r 'select(.executable != null) | .executable')
           echo "E2E_BIN=$bin" >> "$GITHUB_ENV"
+      - name: OpenVPN server files
+        run: |
+          set -euo pipefail
+          command -v openvpn || { sudo apt-get update; sudo apt-get install -y openvpn; }
+          dir="$RUNNER_TEMP/openvpn"
+          mkdir -p "$dir"
+          cd "$dir"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 \
+            -subj "/CN=BYDLO e2e CA" -addext "basicConstraints=critical,CA:TRUE" \
+            -addext "keyUsage=critical,keyCertSign,cRLSign" -keyout ca-key.pem -out ca.pem
+          openssl req -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes \
+            -subj "/CN=e2e.test" -keyout key.pem -out leaf.csr
+          printf '%s\n' "basicConstraints=critical,CA:FALSE" \
+            "keyUsage=critical,digitalSignature" "extendedKeyUsage=serverAuth" > leaf.ext
+          openssl x509 -req -in leaf.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial -days 1 \
+            -extfile leaf.ext -out cert.pem
+          # The same name and password as in crates/bydlo-runtime/tests/e2e.rs.
+          printf '%s\n' '#!/bin/sh' \
+            '[ "$username" = e2e ] && [ "$password" = e2e-password-not-a-secret ]' > login.sh
+          chmod 0755 login.sh
+          printf '%s\n' "dev e2e-server" "dev-type tun" "disable-dco" "topology subnet" \
+            "server 10.91.0.0 255.255.255.0" "proto udp4" "port 1194" "dh none" \
+            "ca $dir/ca.pem" "cert $dir/cert.pem" "key $dir/key.pem" \
+            "verify-client-cert none" "username-as-common-name" "script-security 3" \
+            "auth-user-pass-verify $dir/login.sh via-env" \
+            'push "dhcp-option DNS 203.0.113.53"' "keepalive 5 30" > server.conf
       - name: Device mode in network namespaces
         run: |
           set -euo pipefail
@@ -193,19 +220,34 @@ jobs:
           sleep 3
 
           as_runner="setpriv --reuid=$uid --regid=$gid --init-groups env -i PATH=$PATH HOME=$HOME \
-            GITHUB_ACTIONS=true BYDLO_E2E=1 BYDLO_E2E_INPUTS=$inputs"
+            GITHUB_ACTIONS=true BYDLO_E2E=1 BYDLO_E2E_INPUTS=$inputs \
+            BYDLO_E2E_OPENVPN_CA=$RUNNER_TEMP/openvpn/ca.pem"
           sudo ip netns exec bydlo-t $as_runner BYDLO_DATA_DIR="$RUNNER_TEMP/bydlo-target" \
             "$E2E_BIN" --device-target &
+          sudo ip netns exec bydlo-t openvpn --config "$RUNNER_TEMP/openvpn/server.conf" \
+            > "$RUNNER_TEMP/openvpn/server.log" 2>&1 &
+
+          # A private /etc for the helper and the script below: the helper replaces
+          # /etc/resolv.conf atomically. The runner's /etc keeps its own file.
+          etc=/run/bydlo-e2e/etc
+          sudo mkdir -p /run/bydlo-e2e
+          sudo cp -a /etc "$etc"
+          sudo rm -f "$etc/resolv.conf"
+          printf 'nameserver 203.0.113.53\n' | sudo tee "$etc/resolv.conf" > /dev/null
+
+          # The unit as `bydlo-helper install` writes it, moved into the client namespace.
+          unit=/etc/systemd/system/bydlo-helper.service
+          sudo mkdir -p "$unit.d"
+          printf '%s\n' "[Service]" "NetworkNamespacePath=/run/netns/bydlo-c" "BindPaths=$etc:/etc" \
+            | sudo tee "$unit.d/e2e.conf" > /dev/null
+          sudo "$opt/bydlo-helper" install --owner "$uid"
+          # An unknown or misspelled key is only a warning for systemd.
+          test -z "$(sudo systemd-analyze verify "$unit" 2>&1 | tee /dev/stderr | grep -F bydlo-helper)"
+          systemd-analyze security --no-pager bydlo-helper.service | tail -1
 
           cat > "$RUNNER_TEMP/device.sh" <<EOS
           set -euo pipefail
-          # A private /etc for this mount namespace: the helper replaces /etc/resolv.conf
-          # atomically, which a bind mount would not allow. The runner's /etc stays as it is.
-          mkdir -p /run/bydlo-e2e/upper /run/bydlo-e2e/work
-          mount -t overlay overlay \
-            -o lowerdir=/etc,upperdir=/run/bydlo-e2e/upper,workdir=/run/bydlo-e2e/work /etc
-          rm -f /etc/resolv.conf
-          printf 'nameserver 203.0.113.53\n' > /etc/resolv.conf
+          mount --bind $etc /etc
           snapshot() {
             ip -4 rule; ip -6 rule
             ip -4 route show table all; ip -6 route show table all
@@ -216,8 +258,6 @@ jobs:
           # Only the disposable client namespace. The helper never writes these settings.
           sysctl -qw net.ipv4.conf.all.rp_filter=1 net.ipv4.conf.veth-c.rp_filter=1
           snapshot > /run/bydlo-e2e/strict
-          $opt/bydlo-helper serve --owner $uid &
-          helper=\$!
           for _ in \$(seq 50); do [ -S /run/bydlo-helper.sock ] && break; sleep 0.2; done
           $as_runner BYDLO_E2E_LEVEL=2 BYDLO_E2E_STRICT=1 BYDLO_DATA_DIR=$RUNNER_TEMP/bydlo-strict "$E2E_BIN"
           snapshot > /run/bydlo-e2e/refused
@@ -232,8 +272,7 @@ jobs:
           snapshot > /run/bydlo-e2e/before-ipv4
           $as_runner BYDLO_E2E_LEVEL=2 BYDLO_DATA_DIR=$RUNNER_TEMP/bydlo-device "$E2E_BIN" || status=\$?
           snapshot > /run/bydlo-e2e/after-ipv4
-          kill \$helper
-          wait \$helper || true
+          systemctl stop bydlo-helper.service
           if ! diff -u /run/bydlo-e2e/before /run/bydlo-e2e/after; then
             echo "::error::device mode left routes, rules, links or DNS behind"
             status=1
@@ -250,6 +289,10 @@ jobs:
           if [ "$status" -ne 0 ]; then
             echo "target server log:"
             cat "$RUNNER_TEMP/bydlo-target/server-8443.log" || true
+            echo "OpenVPN server log:"
+            tail -50 "$RUNNER_TEMP/openvpn/server.log" || true
+            echo "helper log:"
+            sudo journalctl --no-pager -u bydlo-helper.service | tail -60
           fi
           exit $status
 

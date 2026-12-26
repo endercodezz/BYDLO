@@ -17,15 +17,18 @@ fn command_text(exe: &Path) -> io::Result<&str> {
     Ok(text)
 }
 
+/// Shared with the NixOS module, so both services have the same limits (#910).
+#[cfg(any(all(unix, not(target_os = "macos")), test))]
+const SERVICE: &str = include_str!("service.conf");
+
 /// systemd unit of the helper. `KillMode=control-group` ends an engine child together with
 /// a crashed helper, so the journal never has to signal a stored PID.
 #[cfg(any(all(unix, not(target_os = "macos")), test))]
 pub(crate) fn systemd_unit(exe: &Path, owner: &Owner) -> io::Result<String> {
     Ok(format!(
         "[Unit]\nDescription=BYDLO privileged helper\n\n\
-         [Service]\nExecStart=\"{}\" serve --owner {}\nRestart=on-failure\n\
-         UMask=0077\nStateDirectory=bydlo-helper\nStateDirectoryMode=0700\n\
-         KillMode=control-group\n\n[Install]\nWantedBy=multi-user.target\n",
+         [Service]\nExecStart=\"{}\" serve --owner {}\n{SERVICE}\n\
+         [Install]\nWantedBy=multi-user.target\n",
         command_text(exe)?,
         owner.as_str()
     ))
@@ -301,6 +304,28 @@ mod tests {
         assert!(unit.contains("WantedBy=multi-user.target"));
         assert!(unit.contains("\nKillMode=control-group\n"));
         assert!(unit.contains("\nStateDirectory=bydlo-helper\n"));
+    }
+
+    #[test]
+    fn the_service_is_restricted_and_readable_by_the_nixos_module() {
+        let mut keys = std::collections::BTreeSet::new();
+        for line in SERVICE.lines().filter(|line| !line.starts_with('#')) {
+            let (key, value) = line.split_once('=').unwrap();
+            assert!(key.bytes().all(|b| b.is_ascii_alphabetic()), "{line}");
+            assert!(!value.is_empty() && value.trim() == value, "{line}");
+            assert!(keys.insert(key), "{key} twice");
+        }
+        for key in [
+            "NoNewPrivileges",
+            "ProtectHome",
+            "ProtectSystem",
+            "PrivateTmp",
+            "ProtectKernelModules",
+            "RestrictAddressFamilies",
+            "CapabilityBoundingSet",
+        ] {
+            assert!(keys.contains(key), "{key}");
+        }
     }
 
     #[test]
