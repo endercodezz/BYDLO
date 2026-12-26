@@ -40,6 +40,8 @@ windows-sys = { version = "0.101.0", features = ["Win32_NetworkManagement_IpHelp
 [target.'cfg(target_os = "macos")'.dependencies]
 # Verify the UAPI peer's PID on Darwin (LOCAL_PEERPID).
 libc = "0.2"
+# The routing socket: notice network changes without starting programs. Already in the tree.
+rustix = { version = "1", features = ["net"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

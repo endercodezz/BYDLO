@@ -553,6 +553,7 @@ impl guardian::Network for MacProxy {
 pub struct ZapretSession {
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<Result<(), Error>>,
+    ended: tokio::sync::watch::Receiver<()>,
 }
 #[cfg(any(windows, target_os = "linux"))]
 impl ZapretSession {
@@ -579,21 +580,31 @@ impl ZapretSession {
             _ => return Err(Error::Process),
         }
         let (stop, rx) = oneshot::channel();
+        let (running, ended) = tokio::sync::watch::channel(());
+        let session = monitor(
+            pipe,
+            rx,
+            Activity::Zapret,
+            || Request::StopZapret {},
+            limits::ZAPRET_STOP,
+            std::future::ready(Err(Error::Process)),
+        );
         Ok(Self {
             stop: Some(stop),
-            task: tokio::spawn(monitor(
-                pipe,
-                rx,
-                Activity::Zapret,
-                || Request::StopZapret {},
-                limits::ZAPRET_STOP,
-                std::future::ready(Err(Error::Process)),
-            )),
+            ended,
+            task: tokio::spawn(async move {
+                let _running = running;
+                session.await
+            }),
         })
     }
     /// True once the helper reported an exit or the pipe broke.
     pub fn is_finished(&self) -> bool {
-        self.task.is_finished()
+        self.ended.has_changed().is_err()
+    }
+    /// Closed at the end of the session.
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.ended.clone()
     }
     pub async fn stop(mut self) -> Result<(), Error> {
         if let Some(tx) = self.stop.take() {

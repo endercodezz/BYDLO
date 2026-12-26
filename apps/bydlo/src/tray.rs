@@ -24,8 +24,12 @@ fn rgba() -> Option<Vec<u8>> {
     (frame.width == 256 && frame.height == 256 && pixels.len() == 256 * 256 * 4).then_some(pixels)
 }
 
+/// Returns the step that updates the menu and takes one click. `wake` is called after a click.
 #[cfg(any(windows, target_os = "macos"))]
-pub(super) fn create(mut state: MenuState) -> Option<impl FnMut(MenuState) -> Option<Action>> {
+pub(super) fn create(
+    mut state: MenuState,
+    wake: impl Fn() + Send + Sync + 'static,
+) -> Option<impl FnMut(MenuState) -> Option<Action>> {
     use tray_icon::{
         Icon, TrayIconBuilder,
         menu::{Menu, MenuEvent, MenuItem},
@@ -46,6 +50,11 @@ pub(super) fn create(mut state: MenuState) -> Option<impl FnMut(MenuState) -> Op
     #[cfg(windows)]
     let builder = builder.with_icon(image);
     let icon = builder.with_menu(Box::new(menu)).build().ok()?;
+    let (tx, clicks) = std::sync::mpsc::channel();
+    MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event| {
+        let _ = tx.send(event);
+        wake();
+    })));
     Some(move |next: MenuState| {
         if state != next {
             state = next;
@@ -55,7 +64,7 @@ pub(super) fn create(mut state: MenuState) -> Option<impl FnMut(MenuState) -> Op
             }
             items[1].set_enabled(state.enabled);
         }
-        let event = MenuEvent::receiver().try_recv().ok()?;
+        let event: MenuEvent = clicks.try_recv().ok()?;
         items
             .iter()
             .position(|item| item.id() == &event.id)
@@ -72,7 +81,7 @@ mod linux {
     use std::sync::mpsc;
     struct Tray {
         state: MenuState,
-        tx: mpsc::Sender<Action>,
+        send: Box<dyn Fn(Action) + Send>,
         pixels: Vec<u8>,
     }
     impl ksni::Tray for Tray {
@@ -96,7 +105,7 @@ mod linux {
             }]
         }
         fn activate(&mut self, _: i32, _: i32) {
-            let _ = self.tx.send(Action::Open);
+            (self.send)(Action::Open);
         }
         fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
             self.state
@@ -108,9 +117,7 @@ mod linux {
                         label: label.to_string(),
                         enabled: i != 1 || self.state.enabled,
                         activate: Box::new(move |tray: &mut Self| {
-                            let _ = tray
-                                .tx
-                                .send([Action::Open, Action::Toggle, Action::Quit][i]);
+                            (tray.send)([Action::Open, Action::Toggle, Action::Quit][i]);
                         }),
                         ..Default::default()
                     }
@@ -119,7 +126,10 @@ mod linux {
                 .collect()
         }
     }
-    pub(crate) fn create(mut state: MenuState) -> Option<impl FnMut(MenuState) -> Option<Action>> {
+    pub(crate) fn create(
+        mut state: MenuState,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Option<impl FnMut(MenuState) -> Option<Action>> {
         let (tx, rx) = mpsc::channel();
         let mut pixels = rgba()?;
         for pixel in pixels.as_chunks_mut::<4>().0 {
@@ -127,7 +137,10 @@ mod linux {
         }
         let handle = Tray {
             state: state.clone(),
-            tx,
+            send: Box::new(move |action| {
+                let _ = tx.send(action);
+                wake();
+            }),
             pixels,
         }
         .spawn()

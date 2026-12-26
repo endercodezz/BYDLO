@@ -8,6 +8,26 @@ use super::{
 use bydlo_runtime::network::{Purpose, Request, RequestLog};
 use bydlo_runtime::storage::{Accent, Language as AppLanguage, Theme};
 
+#[test]
+fn a_hidden_window_has_no_frequent_timer() {
+    let second = Duration::from_secs(1);
+    assert!(pause(true, false) < second);
+    assert!(pause(false, true) >= second);
+    assert!(pause(false, false) >= second * 10);
+}
+
+#[tokio::test]
+async fn a_change_and_the_end_of_a_source_ask_for_a_step() {
+    let wake = Wake::default();
+    let (source, changes) = tokio::sync::watch::channel(0);
+    wake.follow(changes);
+    tokio::task::yield_now().await;
+    source.send_replace(1);
+    wake.0.notified().await;
+    drop(source);
+    wake.0.notified().await;
+}
+
 fn snapshot(ui: &Desktop, shot: i32, width: f32, height: f32) {
     ui.window().set_size(slint::LogicalSize::new(width, height));
     slint::platform::update_timers_and_animations();
@@ -694,8 +714,16 @@ fn mock_desktop_session() {
     ui.show().unwrap();
 
     let store = Store::at("unused".into());
+    // The tray menu follows the window without a timer.
+    let changed = Rc::new(std::cell::Cell::new(0));
+    let count = changed.clone();
+    ui.on_tray_changed(move || count.set(count.get() + 1));
+    slint::platform::update_timers_and_animations();
+    let before = changed.get();
     ui.set_selected(2);
     assert!(!ui.menu().enabled);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(changed.get(), before + 1);
     ui.set_selected(1);
     ui.set_loading(true);
     assert!(!ui.menu().enabled);
@@ -749,10 +777,16 @@ fn mock_desktop_session() {
     assert_eq!(rotations.get(), 0);
     ui.invoke_decide_telegram_key(true);
     assert_eq!(rotations.get(), 1);
-    let tg = telegram(&ui, policy, Arc::new(Store::at("unused".into())), None);
+    let tg = telegram(
+        &ui,
+        policy,
+        Arc::new(Store::at("unused".into())),
+        None,
+        Wake::default(),
+    );
     ui.invoke_telegram();
     assert!(ui.get_tg() && tg.borrow().is_none());
-    let zap = zapret(&ui);
+    let zap = zapret(&ui, Wake::default());
     ui.invoke_zapret();
     zap(&ui);
     assert!(ui.get_zap() && !ui.get_zap_busy());

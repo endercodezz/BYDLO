@@ -82,11 +82,43 @@ fn window_actions(ui: &Desktop) {
     });
 }
 
-fn tray_events(ui: &Desktop) -> impl FnMut(&Desktop) + use<> {
-    let mut tray = tray::create(ui.menu());
+/// Asks for the next step of the window without waiting for its timer.
+#[derive(Clone, Default)]
+struct Wake(Arc<tokio::sync::Notify>);
+impl Wake {
+    fn now(&self) {
+        self.0.notify_one();
+    }
+    /// A step after every change and one after the end of the source.
+    fn follow<T: Send + Sync + 'static>(&self, mut source: tokio::sync::watch::Receiver<T>) {
+        let wake = self.clone();
+        tokio::spawn(async move {
+            while source.changed().await.is_ok() {
+                wake.now();
+            }
+            wake.now();
+        });
+    }
+}
+
+/// The pause before the next step without an event. In the tray everything urgent comes as an
+/// event. The rare step starts a due subscription update.
+fn pause(shown: bool, saving: bool) -> Duration {
+    match (shown, saving) {
+        (true, _) => Duration::from_millis(200),
+        (false, true) => Duration::from_secs(1),
+        (false, false) => Duration::from_secs(15),
+    }
+}
+
+fn tray_events(ui: &Desktop, wake: &Wake) -> impl FnMut(&Desktop) + use<> {
+    let clicked = wake.clone();
+    let mut tray = tray::create(ui.menu(), move || clicked.now());
+    let changed = wake.clone();
+    ui.on_tray_changed(move || changed.now());
     ui.set_has_tray(tray.is_some());
     move |ui| {
-        if let Some(event) = tray.as_mut().and_then(|poll| poll(ui.menu())) {
+        while let Some(event) = tray.as_mut().and_then(|poll| poll(ui.menu())) {
             match event {
                 Action::Open => {
                     let _ = ui.show();
@@ -163,27 +195,32 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
     vpn.borrow_mut().log = log.clone();
     let measured = vpn.clone();
     ui.bind_latency(policy, log, move || measured.borrow().profiles.clone());
-    let tg = tools::telegram(&ui, policy, store.clone(), client);
-    let zap = tools::zapret(&ui);
-    vpn::bind(&ui, policy, vpn.clone(), store.clone());
+    let wake = Wake::default();
+    let tg = tools::telegram(&ui, policy, store.clone(), client, wake.clone());
+    let zap = tools::zapret(&ui, wake.clone());
+    vpn::bind(&ui, policy, vpn.clone(), store.clone(), wake.clone());
     window_actions(&ui);
 
     ui.show()?;
-    let mut poll_tray = tray_events(&ui);
+    let mut poll_tray = tray_events(&ui, &wake);
     let weak = ui.as_weak();
     let state = vpn.clone();
     let telegram = tg.clone();
-    let timer = slint::Timer::default();
+    let timer = Rc::new(slint::Timer::default());
     let writes = Rc::new(RefCell::new(shared::Preferences::new(
         store.clone(),
         Some(ui.prefs()),
     )));
     let save = writes.clone();
     let mut visible = true;
-    timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(200),
-        move || {
+    let tick = wake.clone();
+    timer.start(slint::TimerMode::Repeated, pause(true, false), move || {
+        tick.now()
+    });
+    let clock = timer.clone();
+    slint::spawn_local(async move {
+        loop {
+            wake.0.notified().await;
             let Some(ui) = weak.upgrade() else { return };
             state.borrow_mut().poll(&ui);
             vpn::connect_at_start(&ui, policy, &state);
@@ -199,8 +236,12 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
             if shown && ui.get_journal_visible() {
                 refresh_journal(&ui);
             }
-        },
-    );
+            let next = pause(shown, save.borrow().pending());
+            if clock.interval() != next {
+                clock.set_interval(next);
+            }
+        }
+    })?;
 
     let result = slint::run_event_loop_until_quit();
     timer.stop();

@@ -12,10 +12,11 @@ use bydlo_runtime::{
 use std::{
     fs,
     io::Write,
+    os::unix::net::UnixDatagram,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::mpsc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 #[allow(unsafe_code)]
@@ -68,6 +69,38 @@ fn uplink() -> io::Result<(String, String)> {
     Ok((name.into(), format!("{}:{gateway}", System.primary()?)))
 }
 
+/// The routing socket of the kernel. Reading it needs no program and no rights.
+struct Events(UnixDatagram);
+impl Events {
+    fn open() -> io::Result<Self> {
+        use rustix::{
+            io::{FdFlags, fcntl_setfd},
+            net::{AddressFamily, SocketType, socket},
+        };
+        let fd = socket(AddressFamily::ROUTE, SocketType::RAW, None)?;
+        fcntl_setfd(&fd, FdFlags::CLOEXEC)?;
+        let events = UnixDatagram::from(fd);
+        events.set_nonblocking(true)?;
+        Ok(Self(events))
+    }
+    fn disturbed(&self) -> bool {
+        // The kernel drops messages of a full queue without a word.
+        const MANY: usize = 32;
+        let mut disturbed = false;
+        let mut buffer = [0; 2048];
+        for count in 0..1024 {
+            match self.0.recv(&mut buffer) {
+                Ok(len) => {
+                    disturbed |= count >= MANY || changes_network(&buffer[..len]);
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return disturbed,
+                Err(_) => return true,
+            }
+        }
+        true
+    }
+}
+
 fn directory(id: u64) -> PathBuf {
     Path::new(crate::mac_proxy::STATE_DIR).join(format!("tun-{id:016x}"))
 }
@@ -85,8 +118,26 @@ struct Session {
     child: Option<Child>,
     control: Option<std::thread::JoinHandle<()>>,
     network: (String, String),
+    service: String,
+    /// Without it every check is a full one.
+    events: Option<Events>,
     dns: Option<(mpsc::Sender<()>, std::thread::JoinHandle<()>)>,
     last: std::cell::Cell<std::time::SystemTime>,
+}
+impl Probe for Session {
+    fn running(&mut self) -> bool {
+        Session::running(self)
+    }
+    fn same_service(&self) -> bool {
+        System.primary().is_ok_and(|id| id == self.service)
+    }
+    fn disturbed(&self) -> bool {
+        self.events.as_ref().is_none_or(Events::disturbed)
+    }
+    fn intact(&self) -> bool {
+        uplink().is_ok_and(|now| now == self.network)
+            && links().is_ok_and(|all| all.split_whitespace().any(|link| link == self.link))
+    }
 }
 impl Session {
     fn launch(&mut self, cmd: &mut Command) -> io::Result<()> {
@@ -280,6 +331,9 @@ impl Driver for Darwin {
     }
     fn start(&mut self, device: &Device, config: Secret<String>) -> io::Result<()> {
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;
+        // Before the first look at the network, so no later change is missed.
+        let events = Events::open().ok();
+        let service = System.primary()?;
         let network = uplink()?;
         if self.0.get_mut().is_some()
             || network.0 != device.uplink
@@ -298,6 +352,8 @@ impl Driver for Darwin {
             id: device.id,
             dir,
             network,
+            service,
+            events,
             link: device.link.clone(),
             child: None,
             control: None,
@@ -355,11 +411,23 @@ impl Driver for Darwin {
     fn healthy(&self) -> bool {
         self.0.borrow_mut().as_mut().is_some_and(|s| {
             let now = std::time::SystemTime::now();
-            let gap = now.duration_since(s.last.replace(now));
-            gap.is_ok_and(|d| d < Duration::from_secs(15))
-                && s.running()
-                && uplink().is_ok_and(|u| u == s.network)
-                && links().is_ok_and(|v| v.split_whitespace().any(|l| l == s.link))
+            let gap = now.duration_since(s.last.replace(now)).ok();
+            healthy(gap, s)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only listens. Another program of the test machine may change its network meanwhile, so
+    /// the content is not checked.
+    #[test]
+    fn the_routing_socket_opens_and_never_blocks() {
+        let events = Events::open().unwrap();
+        let start = Instant::now();
+        let _ = events.disturbed();
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 }

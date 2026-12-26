@@ -9,7 +9,7 @@ use bydlo_runtime::recovery::{
     mac_proxy::{Snapshot, Store},
 };
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, io, num::NonZeroU16};
+use std::{cell::RefCell, io, num::NonZeroU16, time::Duration};
 
 pub(super) trait Driver {
     fn prepare(&self, engine: TunEngine, version: &str, config: &Config)
@@ -112,6 +112,44 @@ impl<S: Store, D: Driver> Backend for Mac<S, D> {
             }
             _ => Err(io::ErrorKind::InvalidData.into()),
         }
+    }
+}
+
+/// One health check. The app asks every two seconds, so only `intact` may start programs.
+trait Probe {
+    fn running(&mut self) -> bool;
+    /// The primary network service is still the one of the start.
+    fn same_service(&self) -> bool;
+    /// The kernel reported a changed route, address or interface since the last call.
+    fn disturbed(&self) -> bool;
+    /// The full check of the default route and the tunnel interface.
+    fn intact(&self) -> bool;
+}
+/// `gap` is the time since the last check. A long one means that the computer slept.
+fn healthy(gap: Option<Duration>, probe: &mut impl Probe) -> bool {
+    gap.is_some_and(|gap| gap < Duration::from_secs(15))
+        && probe.running()
+        && probe.same_service()
+        && (!probe.disturbed() || probe.intact())
+}
+
+/// A message of the routing socket that can concern the session. Host routes come and go with
+/// each neighbour in the local network.
+fn changes_network(message: &[u8]) -> bool {
+    const HOST: u32 = 0x4;
+    // struct rt_msghdr: u16 length, u8 version, u8 type, u16 interface, padding, i32 flags.
+    let Some((&kind, flags)) = message.get(3).zip(message.get(8..12)) else {
+        return true;
+    };
+    match kind {
+        // RTM_ADD, RTM_DELETE and RTM_CHANGE.
+        1..=3 => flags
+            .try_into()
+            .is_ok_and(|flags| u32::from_ne_bytes(flags) & HOST == 0),
+        // RTM_NEWADDR, RTM_DELADDR and RTM_IFINFO.
+        0xc..=0xe => true,
+        // Also the answers to the full check itself (RTM_GET).
+        _ => false,
     }
 }
 
@@ -309,6 +347,81 @@ pub(super) mod tests {
             panic!()
         }
     }
+    #[derive(Default)]
+    struct FakeProbe {
+        dead: bool,
+        moved: bool,
+        disturbed: Cell<bool>,
+        broken: bool,
+        programs: Cell<u32>,
+    }
+    impl Probe for FakeProbe {
+        fn running(&mut self) -> bool {
+            !self.dead
+        }
+        fn same_service(&self) -> bool {
+            !self.moved
+        }
+        fn disturbed(&self) -> bool {
+            self.disturbed.take()
+        }
+        fn intact(&self) -> bool {
+            self.programs.set(self.programs.get() + 1);
+            !self.broken
+        }
+    }
+
+    #[test]
+    fn an_unchanged_network_is_checked_without_programs() {
+        let soon = Some(Duration::from_secs(2));
+        let mut probe = FakeProbe::default();
+        for _ in 0..100 {
+            assert!(healthy(soon, &mut probe));
+        }
+        assert_eq!(probe.programs.get(), 0);
+        // A change that does not concern the session costs one full check.
+        probe.disturbed.set(true);
+        assert!(healthy(soon, &mut probe) && healthy(soon, &mut probe));
+        assert_eq!(probe.programs.get(), 1);
+        // Another default route or no tunnel interface.
+        probe.disturbed.set(true);
+        probe.broken = true;
+        assert!(!healthy(soon, &mut probe));
+        // Another network service, sleep, a changed clock and a dead engine.
+        let moved = &mut FakeProbe {
+            moved: true,
+            ..FakeProbe::default()
+        };
+        assert!(!healthy(soon, moved));
+        let mut calm = FakeProbe::default();
+        assert!(!healthy(Some(Duration::from_secs(15)), &mut calm));
+        assert!(!healthy(None, &mut calm));
+        calm.dead = true;
+        assert!(!healthy(soon, &mut calm));
+    }
+
+    #[test]
+    fn only_network_changes_ask_for_a_full_check() {
+        let message = |kind: u8, flags: u32| {
+            let mut bytes = vec![0; 92];
+            bytes[3] = kind;
+            bytes[8..12].copy_from_slice(&flags.to_ne_bytes());
+            bytes
+        };
+        // RTF_UP | RTF_GATEWAY, then a neighbour (RTF_UP | RTF_HOST).
+        for kind in 1..=3 {
+            assert!(changes_network(&message(kind, 0x3)));
+            assert!(!changes_network(&message(kind, 0x5)));
+        }
+        for kind in [0xc, 0xd, 0xe] {
+            assert!(changes_network(&message(kind, 0x5)));
+        }
+        // RTM_GET and RTM_MISS.
+        assert!(!changes_network(&message(4, 0x3)));
+        assert!(!changes_network(&message(7, 0x3)));
+        assert!(changes_network(&[]));
+    }
+
     fn policy() -> SafetyPolicy {
         SafetyPolicy::from_sources(|_| None, std::iter::empty::<std::ffi::OsString>())
     }

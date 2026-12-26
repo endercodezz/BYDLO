@@ -111,11 +111,9 @@ impl CounterClient {
         }
     }
 
-    pub(crate) async fn observe(self, tx: watch::Sender<Meter>) {
-        let mut tick = tokio::time::interval(Duration::from_secs(2));
-        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            tick.tick().await;
+    pub(crate) async fn observe(self, tx: watch::Sender<Meter>, shown: watch::Receiver<bool>) {
+        let mut turns = Turns::new(shown);
+        while turns.next().await {
             let traffic = self.sample().await;
             tx.send_if_modified(|meter| {
                 if meter.traffic == traffic {
@@ -125,6 +123,33 @@ impl CounterClient {
                 true
             });
         }
+    }
+}
+
+const PERIOD: Duration = Duration::from_secs(2);
+
+/// When to ask the engine: every two seconds while the counters are visible, and at once
+/// when they become visible.
+struct Turns {
+    shown: watch::Receiver<bool>,
+    first: bool,
+}
+impl Turns {
+    fn new(shown: watch::Receiver<bool>) -> Self {
+        Self { shown, first: true }
+    }
+    /// False when the counters are hidden for good.
+    async fn next(&mut self) -> bool {
+        if !std::mem::take(&mut self.first) {
+            let closed = matches!(
+                tokio::time::timeout(PERIOD, self.shown.wait_for(|shown| !*shown)).await,
+                Ok(Err(_))
+            );
+            if closed {
+                tokio::time::sleep(PERIOD).await;
+            }
+        }
+        self.shown.wait_for(|shown| *shown).await.is_ok()
     }
 }
 
@@ -196,6 +221,31 @@ fn decode_xray(bytes: &[u8]) -> Option<Traffic> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn hidden_counters_are_not_requested_and_come_back_at_once() {
+        let (show, shown) = watch::channel(true);
+        let mut turns = Turns::new(shown);
+        let start = tokio::time::Instant::now();
+        assert!(turns.next().await && start.elapsed() < PERIOD);
+        assert!(turns.next().await && start.elapsed() >= PERIOD);
+
+        show.send_replace(false);
+        {
+            let mut next = std::pin::pin!(turns.next());
+            let hidden = tokio::time::timeout(PERIOD * 100, next.as_mut()).await;
+            assert!(hidden.is_err());
+            let start = tokio::time::Instant::now();
+            show.send_replace(true);
+            assert!(next.await && start.elapsed() < PERIOD);
+        }
+
+        // Without the window the period stays and does not become a busy loop.
+        drop(show);
+        let start = tokio::time::Instant::now();
+        assert!(turns.next().await && start.elapsed() >= PERIOD);
+    }
+
     #[test]
     fn only_accept_complete_session_counters() {
         let response = QueryStatsResponse {

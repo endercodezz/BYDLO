@@ -191,15 +191,22 @@ impl Runner for Desktop {
 }
 impl Process for Tree {
     async fn wait(&mut self) -> Result<(), Error> {
-        // Keep readiness/version checks responsive, then reduce idle polling.
-        // Do not reap the process group leader until stop_tree.
-        let mut delay = Duration::from_millis(50);
-        loop {
-            if self.exited()? {
-                return Ok(());
+        // Do not reap the process group leader until stop_tree. SIGCHLD only says that some
+        // child changed. Subscribe first: an exit between the check and `recv` is kept.
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{SignalKind, signal};
+            let mut children = signal(SignalKind::child()).map_err(|_| Error::Process)?;
+            while !self.exited()? {
+                children.recv().await.ok_or(Error::Process)?;
             }
-            sleep(delay).await;
-            delay = (delay * 2).min(Duration::from_millis(500));
+            Ok(())
+        }
+        // The leader only. The job wrapper would also wait for its descendants.
+        #[cfg(windows)]
+        {
+            let leader = self.child.inner_mut();
+            leader.wait().await.map(drop).map_err(|_| Error::Process)
         }
     }
     async fn stop_tree(&mut self) -> Result<(), Error> {

@@ -36,7 +36,8 @@ tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 bydlo-ipc.workspace = true
 prost = "0.14"
-tokio = { version = "1", features = ["process"] }
+# `signal`: wait for the exit of an engine without polling and without reaping it.
+tokio = { version = "1", features = ["process", "signal"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 tar = { version = "0.4.46", default-features = false }
 flate2 = "1.1.11"
