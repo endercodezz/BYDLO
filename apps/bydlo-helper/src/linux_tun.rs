@@ -687,6 +687,33 @@ mod tests {
         );
     }
 
+    #[test]
+    fn negotiated_openvpn_mtu_reaches_the_interface() {
+        let mtu = |line: &str, full: bool| {
+            let text = UP.replace(">UPDOWN:ENV,END", &format!("{line}>UPDOWN:ENV,END"));
+            let nets = vpn::management(
+                &mut text.as_bytes(),
+                "bydlo0",
+                FakeHost::environment(),
+                full,
+            )
+            .unwrap();
+            let mut found = nets.iter().filter_map(|net| match net {
+                Net::Address(address) => Some(address.mtu),
+                _ => None,
+            });
+            let mtu = found.next().unwrap();
+            assert!(found.all(|other| other == mtu));
+            mtu
+        };
+        assert_eq!(mtu("", true), None);
+        assert_eq!(mtu(">UPDOWN:ENV,tun_mtu=1400\r\n", true), Some(1400));
+        // The whole device also needs the IPv6 route; a split tunnel here is IPv4 only.
+        assert_eq!(mtu(">UPDOWN:ENV,tun_mtu=1200\r\n", true), Some(1280));
+        assert_eq!(mtu(">UPDOWN:ENV,tun_mtu=1200\r\n", false), Some(1200));
+        assert_eq!(mtu(">UPDOWN:ENV,tun_mtu=100\r\n", false), Some(576));
+    }
+
     fn config(engine: Engine) -> Config {
         let p = bydlo_core::import::parse_link("https://user:fake-secret@example.org:443").unwrap();
         let config = generate::generate(engine, &p, Mode::Tun, Routing::All).unwrap();
