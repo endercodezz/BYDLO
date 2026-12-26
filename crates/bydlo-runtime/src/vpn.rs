@@ -51,6 +51,13 @@ pub enum Status {
     Failed(Error),
 }
 
+/// What the notification of the local proxy shows, see `LocalProxyService.kt`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyState {
+    Connected = 1,
+    Reconnecting = 2,
+}
+
 mod always_on;
 
 /// Always-on retries are unbounded. Only a full minute online resets the delay.
@@ -471,15 +478,30 @@ impl<N: Native> Tunnel<N> {
         matches!(shared.status, Status::Failed(_)) && std::mem::take(&mut shared.connected)
     }
 
-    /// The local proxy has no service: this thread owns it. `pause` waits before an attempt.
-    fn serve_proxy(&self, session: i64, pause: impl Fn(Duration)) {
+    /// The session of a local proxy that nobody serves yet.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    fn unserved_proxy(&self) -> Option<i64> {
+        let shared = lock(&self.shared);
+        (shared.proxy && shared.waiting && !shared.connected).then_some(shared.session)
+    }
+
+    /// Runs the local proxy until it ends. `pause` waits before an attempt, `show` updates the
+    /// notification.
+    fn serve_proxy(
+        &self,
+        session: i64,
+        pause: impl Fn(Duration),
+        mut show: impl FnMut(ProxyState),
+    ) {
         loop {
             if self.run_in(session, None) {
+                show(ProxyState::Connected);
                 self.watch(session);
             }
             let Some(delay) = self.retry(session) else {
                 break;
             };
+            show(ProxyState::Reconnecting);
             pause(delay);
         }
     }
@@ -524,14 +546,14 @@ pub(crate) use process::profiles_changed;
 #[cfg(target_os = "android")]
 pub use process::{
     active, begin, cancel_start, close_window, connect, disconnect, end, lost, missing_apps,
-    open_settings, report, restore, retry, run, session, status, watch,
+    open_settings, report, restore, retry, run, run_proxy, session, status, stop_proxy, watch,
 };
 
 #[cfg(target_os = "android")]
 mod process {
     use super::*;
     use crate::profiles::Profiles;
-    use bydlo_platform::android::{engines::EngineLibrary, request_vpn};
+    use bydlo_platform::android::{engines::EngineLibrary, request_local_proxy, request_vpn};
     use std::sync::{
         OnceLock,
         atomic::{AtomicUsize, Ordering::Relaxed},
@@ -565,24 +587,14 @@ mod process {
         };
         if let Ok(device) = tunnel().prepare(profile, routing, options, retry) {
             SELECTED.store(index, Relaxed);
-            if !device {
-                let session = tunnel().session();
-                let started = std::thread::Builder::new()
-                    .name("bydlo-proxy".into())
-                    .spawn(move || {
-                        tunnel().serve_proxy(session, std::thread::sleep);
-                        if tunnel().lost(session) {
-                            let _ = bydlo_platform::android::notify_lost();
-                        }
-                    });
-                if started.is_err() {
-                    tunnel().end(Some(Error::Interface));
-                }
-            } else {
+            let requested = if device {
                 lock(&tunnel().shared).manual = Some(profile.clone());
-                if request_vpn().is_err() {
-                    tunnel().end(Some(Error::Interface));
-                }
+                request_vpn()
+            } else {
+                request_local_proxy()
+            };
+            if requested.is_err() {
+                tunnel().end(Some(Error::Interface));
             }
         }
     }
@@ -631,11 +643,49 @@ mod process {
             .filter(|index| *index != usize::MAX)
     }
 
-    /// The local proxy has no service or notification. Never leave it running without its window.
+    /// Nobody can answer a permission request without the window. A running proxy stays.
     pub fn close_window() {
-        let proxy = lock(&tunnel().shared).proxy;
-        if proxy {
+        if tunnel().unserved_proxy().is_some() {
             disconnect();
+        }
+    }
+
+    /// For `LocalProxyService`: blocks until the proxy has ended. True if it was lost.
+    pub fn run_proxy(show: impl FnMut(ProxyState)) -> bool {
+        const STEP: Duration = Duration::from_millis(200);
+        let Some(session) = tunnel().unserved_proxy() else {
+            return false;
+        };
+        // The service ends soon after a disconnection, also during the pause.
+        let pause = |delay: Duration| {
+            let end = Instant::now() + delay;
+            while Instant::now() < end
+                && tunnel().session() == session
+                && status() == Status::Connecting
+            {
+                std::thread::sleep(STEP.min(delay));
+            }
+        };
+        tunnel().serve_proxy(session, pause, show);
+        tunnel().lost(session)
+    }
+
+    /// Does not block, and never ends a device connection. `failed`: Android did not start the
+    /// service.
+    pub fn stop_proxy(failed: bool) {
+        if !lock(&tunnel().shared).proxy {
+            return;
+        }
+        if !failed {
+            return disconnect();
+        }
+        let end = || end(Some(Error::Interface));
+        if std::thread::Builder::new()
+            .name("bydlo-disconnect".into())
+            .spawn(end)
+            .is_err()
+        {
+            end();
         }
     }
 
@@ -1363,9 +1413,16 @@ mod tests {
                 tunnel.end(None);
                 reconnected
             });
-            tunnel.serve_proxy(tunnel.session(), |delay| {
-                assert_eq!(delay, engines::RECONNECT_DELAY)
-            });
+            let session = tunnel.unserved_proxy().unwrap();
+            let mut shown = Vec::new();
+            tunnel.serve_proxy(
+                session,
+                |delay| assert_eq!(delay, engines::RECONNECT_DELAY),
+                |state| shown.push(state),
+            );
+            use ProxyState::{Connected, Reconnecting};
+            assert_eq!(shown, [Connected, Reconnecting, Connected]);
+            assert_eq!(tunnel.unserved_proxy(), None);
             assert!(user.join().unwrap());
         });
         assert_eq!(library.starts.load(SeqCst), 2);

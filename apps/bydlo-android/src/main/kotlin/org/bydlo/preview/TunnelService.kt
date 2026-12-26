@@ -347,7 +347,7 @@ class TunnelService : VpnService() {
 
         const val CONNECT = "org.bydlo.CONNECT"
         private const val DISCONNECT = "org.bydlo.DISCONNECT"
-        private const val CHANNEL = "vpn"
+        const val CHANNEL = "vpn"
         private const val NOTIFICATION = 1
         private const val LOST_CHANNEL = "vpn-lost"
         private const val LOST = 2
