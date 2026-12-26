@@ -1,10 +1,12 @@
 //! Helper-side orchestration. The helper registers one Backend per platform.
 //! Only Settings may cross IPC. Plans and ownership records stay inside the helper.
 /// Desktop side: start Zapret through the installed helper.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 pub use crate::engines::helper::ZapretSession;
 use crate::safety::{GuardedAction, SafetyError, SafetyPolicy};
-pub use bydlo_core::zapret::{GameFilter, NFT_REMOVE, Nft, Plan, Platform, Settings, Strategy};
+pub use bydlo_core::zapret::{
+    Firewall, GameFilter, NFT_REMOVE, Plan, Platform, Settings, Strategy,
+};
 use thiserror::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -55,7 +57,7 @@ pub trait Backend {
     /// Start the managed executable directly and wait for local readiness.
     fn spawn(&mut self, plan: &Plan) -> Result<(), Self::Failure>;
     /// Atomically create the private table. Never adopt an existing table.
-    fn install_table(&mut self, table: &Nft) -> Result<(), Self::Failure>;
+    fn install_table(&mut self, table: &Firewall) -> Result<(), Self::Failure>;
     fn remove_owned_table(&mut self) -> Result<(), Self::Failure>;
     /// Reap an already exited child or terminate and wait for our own child.
     fn stop_child(&mut self) -> Result<(), Self::Failure>;
@@ -128,7 +130,7 @@ impl<B: Backend> Session<B> {
             self.stop()?;
             return Err(Error::Start);
         }
-        if let Some(table) = &plan.nft {
+        if let Some(table) = &plan.firewall {
             self.stage = Stage::Table;
             if self.backend.install_table(table).is_err() {
                 self.stop()?;
@@ -148,8 +150,11 @@ impl<B: Backend> Session<B> {
                 Stage::Table => {
                     if self.backend.remove_owned_table().is_err() {
                         // Queue rules use bypass. Stop interception even when
-                        // the table has to be retried after the child exits.
-                        if self.backend.stop_child().is_ok() {
+                        // the table has to be retried after the child exits. PF has
+                        // no bypass: without tpws the redirected sites would not open.
+                        if self.backend.platform() != Platform::MacOs
+                            && self.backend.stop_child().is_ok()
+                        {
                             self.stage = Stage::TableOnly;
                         }
                         return Err(Error::Cleanup);

@@ -10,8 +10,8 @@ pub mod files;
 pub mod linux_net;
 #[cfg(any(windows, target_os = "linux"))]
 pub mod linux_tun;
-#[cfg(any(windows, target_os = "linux"))]
-pub mod linux_zapret;
+pub mod mac_pf;
 pub mod network;
 pub mod openvpn;
+pub mod unix_zapret;
 pub mod zapret;

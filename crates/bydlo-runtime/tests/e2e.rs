@@ -1081,14 +1081,45 @@ fn zapret_rules() -> ExitCode {
             exclude: String::new(),
         };
         match settings.plan(Platform::Linux) {
-            Ok(plan) if plan.nft.is_some() => {
-                let rules = plan.nft.map(|nft| nft.create).unwrap_or_default();
+            Ok(plan) if plan.firewall.is_some() => {
+                let rules = plan.firewall.map(|nft| nft.create).unwrap_or_default();
                 print!("{rules}{NFT_REMOVE}");
             }
             _ => return ExitCode::FAILURE,
         }
     }
     ExitCode::SUCCESS
+}
+
+/// `--tpws <strategy> <signal>`: a DPI bypass session of the installed helper (macOS). It lasts
+/// until the workflow, which checks the connections, removes the signal file.
+async fn run_tpws(strategy: Option<OsString>, signal: Option<OsString>) -> Result<(), String> {
+    use bydlo_runtime::zapret::{GameFilter, Settings, Strategy, ZapretSession};
+    let strategy = strategy
+        .as_deref()
+        .and_then(std::ffi::OsStr::to_str)
+        .and_then(Strategy::named)
+        .ok_or("unknown strategy")?;
+    let signal = PathBuf::from(signal.ok_or("no signal file")?);
+    let session = ZapretSession::start(Settings {
+        strategy,
+        game_filter: GameFilter::Off,
+        include: String::new(),
+        exclude: String::new(),
+    })
+    .await
+    .map_err(|e| format!("start: {e}"))?;
+    std::fs::write(&signal, "").map_err(|e| format!("signal: {e}"))?;
+    for _ in 0..900 {
+        if session.is_finished() {
+            return Err("the session ended by itself".into());
+        }
+        if !signal.exists() {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+    }
+    session.stop().await.map_err(|e| format!("stop: {e}"))
 }
 
 fn main() -> ExitCode {
@@ -1102,6 +1133,7 @@ fn main() -> ExitCode {
     }
     let target = first.as_deref() == Some("--device-target".as_ref());
     let setup = first.as_deref() == Some("--helper-setup".as_ref());
+    let tpws = first.as_deref() == Some("--tpws".as_ref());
     if let Err(error) = generate_all() {
         eprintln!("e2e config check failed: {error}");
         return ExitCode::FAILURE;
@@ -1128,6 +1160,8 @@ fn main() -> ExitCode {
     let device = std::env::var("BYDLO_E2E_LEVEL").is_ok_and(|v| v == "2");
     let result = if target {
         runtime.block_on(run_target())
+    } else if tpws {
+        runtime.block_on(run_tpws(args.next(), args.next()))
     } else if device {
         runtime.block_on(run_device(policy))
     } else {

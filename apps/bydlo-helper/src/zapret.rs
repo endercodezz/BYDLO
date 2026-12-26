@@ -1,4 +1,4 @@
-//! Adds a Zapret session to the TUN services. Only one of them runs at a time,
+//! Adds a Zapret session (`tpws` on macOS) to the TUN services. Only one of them runs at a time,
 //! so the reported activity always names the owner of the network changes.
 use crate::dispatch::Services;
 use bydlo_ipc::{Activity, Config, Refusal, TunEngine};
@@ -80,6 +80,15 @@ impl<S: Services, B: Backend> Services for WithZapret<S, B> {
     fn stop_tun(&mut self) -> Result<(), Refusal> {
         self.inner.stop_tun()
     }
+    fn start_proxy(&mut self, port: std::num::NonZeroU16) -> Result<(), Refusal> {
+        if self.zapret.active() {
+            return Err(Refusal::Busy);
+        }
+        self.inner.start_proxy(port)
+    }
+    fn stop_proxy(&mut self) -> Result<(), Refusal> {
+        self.inner.stop_proxy()
+    }
     fn install_driver(&mut self, engine: TunEngine) -> Result<(), Refusal> {
         if self.activity() != Activity::Idle {
             return Err(Refusal::Busy);
@@ -143,7 +152,7 @@ mod tests {
     use crate::dispatch::Unavailable;
     use bydlo_runtime::{
         safety::SafetyPolicy,
-        zapret::{Driver, GameFilter, Nft, Plan, Platform},
+        zapret::{Driver, Firewall, GameFilter, Plan, Platform},
     };
     use std::{cell::RefCell, rc::Rc};
 
@@ -193,7 +202,7 @@ mod tests {
         fn spawn(&mut self, _: &Plan) -> Result<(), ()> {
             self.record("spawn")
         }
-        fn install_table(&mut self, _: &Nft) -> Result<(), ()> {
+        fn install_table(&mut self, _: &Firewall) -> Result<(), ()> {
             self.record("install")
         }
         fn remove_owned_table(&mut self) -> Result<(), ()> {
@@ -301,7 +310,11 @@ mod tests {
             both.start_tun(TunEngine::SingBox, "", &config),
             Err(Refusal::Busy)
         );
+        // On macOS the system proxy is a change of the helper as well.
+        let port = std::num::NonZeroU16::MIN;
+        assert_eq!(both.start_proxy(port), Err(Refusal::Busy));
         both.stop_zapret().unwrap();
+        assert_eq!(both.start_proxy(port), Err(Refusal::Unsupported));
         assert_eq!(both.activity(), Activity::Idle);
         assert_eq!(both.stop_zapret(), Err(Refusal::NotRunning));
         both.start_tun(TunEngine::SingBox, "", &config).unwrap();

@@ -20,7 +20,7 @@ fn every_flowseal_preset_passes_validation() {
             s.game_filter = game;
             let plan = s.plan(Platform::Windows).unwrap();
             assert_eq!(plan.executable(), "winws2.exe");
-            assert!(plan.nft.is_none());
+            assert!(plan.firewall.is_none());
             assert!(plan.args[0].starts_with("--wf-tcp-out=80,443,"));
             assert!(
                 plan.args.iter().all(|a| !a.contains('%')),
@@ -82,6 +82,7 @@ fn strategy_ids_round_trip_and_reject_unknown_names() {
         .strategies()
         .into_iter()
         .chain(Platform::Linux.strategies())
+        .chain(Platform::MacOs.strategies())
     {
         let json = serde_json::to_string(&strategy).unwrap();
         assert_eq!(serde_json::from_str::<Strategy>(&json).unwrap(), strategy);
@@ -110,7 +111,7 @@ fn linux_rules_and_profiles_agree() {
             assert!(matches!(s.plan(Platform::Windows), Err(Error::Platform)));
             let plan = s.plan(Platform::Linux).unwrap();
             assert_eq!(plan.executable(), "nfqws2");
-            let nft = plan.nft.as_ref().unwrap();
+            let nft = plan.firewall.as_ref().unwrap();
             assert!(nft.create.starts_with("create table inet bydlo_zapret\n"));
             assert!(nft.create.contains("meta mark & 0x40000000 != 0 return"));
             assert!(nft.create.contains("tcp dport 80 queue num 21770 bypass\n"));
@@ -151,6 +152,58 @@ fn linux_rules_and_profiles_agree() {
             .unwrap()
             .contains("youtube.com\n")
     );
+}
+
+#[test]
+fn macos_rules_and_arguments_agree() {
+    for strategy in Platform::MacOs.strategies() {
+        let mut s = settings(strategy);
+        // tpws cannot change UDP and does not proxy the ports of games.
+        for game in [GameFilter::Tcp, GameFilter::Udp, GameFilter::All] {
+            s.game_filter = game;
+            assert_eq!(s.plan(Platform::MacOs).unwrap_err(), Error::Platform);
+        }
+        s.game_filter = GameFilter::Off;
+        assert_eq!(s.plan(Platform::Linux).unwrap_err(), Error::Platform);
+        let plan = s.plan(Platform::MacOs).unwrap();
+        assert_eq!(plan.executable(), "tpws");
+        assert!(plan.resources().is_empty());
+        for (file, _) in plan.lists() {
+            assert!(plan.args.iter().any(|a| a.ends_with(file)));
+        }
+        let has = |arg: &str| plan.args.iter().any(|a| a == arg);
+        assert!(has("--user=root") && has("--port=988") && has("--split-pos=1,midsld"));
+        assert_eq!(has("--disorder"), strategy == Strategy::TPWS_DISORDER);
+        assert_eq!(has("--tlsrec=midsld"), strategy == Strategy::TPWS_TLSREC);
+
+        let rules = plan.firewall.unwrap();
+        assert!(rules.remove.is_empty());
+        let lines: Vec<_> = rules.create.lines().collect();
+        assert_eq!(lines.len(), 5);
+        assert!(lines[0].starts_with("table <bydlo_direct> const {"));
+        for line in &lines[1..3] {
+            assert!(line.starts_with("rdr pass on lo0 inet") && line.ends_with(" port 988"));
+        }
+        for line in &lines[3..] {
+            // The connections of tpws itself belong to root and must not return to it.
+            assert!(
+                line.starts_with("pass out route-to (lo0 ") && line.ends_with("user { >root }")
+            );
+        }
+        for line in &lines[1..] {
+            assert!(line.contains(" to !<bydlo_direct> port { 80, 443 }"));
+        }
+    }
+    for bad in [
+        "--socks",
+        "--debug=@log.txt",
+        "--daemon",
+        "--uid=0",
+        "--qnum=1",
+    ] {
+        assert_eq!(check(Platform::MacOs, bad), Err(Error::Template));
+    }
+    assert_eq!(check(Platform::Linux, "--user=root"), Err(Error::Template));
 }
 
 #[test]

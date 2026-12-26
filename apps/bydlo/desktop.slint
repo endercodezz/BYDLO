@@ -548,8 +548,10 @@ export component Desktop inherits Window {
     /// Windows user proxy, or a Linux desktop with a known proxy store (GNOME family, KDE).
     in property <bool> system-proxy-available;
     in property <bool> system-proxy-needs-helper;
-    /// Zapret has a helper backend here: Windows and Linux. zapret2 does not support macOS.
+    /// The helper has a DPI bypass here: Zapret on Windows and Linux, tpws on macOS.
     in property <bool> zap-supported;
+    /// It is tpws, which has other limits and its own name (ADR-0019).
+    in property <bool> zap-tpws;
     in property <bool> mock;
     in property <bool> android;
     callback vpn-settings();
@@ -902,7 +904,9 @@ export component Desktop inherits Window {
         if notice == Notice.own-engine-unsuitable { return @tr("The engine file you chose does not start or has another version. The version must match the one under Components in Settings."); }
         if notice == Notice.elevated { return @tr("BYDLO runs as administrator. Your own engine files and JSON work only without these rights: restart BYDLO as a normal user."); }
         if notice == Notice.custom-rejected { return @tr("This JSON is refused. BYDLO does not allow files, remote lists, TUN, an API, or ports open to the network."); }
+        if notice == Notice.zapret-failed && zap-tpws { return @tr("tpws did not start. Install the helper, turn off device mode and the system proxy."); }
         if notice == Notice.zapret-failed { return @tr("Zapret did not start. Install the helper and turn off device mode."); }
+        if notice == Notice.zapret-stopped && zap-tpws { return @tr("tpws stopped with an error. Check that the helper is running and turn tpws on again."); }
         if notice == Notice.zapret-stopped { return @tr("Zapret stopped with an error. Check that the helper is running and turn Zapret on again."); }
         if notice == Notice.autostart-failed { return @tr("Could not change the login entry."); }
         if notice == Notice.language-switch-failed { return @tr("Could not switch language."); }
@@ -1409,9 +1413,9 @@ export component Desktop inherits Window {
                             spacing: 12px;
                             VerticalLayout {
                                 spacing: 5px;
-                                Text { text: @tr("Zapret"); color: root.ink; font-size: 16px; font-weight: 500; }
+                                Text { text: root.zap-tpws ? "tpws" : @tr("Zapret"); color: root.ink; font-size: 16px; font-weight: 500; }
                                 Text {
-                                    text: root.windows ? @tr("DPI bypass with Flowseal strategies") : @tr("DPI bypass with zapret2");
+                                    text: root.zap-tpws ? @tr("DPI bypass for TCP connections. QUIC and other UDP are not changed.") : root.windows ? @tr("DPI bypass with Flowseal strategies") : @tr("DPI bypass with zapret2");
                                     color: root.muted; wrap: word-wrap; font-size: 13px;
                                 }
                             }
@@ -1431,12 +1435,12 @@ export component Desktop inherits Window {
                                 selected(_) => { root.zap-strategy = self.current-index; }
                             }
                         }
-                        Action {
+                        if !root.zap-tpws : Action {
                             label: root.tools-expanded ? @tr("Hide advanced") : @tr("Advanced");
                             ink: root.muted;
                             activate => { root.tools-expanded = !root.tools-expanded; }
                         }
-                        if root.tools-expanded : HorizontalLayout {
+                        if root.tools-expanded && !root.zap-tpws : HorizontalLayout {
                             height: 40px;
                             Text { text: @tr("Game filter"); color: root.ink; vertical-alignment: center; }
                             ComboBox {
@@ -1448,7 +1452,7 @@ export component Desktop inherits Window {
                             }
                         }
                         Text {
-                            text: @tr("If a site still does not open, stop Zapret and try another strategy.");
+                            text: root.zap-tpws ? @tr("If a site still does not open, stop tpws and try another strategy. Programs that run as root are not covered.") : @tr("If a site still does not open, stop Zapret and try another strategy.");
                             color: root.muted; wrap: word-wrap; font-size: 13px;
                         }
                     }
