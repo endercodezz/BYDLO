@@ -6,6 +6,9 @@
 #
 # BYDLO.app goes to /Applications. The helper, the component archives, licenses and sources go to
 # /Library/Application Support/BYDLO: only root can change it, as the helper requires (ADR-0004).
+#
+# The release file is a ZIP with the package, a guide and a script: macOS blocks the unsigned
+# package itself, so help inside it would come too late (#984).
 set -euo pipefail
 umask 022
 
@@ -64,10 +67,10 @@ cp -R "$here/resources/." "$work/resources/"
 cp "$work/archive/LICENSE" "$work/resources/LICENSE.txt"
 sed -e "s/@HOST@/$host/" "$here/distribution.xml" > "$work/distribution.xml"
 productbuild --distribution "$work/distribution.xml" --package-path "$work/packages" \
-    --resources "$work/resources" "$output/$name.pkg"
+    --resources "$work/resources" "$work/$name.pkg"
 
 # Read the result back without installing it.
-pkgutil --expand-full "$output/$name.pkg" "$work/expanded"
+pkgutil --expand-full "$work/$name.pkg" "$work/expanded"
 payload="$work/expanded/app.pkg/Payload"
 codesign --verify --strict "$payload/Applications/BYDLO.app"
 cmp "$work/archive/components/components.lock.json" \
@@ -79,4 +82,28 @@ if [[ "$name" == *-aarch64 ]]; then
 fi
 test -x "$payload/Library/Application Support/BYDLO/bydlo-helper"
 test -x "$work/expanded/service.pkg/Scripts/postinstall"
-ls -l "$output/$name.pkg"
+
+bundle="$work/BYDLO-$full_version"
+mkdir "$bundle"
+cp "$work/$name.pkg" "$bundle/"
+install -m 644 "$here/guide/START-HERE.html" "$bundle/"
+install -m 755 "$here/guide/open-bydlo.sh" "$bundle/"
+ditto -c -k --norsrc --noextattr --noacl --keepParent "$bundle" "$output/$name.zip"
+
+# Read the ZIP back and try the script on a marked copy. A stub stands in for "open", so the
+# installer never starts.
+mkdir "$work/unpacked" "$work/stub"
+ditto -x -k "$output/$name.zip" "$work/unpacked"
+unpacked="$work/unpacked/BYDLO-$full_version"
+cmp "$work/$name.pkg" "$unpacked/$name.pkg"
+test -f "$unpacked/START-HERE.html"
+xattr -w com.apple.quarantine '0081;00000000;Safari;' "$unpacked/$name.pkg"
+printf '#!/bin/bash\nprintf "%%s" "$1" > "%s"\n' "$work/opened" > "$work/stub/open"
+chmod 755 "$work/stub/open"
+PATH="$work/stub:$PATH" bash "$unpacked/open-bydlo.sh"
+[[ $(cat "$work/opened") == "$name.pkg" ]]
+if xattr -p com.apple.quarantine "$unpacked/$name.pkg" 2>/dev/null; then
+    echo "open-bydlo.sh left the quarantine mark" >&2
+    exit 1
+fi
+ls -l "$output/$name.zip"

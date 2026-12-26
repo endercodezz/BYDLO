@@ -181,7 +181,7 @@ Ruleset ветки `main` требует `Rust (ubuntu-latest)`, `Rust (windows-
 |---|---|
 | Windows x64 | `bydlo-<версия>-windows-x86_64.tar.gz`, `…-setup.exe` |
 | Linux x86_64 | `bydlo-<версия>-linux-x86_64.tar.gz`, `.deb`, `.rpm`, `.pkg.tar.zst`, `.AppImage` |
-| macOS Apple Silicon | `bydlo-<версия>-macos-aarch64.tar.gz`, `.pkg` |
+| macOS Apple Silicon | `bydlo-<версия>-macos-aarch64.tar.gz`, `.zip` с установщиком `.pkg` |
 | Android | `bydlo-<версия>-android-arm64-v8a.apk` |
 
 В архиве — приложение, helper, [движки](COMPONENTS.md) в `components/`, их исходники в `sources/` и лицензии. Распаковка
@@ -238,4 +238,7 @@ Ruleset ветки `main` требует `Rust (ubuntu-latest)`, `Rust (windows-
 - Перед заменой файлов прежняя служба удаляется и возвращает системный прокси. Если это не удалось, установка
   останавливается.
 - Подпись только ad-hoc, её требует Apple Silicon.
+- В релиз идёт `.zip`: `.pkg`, инструкция `START-HERE.html` и скрипт `open-bydlo.sh` из
+  [`scripts/macos/guide`](../scripts/macos/guide). Те же два файла есть в архиве `.tar.gz`. При сборке CI помечает копию
+  `.pkg` карантином и проверяет, что скрипт его снимает; установщик при этом не запускается.
 - Как удалить BYDLO — в [DESKTOP.md](DESKTOP.md#установка-helper-на-macos).

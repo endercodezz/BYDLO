@@ -53,7 +53,7 @@
 | Ключ хранилища секретов | 🧩 Credential Manager | 🧩 Secret Service или файл ключа по явному согласию для нового хранилища | 🧩 Keychain | 🧩 Android Keystore |
 | Все движки платформы в архиве релиза, проверка SHA-256 перед первым запуском ([ADR-0013](adr/0013-bundled-engines.md)) | ✅ | ✅ кроме OpenVPN ⁵ | ✅ | ✅ движки внутри APK |
 | Загрузка движков из сети | ❌ | ❌ | ❌ | ❌ |
-| Установщик | 🧩 Inno Setup, со службой helper | 🧩 .deb, .rpm, Arch, Nix, AppImage ¹² | 🧩 .pkg для Apple Silicon, со службой helper | 🧩 APK с подписью BYDLO |
+| Установщик | 🧩 Inno Setup, со службой helper | 🧩 .deb, .rpm, Arch, Nix, AppImage ¹² | 🧩 .pkg для Apple Silicon, со службой helper и [инструкцией](VERIFY.md#macos-не-удаётся-проверить-разработчика) | 🧩 APK с подписью BYDLO |
 | Привилегированный helper | 🧩 служба Windows | 🧩 только systemd ¹⁰ | 🧩 launchd ² | ❌ не нужен: `VpnService` |
 | Подписка по HTTPS-ссылке, обновление и удаление по кнопке | ✅ | ✅ | ✅ | 🧩 |
 | Автообновление подписок, по умолчанию выключено | ✅ | ✅ | ✅ | 🧩 пока открыто окно |

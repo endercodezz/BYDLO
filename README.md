@@ -62,7 +62,7 @@ BYDLO — бесплатный клиент с открытым исходным
 | Arch Linux | `bydlo-<версия>-linux-x86_64.pkg.tar.zst` |
 | Другие дистрибутивы Linux | `bydlo-<версия>-linux-x86_64.AppImage` |
 | NixOS | `nix run github:endercodezz/BYDLO` · [модуль](docs/NIXOS.md) |
-| macOS, Apple Silicon | `bydlo-<версия>-macos-aarch64.pkg` |
+| macOS, Apple Silicon | `bydlo-<версия>-macos-aarch64.zip`, внутри `.pkg` и инструкция |
 | Android 8.0 и новее, arm64 | `bydlo-<версия>-android-arm64-v8a.apk` |
 
 На компьютере для режима «Всё устройство», WireGuard, AmneziaWG, OpenVPN и Zapret нужна служба BYDLO Helper,
@@ -71,7 +71,8 @@ BYDLO — бесплатный клиент с открытым исходным
 [модуль](docs/NIXOS.md#модуль-nixos).
 
 У сборок для Windows и macOS нет подписи разработчика, поэтому система предупредит о неизвестном издателе.
-Как проверить файл и открыть приложение — в [VERIFY.md](docs/VERIFY.md).
+Как проверить файл и открыть приложение — в [VERIFY.md](docs/VERIFY.md). Для macOS инструкция и скрипт лежат
+в скачанном файле.
 
 ## Сборка из исходников
 

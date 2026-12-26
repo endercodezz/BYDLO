@@ -62,7 +62,7 @@ these files, plus archives for manual extraction on desktop.
 | Arch Linux | `bydlo-<version>-linux-x86_64.pkg.tar.zst` |
 | Other Linux distributions | `bydlo-<version>-linux-x86_64.AppImage` |
 | NixOS | `nix run github:endercodezz/BYDLO` · [module](docs/NIXOS.md) (in Russian) |
-| macOS, Apple Silicon | `bydlo-<version>-macos-aarch64.pkg` |
+| macOS, Apple Silicon | `bydlo-<version>-macos-aarch64.zip` with the `.pkg` and a guide |
 | Android 8.0 and later, arm64 | `bydlo-<version>-android-arm64-v8a.apk` |
 
 On a computer, Whole device mode, WireGuard, AmneziaWG, OpenVPN and Zapret require the BYDLO Helper service, and so does
@@ -72,6 +72,7 @@ a [module](docs/NIXOS.md#модуль-nixos) (both guides are in Russian).
 
 The Windows and macOS builds have no developer signature, so the system will warn you about an unknown publisher.
 [VERIFY.md](docs/VERIFY.md) (in Russian) explains how to check a file and open the app.
+The macOS download includes a guide in English and a script.
 
 ## Building from source
 
