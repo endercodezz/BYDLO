@@ -304,7 +304,7 @@ mod tests {
     use super::*;
     use bydlo_runtime::safety::SafetyPolicy;
     use std::{
-        net::{SocketAddr, TcpStream, UdpSocket},
+        net::{SocketAddr, TcpListener, TcpStream, UdpSocket},
         path::PathBuf,
         time::Duration,
     };
@@ -349,10 +349,25 @@ mod tests {
     fn tcp(address: SocketAddr) -> io::Result<()> {
         TcpStream::connect_timeout(&address, Duration::from_secs(10)).map(drop)
     }
+    /// A real query: Windows drops a blocked datagram and may still report it as sent.
     fn udp(address: SocketAddr) -> io::Result<()> {
+        // Id 7, recursion desired, one question: example.org, type A, class IN.
+        const QUERY: &[u8] = b"\0\x07\x01\0\0\x01\0\0\0\0\0\0\x07example\x03org\0\0\x01\0\x01";
         let socket = UdpSocket::bind("0.0.0.0:0")?;
-        socket.connect(address)?;
-        socket.send(b"bydlo").map(drop)
+        socket.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let mut answer = [0; 512];
+        let mut result = Err(io::ErrorKind::TimedOut.into());
+        // One lost datagram is not a block.
+        for _ in 0..2 {
+            result = socket
+                .send_to(QUERY, address)
+                .and_then(|_| socket.recv_from(&mut answer))
+                .map(drop);
+            if result.is_ok() {
+                break;
+            }
+        }
+        result
     }
 
     /// The real filter. Only `e2e.yml` runs it, on a disposable runner: other programs of the
@@ -363,7 +378,9 @@ mod tests {
         SafetyPolicy::ci_e2e(|name| std::env::var_os(name)).expect("only in the e2e workflow");
         let server = IpAddr::from([1, 1, 1, 1]);
         let dns = SocketAddr::new(server, DNS_PORT);
-        let local = SocketAddr::from(([127, 0, 0, 1], DNS_PORT));
+        // Another address than 127.0.0.1, where a resolver of the runner may listen.
+        let resolver = TcpListener::bind(("127.0.0.53", DNS_PORT)).unwrap();
+        let local = resolver.local_addr().unwrap();
         let uplink = system_route(server).unwrap().unwrap().interface;
         let own = std::env::current_exe().unwrap();
         let other = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
@@ -375,8 +392,9 @@ mod tests {
         open().expect("the runner reaches a public DNS server");
         {
             let _guard = Guard::new(absent, &other, &[IpAddr::from([0xfd00; 8])]).unwrap();
-            assert!(tcp(dns).is_err() && udp(dns).is_err());
-            udp(local).expect("a local resolver");
+            assert!(tcp(dns).is_err(), "TCP is open");
+            assert!(udp(dns).is_err(), "UDP is open");
+            tcp(local).expect("a local resolver");
             tcp(SocketAddr::new(server, 443)).expect("other ports");
         }
         open().expect("the rules end with the session");
