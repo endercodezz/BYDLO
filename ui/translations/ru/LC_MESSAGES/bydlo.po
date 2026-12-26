@@ -332,6 +332,10 @@ msgid "All domains"
 msgstr "Все домены"
 
 msgctxt "RouteSummary"
+msgid "By profile"
+msgstr "По профилю"
+
+msgctxt "RouteSummary"
 msgid "Reconnect"
 msgstr "Автопереподключение"
 

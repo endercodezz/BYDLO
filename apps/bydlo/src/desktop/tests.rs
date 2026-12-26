@@ -451,6 +451,100 @@ fn missing_excluded_apps_are_shown(ui: &Desktop) {
     ui.set_android(false);
 }
 
+/// #1069: the routing line names only the exclusions that the selected profile applies.
+fn routing_names_only_applied_rules(ui: &Desktop) {
+    // The routing line in Russian and English, indexed as the cases below expect.
+    const LINES: [(&str, &str); 5] = [
+        ("Все домены", "All domains"),
+        ("Кроме .ru, .su, .рф", "Except .ru, .su, .рф"),
+        ("Кроме .ru, .su, .рф и своего списка", "Except .ru, .su, .рф and my list"),
+        ("Кроме своего списка", "Except my list"),
+        ("По профилю", "By profile"),
+    ];
+    const ALL: usize = 0;
+    const EXCEPT_RU: usize = 1;
+    const EXCEPT_RU_LIST: usize = 2;
+    const LIST: usize = 3;
+    const PROFILE: usize = 4;
+    // Protocol, Android, whole device, .ru exclusion, domains, apps, and the line shown.
+    let cases = [
+        ("SOCKS", false, false, false, "", "", ALL),
+        ("SOCKS", false, false, true, "", "", EXCEPT_RU),
+        ("SOCKS", false, false, true, "bank.example", "", EXCEPT_RU_LIST),
+        ("AmneziaWG", false, false, false, "", "", PROFILE),
+        ("AmneziaWG", false, false, true, "bank.example", "org.example.app", PROFILE),
+        ("OpenVPN", false, false, true, "bank.example", "", PROFILE),
+        ("SOCKS", true, false, false, "", "org.example.app", ALL),
+        ("SOCKS", true, true, false, "", "org.example.app", LIST),
+        ("OpenVPN", true, true, true, "bank.example", "", EXCEPT_RU_LIST),
+        ("OpenVPN", true, true, false, "", "", ALL),
+        ("AmneziaWG", true, true, false, "", "", PROFILE),
+        ("AmneziaWG", true, true, true, "bank.example", "", PROFILE),
+        ("AmneziaWG", true, true, true, "bank.example", "org.example.app", LIST),
+    ];
+    let profile = |protocol: &str| -> slint::ModelRc<ProfileRow> {
+        Rc::new(slint::VecModel::from(vec![ProfileRow {
+            name: "P".into(),
+            protocol: protocol.into(),
+        }]))
+        .into()
+    };
+    let saved = (
+        ui.get_android(),
+        ui.get_device_mode(),
+        ui.get_device_mode_available(),
+        ui.get_except_ru(),
+        ui.get_net_domains(),
+        ui.get_net_apps(),
+        ui.get_profiles(),
+        ui.get_selected(),
+    );
+    show_whole_page(ui);
+    ui.set_phase(Phase::Idle);
+    ui.set_device_mode_available(true);
+    for language in [Language::Ru, Language::En] {
+        ui.invoke_select_language(language);
+        for (protocol, android, device, except, domains, apps, line) in cases {
+            ui.set_android(android);
+            ui.set_device_mode(device);
+            ui.set_except_ru(except);
+            ui.set_net_domains(domains.into());
+            ui.set_net_apps(apps.into());
+            ui.set_profiles(profile(protocol));
+            ui.set_selected(0);
+            // Narrow puts the line in the footer, wide in the page: both must agree.
+            for width in [820., 380.] {
+                ui.window().set_size(slint::LogicalSize::new(width, 4000.));
+                slint::platform::update_timers_and_animations();
+                for (index, text) in LINES.iter().enumerate() {
+                    let label = if language == Language::Ru {
+                        text.0
+                    } else {
+                        text.1
+                    };
+                    assert_eq!(
+                        shows(ui, label),
+                        index == line,
+                        "{protocol}, Android {android}, whole device {device}, \
+                         .ru {except}, domains “{domains}”, apps “{apps}”, {width} px"
+                    );
+                }
+            }
+        }
+    }
+    let (android, device, available, except, domains, apps, profiles, selected) = saved;
+    ui.invoke_select_language(Language::Ru);
+    ui.set_android(android);
+    ui.set_device_mode(device);
+    ui.set_device_mode_available(available);
+    ui.set_except_ru(except);
+    ui.set_net_domains(domains);
+    ui.set_net_apps(apps);
+    ui.set_profiles(profiles);
+    ui.set_selected(selected);
+    show_whole_page(ui);
+}
+
 /// #931: a screen reader names every field and list, on every page and sheet.
 fn fields_and_lists_are_named(ui: &Desktop) {
     use i_slint_backend_testing::{AccessibleRole, ElementQuery};
@@ -1077,6 +1171,7 @@ fn mock_desktop_session() {
     fields_and_lists_are_named(&ui);
     dialogs_keep_the_keyboard(&ui);
     missing_excluded_apps_are_shown(&ui);
+    routing_names_only_applied_rules(&ui);
     controls::every_control_answers();
     // The language belongs to the process, and those windows were English.
     ui.invoke_select_language(Language::Ru);
