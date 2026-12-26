@@ -1,7 +1,7 @@
 //! Windows device sessions use one disposable, randomly named adapter per job.
 //! Never change the configuration of an existing interface or kill a stored PID.
 //! OpenVPN sessions use the dedicated adapter created by the explicit driver setup.
-use crate::windows_awg::WindowsAwg;
+use crate::windows_awg::{Uplink, WindowsAwg};
 use crate::windows_openvpn;
 use bydlo_core::{
     generate::{self, Prefix},
@@ -121,6 +121,8 @@ struct Running {
     session: u64,
     kind: Kind,
     child: Box<dyn ChildWrapper>,
+    /// The interface Xray is bound to. sing-box and OpenVPN follow the system themselves.
+    uplink: Option<Uplink>,
     control: Option<std::net::TcpStream>,
     /// Ends when OpenVPN starts to reconnect (#901).
     monitor: Option<std::thread::JoinHandle<()>>,
@@ -232,7 +234,7 @@ fn replace_device(os: &mut impl Device, expected: &Adapter, desired: &Adapter) -
 impl Platform for Windows {
     fn alive(&self) -> bool {
         if self.awg.os.running() {
-            return self.awg.alive();
+            return self.awg.alive() && !self.awg.os.network_changed();
         }
         use std::os::windows::io::AsRawHandle;
         use windows_sys::Win32::{
@@ -250,6 +252,7 @@ impl Platform for Windows {
         let connected = job.monitor.as_ref().is_none_or(|m| !m.is_finished());
         running
             && connected
+            && !job.uplink.as_ref().is_some_and(Uplink::changed)
             && match job.kind {
                 Kind::OpenVpn if job.full_openvpn => {
                     crate::windows_awg::check_openvpn_routes(windows_openvpn::ADAPTER).is_ok()
@@ -417,6 +420,7 @@ impl Windows {
                 session: desired.session,
                 kind: Kind::OpenVpn,
                 child,
+                uplink: None,
                 control: Some(control),
                 monitor: Some(monitor),
                 _files: files,
@@ -442,6 +446,9 @@ impl Device for Windows {
         routes: &[Prefix],
         dns: &[std::net::IpAddr],
     ) -> io::Result<()> {
+        // Only Xray sessions come here. Its sockets name the interface and not the gateway.
+        let job = self.running.as_mut().ok_or(io::ErrorKind::NotFound)?;
+        job.uplink = Uplink::current(true, false);
         WindowsAwg::configure_adapter(name, addresses, routes, dns, None)
     }
     fn stop(&mut self, expected: &Adapter) -> io::Result<()> {
@@ -520,6 +527,7 @@ impl Device for Windows {
             session,
             kind,
             child,
+            uplink: None,
             control: None,
             monitor: None,
             _files: files,
