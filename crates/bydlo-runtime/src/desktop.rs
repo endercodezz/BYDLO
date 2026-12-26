@@ -68,15 +68,75 @@ pub fn set_autostart(policy: SafetyPolicy, enabled: bool) -> std::io::Result<()>
     let entry = login_entry(policy)?;
     if enabled {
         entry.enable(&LaunchCommand {
-            program: match appimage() {
-                Some(image) => image,
-                None => std::env::current_exe()?,
-            },
+            program: login_program()?,
             args: Vec::new(),
         })
     } else {
         entry.disable()
     }
+}
+
+/// Point the login entry at this copy of the application: an update can move the file.
+/// Never turns autostart on.
+pub fn refresh_autostart(policy: SafetyPolicy) -> std::io::Result<bool> {
+    use bydlo_platform::autostart::Autostart;
+    let entry = login_entry(policy)?;
+    let program = login_program()?;
+    // macOS runs an application that was not moved from Downloads at a random path.
+    if program
+        .components()
+        .any(|c| c.as_os_str() == "AppTranslocation")
+    {
+        return Ok(false);
+    }
+    entry.refresh(&program)
+}
+
+fn login_program() -> std::io::Result<std::path::PathBuf> {
+    if let Some(image) = appimage() {
+        return Ok(image);
+    }
+    let exe = std::env::current_exe()?;
+    if !cfg!(target_os = "linux") {
+        return Ok(exe);
+    }
+    let mut links = vec![std::path::PathBuf::from("/run/current-system/sw/bin/bydlo")];
+    if let Some(user) = std::env::var_os("USER") {
+        let profiles = Path::new("/etc/profiles/per-user");
+        links.push(profiles.join(user).join("bin/bydlo"));
+    }
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        links.push(home.join(".nix-profile/bin/bydlo"));
+        links.push(home.join(".local/state/nix/profile/bin/bydlo"));
+    }
+    Ok(outside_store(exe, Path::new("/nix/store"), &links))
+}
+
+/// A path in the Nix store names one build and disappears with garbage collection. Prefer the
+/// link of the profile that has this build, then of any profile with BYDLO.
+fn outside_store(
+    exe: std::path::PathBuf,
+    store: &Path,
+    links: &[std::path::PathBuf],
+) -> std::path::PathBuf {
+    let Ok(inside) = exe.strip_prefix(store) else {
+        return exe;
+    };
+    let build = store.join(
+        inside
+            .components()
+            .next()
+            .map_or("".as_ref(), |c| c.as_os_str()),
+    );
+    let found: Vec<_> = links
+        .iter()
+        .filter_map(|link| Some((link, link.canonicalize().ok()?)))
+        .collect();
+    found
+        .iter()
+        .find(|(_, target)| target.starts_with(&build))
+        .or(found.first())
+        .map_or(exe, |(link, _)| (*link).clone())
 }
 
 use bydlo_core::{
@@ -275,6 +335,34 @@ mod tests {
         );
         assert_eq!(appimage_file(image, mount, outside), None);
         assert_eq!(appimage_file("bydlo.AppImage".into(), mount, &inside), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn login_entry_avoids_the_nix_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let store = root.join("store");
+        let build = |name: &str| {
+            let exe = store.join(name).join("libexec/bydlo/bydlo");
+            std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            std::fs::write(&exe, "").unwrap();
+            exe
+        };
+        let (old, new) = (build("aaa-bydlo-1"), build("bbb-bydlo-2"));
+        let (system, user) = (root.join("system"), root.join("user"));
+        let links = [root.join("missing"), system.clone(), user.clone()];
+        let pick = |exe: &std::path::PathBuf| outside_store(exe.clone(), &store, &links);
+
+        assert_eq!(pick(&new), new);
+        std::os::unix::fs::symlink(&old, &system).unwrap();
+        std::os::unix::fs::symlink(&new, &user).unwrap();
+        assert_eq!(pick(&old), system);
+        assert_eq!(pick(&new), user);
+        // `nix run` of another build: the installed one starts at login.
+        assert_eq!(pick(&build("ccc-bydlo-3")), system);
+        let other = root.join("opt/bydlo");
+        assert_eq!(pick(&other), other);
     }
 
     #[test]

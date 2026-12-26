@@ -306,6 +306,7 @@ fn mock_desktop_session() {
     let policy = SafetyPolicy::from_sources(|_| None, ["--mock"]);
     let ui = Desktop::new().unwrap();
     assert!(!ui.get_autostart_available());
+    assert!(desktop::refresh_autostart(policy).is_err());
     assert_eq!(
         desktop::autostart_enabled(policy).unwrap_err().kind(),
         std::io::ErrorKind::PermissionDenied

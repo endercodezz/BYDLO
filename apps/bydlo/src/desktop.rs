@@ -119,6 +119,10 @@ pub(super) fn run(policy: SafetyPolicy) -> Result<(), Box<dyn std::error::Error>
     if let Ok(enabled) = desktop::autostart_enabled(policy) {
         ui.set_autostart(enabled);
         ui.set_autostart_available(true);
+        if enabled {
+            // Best effort: the old entry keeps working while its file exists.
+            let _ = desktop::refresh_autostart(policy);
+        }
         let weak = ui.as_weak();
         ui.on_set_login(move |value| {
             let Some(ui) = weak.upgrade() else { return };
