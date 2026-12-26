@@ -78,6 +78,7 @@ class MainActivity : NativeActivity() {
     fun unwrapVaultKey(wrapped: ByteArray): ByteArray = VaultKeystore.unwrap(wrapped)
 
     // Called on the network worker, after the Rust client validates and journals the URL.
+    // Returns the HTTP status in two bytes and the body of a successful answer.
     @Suppress("unused")
     fun httpsGet(request: ByteArray): ByteArray {
         val limit = java.nio.ByteBuffer.wrap(request).int
@@ -92,8 +93,10 @@ class MainActivity : NativeActivity() {
             connection.connectTimeout = 60_000
             connection.readTimeout = 60_000
             connection.setRequestProperty("User-Agent", "BYDLO")
-            check(connection.responseCode in 200..299)
-            return connection.inputStream.use { bounded(it, limit) }
+            val status = connection.responseCode
+            val header = byteArrayOf((status shr 8).toByte(), status.toByte())
+            if (status !in 200..299) return header
+            return header + connection.inputStream.use { bounded(it, limit) }
         } finally {
             connection.disconnect()
         }

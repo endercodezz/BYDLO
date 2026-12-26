@@ -5,7 +5,7 @@ use super::{
 use crate::{
     IMPORT_BYTES,
     import::{ImportReport, Parsed, parse_text},
-    network::{Client, Purpose, Transport, Trigger},
+    network::{Client, Purpose, RequestError, Transport, Trigger},
     storage::{Loaded, Settings, Store, StoreError, writer_lock},
     vault::Vault,
 };
@@ -42,8 +42,14 @@ impl Change {
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("invalid subscription or download failed")]
+    #[error("invalid or taken name, or not an HTTPS address")]
     Invalid,
+    #[error("no connection to the server")]
+    Offline,
+    #[error("the server answered with HTTP {0}")]
+    Status(u16),
+    #[error("the answer has no supported servers")]
+    NoServers,
     #[error(transparent)]
     Storage(#[from] ProfileError),
 }
@@ -56,6 +62,17 @@ pub struct Changed {
     pub index: usize,
     /// What the downloaded list had besides the saved servers.
     pub report: ImportReport,
+}
+
+impl From<RequestError> for Error {
+    fn from(error: RequestError) -> Self {
+        match error {
+            RequestError::InvalidUrl | RequestError::Disabled => Self::Invalid,
+            RequestError::Failed => Self::Offline,
+            RequestError::Status(code) => Self::Status(code),
+            RequestError::TooLarge => Self::NoServers,
+        }
+    }
 }
 
 impl Profiles {
@@ -140,16 +157,18 @@ impl Profiles {
             {
                 return Err(Error::Invalid);
             }
-            let bytes = client
-                .ok_or(Error::Invalid)?
-                .request(trigger, &snapshot.settings, url.expose(), IMPORT_BYTES)
-                .map_err(|_| Error::Invalid)?;
+            let bytes = client.ok_or(Error::Offline)?.request(
+                trigger,
+                &snapshot.settings,
+                url.expose(),
+                IMPORT_BYTES,
+            )?;
             if bytes.expose().len() > IMPORT_BYTES {
-                return Err(Error::Invalid);
+                return Err(Error::NoServers);
             }
-            let text = std::str::from_utf8(bytes.expose()).map_err(|_| Error::Invalid)?;
+            let text = std::str::from_utf8(bytes.expose()).map_err(|_| Error::NoServers)?;
             let Ok(Parsed::Ready(data)) = parse_text(text, None) else {
-                return Err(Error::Invalid);
+                return Err(Error::NoServers);
             };
             // Desktop JSON is an explicit local import, never a subscription revision.
             // A list without one usable server is an error and keeps the saved revision.
@@ -159,7 +178,7 @@ impl Profiles {
                     .iter()
                     .any(|p| matches!(p.profile.protocol, Protocol::Custom { .. }))
             {
-                return Err(Error::Invalid);
+                return Err(Error::NoServers);
             }
             report = ImportReport::of(&data);
             // Every full Clash configuration has other sections.
@@ -388,7 +407,7 @@ impl Profiles {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{import::parse_subscription, network::RequestError};
+    use crate::import::parse_subscription;
     use bydlo_platform::KeyringUnavailable;
     use std::{cell::RefCell, fs};
 
@@ -839,8 +858,36 @@ proxies:
             let Err(error) = result else {
                 panic!("unexpected replacement");
             };
+            match body {
+                None => assert!(matches!(error, Error::Offline)),
+                Some(_) => assert!(matches!(error, Error::NoServers)),
+            }
             assert!(!format!("{error} {error:?}").contains(TOKEN));
             assert_eq!(files(), before);
         }
+        struct Refused(u16);
+        impl Transport for Refused {
+            fn get(&mut self, _: &url::Url, _: usize) -> Result<Vec<u8>, RequestError> {
+                Err(match self.0 {
+                    0 => RequestError::TooLarge,
+                    code => RequestError::Status(code),
+                })
+            }
+        }
+        for code in [0, 302, 404, 503] {
+            let mut client = Client::new(Refused(code));
+            let result = saved.change_with(&store, &keys, Some(&mut client), Change::Refresh(0));
+            match result.err().unwrap() {
+                Error::NoServers => assert_eq!(code, 0),
+                Error::Status(status) => assert_eq!(status, code),
+                error => panic!("{error}"),
+            }
+            assert_eq!(files(), before);
+        }
+        // A taken name is found before any request.
+        let mut client = Client::new(Fake(Some(MANUAL)));
+        let result = saved.change_with(&store, &keys, Some(&mut client), Change::add("A", URL));
+        assert!(matches!(result, Err(Error::Invalid)));
+        assert!(client.journal().is_empty());
     }
 }

@@ -1200,8 +1200,24 @@ msgid "Subscriptions updated."
 msgstr "Подписки обновлены."
 
 msgctxt "Desktop"
-msgid "Check the subscription name, HTTPS URL and server list. No changes were saved."
-msgstr "Проверьте название подписки, HTTPS-ссылку и список серверов. Изменения не сохранены."
+msgid "Check the subscription: the address starts with https://, and no other subscription has this name."
+msgstr "Проверьте подписку: адрес начинается с https://, а название не занято другой подпиской."
+
+msgctxt "Desktop"
+msgid "Could not reach the subscription server. Check the connection and the address, then try again."
+msgstr "Не удалось связаться с сервером подписки. Проверьте сеть и адрес и повторите попытку."
+
+msgctxt "Desktop"
+msgid "The subscription address redirects (HTTP {}). Get the final address from your provider."
+msgstr "Адрес подписки перенаправляет на другой (HTTP {}). Запросите у владельца подписки конечный адрес."
+
+msgctxt "Desktop"
+msgid "The subscription server refused the request (HTTP {}). Try again later or ask your provider."
+msgstr "Сервер подписки отклонил запрос (HTTP {}). Повторите позже или обратитесь к владельцу подписки."
+
+msgctxt "Desktop"
+msgid "The subscription has no servers that BYDLO supports."
+msgstr "В подписке нет серверов, которые поддерживает BYDLO."
 
 msgctxt "Desktop"
 msgid "WireGuard, AmneziaWG and OpenVPN always use the VPN interface. In proxy mode, configure apps to use {}."

@@ -25,17 +25,20 @@ pub use jni_keystore::{
 pub(crate) use jni_keystore::{call, files_directory};
 
 /// Android supplies the TLS trust store. Only the runtime network client calls this transport.
+/// Returns the HTTP status and at most `limit + 1` bytes of a successful answer.
 #[cfg(target_os = "android")]
-pub fn https_get(address: &str, limit: usize) -> io::Result<Vec<u8>> {
+pub fn https_get(address: &str, limit: usize) -> io::Result<(u16, Vec<u8>)> {
     let size = i32::try_from(limit).map_err(io::Error::other)?;
     let mut request = size.to_be_bytes().to_vec();
     request.extend_from_slice(address.as_bytes());
-    let bytes = call(jni::jni_str!("httpsGet"), &request)
+    let mut bytes = call(jni::jni_str!("httpsGet"), &request)
         .map_err(|_| io::Error::other("HTTPS request failed"))?;
-    if bytes.len() > limit {
-        return Err(io::Error::other("response too large"));
-    }
-    Ok(bytes)
+    let status = match bytes.first_chunk() {
+        Some(status) => u16::from_be_bytes(*status),
+        None => return Err(io::ErrorKind::UnexpectedEof.into()),
+    };
+    bytes.drain(..2);
+    Ok((status, bytes))
 }
 
 /// Name of the wrapped vault key in the files directory.

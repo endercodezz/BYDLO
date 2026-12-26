@@ -46,8 +46,13 @@ pub enum RequestError {
     Disabled,
     #[error("expected an HTTPS URL without user information")]
     InvalidUrl,
+    /// No connection, or an unusable answer where nothing else tells why.
     #[error("request failed")]
     Failed,
+    #[error("the server answered with HTTP {0}")]
+    Status(u16),
+    #[error("the answer is too large")]
+    TooLarge,
 }
 pub trait Transport {
     fn get(&mut self, url: &Url, limit: usize) -> Result<Vec<u8>, RequestError>;
@@ -191,7 +196,9 @@ impl Client<Https> {
 impl Transport for Https {
     #[cfg(target_os = "android")]
     fn get(&mut self, url: &Url, limit: usize) -> Result<Vec<u8>, RequestError> {
-        bydlo_platform::android::https_get(url.as_str(), limit).map_err(|_| RequestError::Failed)
+        let (status, body) = bydlo_platform::android::https_get(url.as_str(), limit)
+            .map_err(|_| RequestError::Failed)?;
+        checked(status, body, limit)
     }
 
     #[cfg(not(target_os = "android"))]
@@ -203,13 +210,28 @@ impl Transport for Https {
             .timeout(Duration::from_secs(60))
             .send()
             .map_err(|_| RequestError::Failed)?;
-        if !response.status().is_success() {
-            return Err(RequestError::Failed);
-        }
-        read_body(response, limit)
+        let status = response.status();
+        // The body of an error is of no use.
+        let body = if status.is_success() {
+            read_body(response, limit)?
+        } else {
+            Vec::new()
+        };
+        checked(status.as_u16(), body, limit)
     }
 }
 
+fn checked(status: u16, body: Vec<u8>, limit: usize) -> Result<Vec<u8>, RequestError> {
+    if !(200..300).contains(&status) {
+        return Err(RequestError::Status(status));
+    }
+    if body.len() > limit {
+        return Err(RequestError::TooLarge);
+    }
+    Ok(body)
+}
+
+/// At most one byte more than `limit`.
 #[cfg(not(target_os = "android"))]
 fn read_body(response: impl Read, limit: usize) -> Result<Vec<u8>, RequestError> {
     // Read one extra byte to reject oversized bodies even without Content-Length.
@@ -218,9 +240,6 @@ fn read_body(response: impl Read, limit: usize) -> Result<Vec<u8>, RequestError>
         .take((limit as u64).saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|_| RequestError::Failed)?;
-    if bytes.len() > limit {
-        return Err(RequestError::Failed);
-    }
     Ok(bytes)
 }
 
@@ -243,7 +262,16 @@ mod tests {
         let body = vec![0; LIMIT];
         assert_eq!(read_body(body.as_slice(), LIMIT).unwrap(), body);
         let mut stream = std::io::repeat(0).take(4 * LIMIT as u64);
-        assert_eq!(read_body(&mut stream, LIMIT), Err(RequestError::Failed));
+        let excess = read_body(&mut stream, LIMIT).unwrap();
         assert_eq!(stream.limit(), 3 * LIMIT as u64 - 1);
+        assert_eq!(checked(200, excess, LIMIT), Err(RequestError::TooLarge));
+        assert_eq!(checked(204, Vec::new(), LIMIT), Ok(Vec::new()));
+        // Redirects are not followed.
+        for status in [302, 404, 503] {
+            assert_eq!(
+                checked(status, vec![0; 9], 1),
+                Err(RequestError::Status(status))
+            );
+        }
     }
 }

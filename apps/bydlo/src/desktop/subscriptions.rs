@@ -69,6 +69,22 @@ impl Drop for Reservation {
     }
 }
 
+impl Desktop {
+    /// Never shows the address: it may contain a token.
+    pub(super) fn subscription_error(&self, error: Error) -> Notice {
+        match error {
+            Error::Invalid => Notice::SubscriptionFailed,
+            Error::Offline => Notice::SubscriptionOffline,
+            Error::Status(code) => {
+                self.set_subscription_status(code.into());
+                Notice::SubscriptionStatus
+            }
+            Error::NoServers => Notice::SubscriptionEmpty,
+            Error::Storage(error) => profile_error(error),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Subscriptions {
     pub(super) store: Arc<Store>,
@@ -119,6 +135,8 @@ impl Subscriptions {
                         ui.show_profiles(&changed.profiles, changed.index);
                         replace(changed.profiles);
                         if chosen {
+                            // An error keeps the dialog open with the typed name and address.
+                            ui.set_subscriptions_open(false);
                             ui.invoke_profile_selected(ui.get_selected());
                         }
                         if changed.report.incomplete() {
@@ -127,8 +145,8 @@ impl Subscriptions {
                             Notice::SubscriptionSaved
                         }
                     }
-                    Some(Err(Error::Storage(error))) => profile_error(error),
-                    _ => Notice::SubscriptionFailed,
+                    Some(Err(error)) => ui.subscription_error(error),
+                    None => Notice::ProfileStorageFailed,
                 };
                 // A session may have failed during the download.
                 if !ui.get_connection_error() && ui.get_notice() != Notice::PreferencesSaveFailed {
@@ -138,7 +156,7 @@ impl Subscriptions {
         );
         if !started {
             ui.set_loading(false);
-            ui.set_notice(Notice::SubscriptionFailed);
+            ui.set_notice(Notice::ProfileStorageFailed);
         }
     }
 
