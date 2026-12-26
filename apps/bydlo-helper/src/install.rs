@@ -259,7 +259,11 @@ pub(crate) fn install(exe: &Path, owner: &Owner) -> io::Result<()> {
         )
         .map_err(io::Error::other)?;
     // Only configure the service just created by this installation.
-    if let Err(error) = service.update_failure_actions(crash_recovery()) {
+    // Without the flag Windows ignores a stop that the service reported with an error code.
+    if let Err(error) = service
+        .update_failure_actions(crash_recovery())
+        .and_then(|()| service.set_failure_actions_on_non_crash_failures(true))
+    {
         service.delete().map_err(io::Error::other)?;
         return Err(io::Error::other(error));
     }

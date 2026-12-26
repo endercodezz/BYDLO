@@ -473,3 +473,106 @@ fn own_exclusions_go_directly_in_both_engines() {
     assert_eq!(render(Engine::SingBox, proxy).err(), Some(Error::Option));
     assert_eq!(render(Engine::Xray, Mode::Tun).err(), Some(Error::Option));
 }
+
+#[test]
+fn websocket_ignores_the_alpn_list() {
+    let id = "12345678-1234-4123-8123-123456789abc";
+    for auth in [format!("vless://{id}"), "trojan://sample".into()] {
+        for engine in [Engine::SingBox, Engine::Xray] {
+            let config = |query: &str| {
+                let link = format!("{auth}@example.org:443?security=tls{query}");
+                generate(engine, &parse_link(&link).unwrap(), Mode::Tun, Routing::All).unwrap()
+            };
+            let plain = config("&type=ws");
+            for alpn in ["h2%2Chttp%2F1.1", "h2", "http%2F1.1"] {
+                let ws = config(&format!("&type=ws&alpn={alpn}"));
+                assert!(ws.expose() == plain.expose(), "{alpn}");
+            }
+            // Other transports still offer what the link says.
+            let tcp = config("&type=tcp&alpn=h2%2Chttp%2F1.1");
+            let doc: serde_json::Value = serde_json::from_str(tcp.expose()).unwrap();
+            let out = &doc["outbounds"][0];
+            let tls = match engine {
+                Engine::SingBox => &out["tls"],
+                Engine::Xray => &out["streamSettings"]["tlsSettings"],
+            };
+            assert_eq!(tls["alpn"], serde_json::json!(["h2", "http/1.1"]));
+        }
+    }
+}
+
+#[test]
+fn vision_reaches_each_engine_under_a_name_it_knows() {
+    let prefix = "vless://12345678-1234-4123-8123-123456789abc@example.org:443?security=tls";
+    let flow = |engine, value: &str| {
+        let input = parse_link(&format!("{prefix}&flow={value}")).unwrap();
+        let config = generate(engine, &input, Mode::Tun, Routing::All)?;
+        let doc: serde_json::Value = serde_json::from_str(config.expose()).unwrap();
+        let out = &doc["outbounds"][0];
+        let user = match engine {
+            Engine::SingBox => out,
+            Engine::Xray => &out["settings"]["vnext"][0]["users"][0],
+        };
+        Ok::<_, Error>(user.get("flow").cloned())
+    };
+    let vision = "xtls-rprx-vision";
+    let udp443 = "xtls-rprx-vision-udp443";
+    for (engine, value, expected) in [
+        (Engine::SingBox, vision, vision),
+        (Engine::SingBox, udp443, vision),
+        (Engine::Xray, vision, vision),
+        (Engine::Xray, udp443, udp443),
+    ] {
+        assert_eq!(flow(engine, value), Ok(Some(expected.into())));
+    }
+    for engine in [Engine::SingBox, Engine::Xray] {
+        assert_eq!(flow(engine, ""), Ok(None));
+        for old in ["xtls-rprx-direct", "xtls-rprx-origin", "Vision"] {
+            assert_eq!(flow(engine, old), Err(Error::Option));
+        }
+    }
+}
+
+#[test]
+fn options_that_say_nothing_are_ignored() {
+    let id = "12345678-1234-4123-8123-123456789abc";
+    let vless = format!("vless://{id}@example.org:443?");
+    let tuic = format!("tuic://{id}:sample@example.org:443?");
+    let trojan = "trojan://sample@example.org:443?".to_owned();
+    let hy2 = "hy2://sample@example.org:443?".to_owned();
+    let config =
+        |engine, link: &str| generate(engine, &parse_link(link).unwrap(), Mode::Tun, Routing::All);
+    for (base, same) in [
+        (
+            format!("{vless}security=tls"),
+            "type=&sid=&spx=&flow=&encryption=&serviceName=&mode=&host=&headerType=",
+        ),
+        (format!("{vless}security=tls"), "allowInsecure=false&sni="),
+        (
+            format!("{vless}security=reality&pbk=sample"),
+            "sid=&spx=&flow=&alpn=",
+        ),
+        (format!("{trojan}type=ws"), "security=&headerType=none"),
+        (trojan, "insecure=&host=&flow="),
+        (tuic, "allow_insecure=0&disable_sni=false&alpn="),
+        (hy2, "insecure=0&sni=&alpn="),
+    ] {
+        let explicit = format!("{base}&{same}");
+        let expected = config(Engine::SingBox, &base).unwrap();
+        let actual = config(Engine::SingBox, &explicit).unwrap();
+        assert!(actual.expose() == expected.expose(), "{same}");
+    }
+    for bad in [
+        "allowInsecure=true",
+        "allow_insecure=1",
+        "disable_sni=1",
+        "sid=ab",
+        "mode=gun",
+    ] {
+        let link = format!("{vless}security=tls&{bad}");
+        assert!(matches!(config(Engine::SingBox, &link), Err(Error::Option)));
+    }
+    // An empty value never turns off the TLS of an `https` proxy.
+    let https = parse_link("https://example.org:443?security=").unwrap();
+    assert_eq!(https.profile.security.as_deref(), Some("tls"));
+}

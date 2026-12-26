@@ -40,16 +40,56 @@ fn networks(s: &str) -> Option<Vec<String>> {
     s.split(',')
         .map(|net| {
             let net = net.trim();
-            let (ip, bits) = net.split_once('/')?;
+            let (ip, bits) = net.split_once('/').unwrap_or((net, ""));
             let max = if ip.parse::<IpAddr>().ok()?.is_ipv4() {
                 32
             } else {
                 128
             };
+            // Like `wg`: an address without a prefix is that one address.
+            if ip == net {
+                return Some(format!("{ip}/{max}"));
+            }
             (bits.parse::<u8>().ok()? <= max).then(|| net.to_owned())
         })
         .collect()
 }
+/// The usual spelling of a field name: `wg` ignores its case.
+fn field(name: &str) -> &str {
+    const NAMES: &[&str] = &[
+        "PrivateKey",
+        "Address",
+        "DNS",
+        "MTU",
+        "PublicKey",
+        "PresharedKey",
+        "Endpoint",
+        "AllowedIPs",
+        "PersistentKeepalive",
+        "Jc",
+        "Jmin",
+        "Jmax",
+        "S1",
+        "S2",
+        "S3",
+        "S4",
+        "H1",
+        "H2",
+        "H3",
+        "H4",
+        "I1",
+        "I2",
+        "I3",
+        "I4",
+        "I5",
+    ];
+    NAMES
+        .iter()
+        .find(|known| known.eq_ignore_ascii_case(name))
+        .copied()
+        .unwrap_or(name)
+}
+
 /// `n` or a range `a-b`, as AmneziaWG 2.0 allows for the message headers.
 fn header(s: &str) -> Option<String> {
     let number = |s: &str| s.trim().parse::<u32>().ok();
@@ -147,6 +187,7 @@ fn peer(mut fields: Fields<'_>) -> Option<Peer> {
         None => None,
     };
     let keepalive = match fields.remove("PersistentKeepalive") {
+        Some(v) if v.eq_ignore_ascii_case("off") => None,
         Some(v) => Some(v.parse().ok()?),
         None => None,
     };
@@ -173,11 +214,11 @@ pub fn wireguard(input: &str) -> Result<WireGuard, Invalid> {
         let line = line.split_once('#').map_or(line, |(s, _)| s).trim();
         match line {
             "" => continue,
-            "[Interface]" if !started => {
+            _ if !started && line.eq_ignore_ascii_case("[Interface]") => {
                 started = true;
                 continue;
             }
-            "[Peer]" if started => {
+            _ if started && line.eq_ignore_ascii_case("[Peer]") => {
                 if let Some(fields) = current.replace(Fields::new()) {
                     peers.push(peer(fields).ok_or(err)?)
                 }
@@ -189,14 +230,11 @@ pub fn wireguard(input: &str) -> Result<WireGuard, Invalid> {
         let Some((k, v)) = line.split_once('=') else {
             return Err(err);
         };
+        let k = field(k.trim());
         // The AmneziaVPN app writes unused signature packets as empty values.
-        let optional = current.is_none() && matches!(k.trim(), "I1" | "I2" | "I3" | "I4" | "I5");
+        let optional = current.is_none() && matches!(k, "I1" | "I2" | "I3" | "I4" | "I5");
         if (v.trim().is_empty() && !optional)
-            || !insert(
-                current.as_mut().unwrap_or(&mut interface),
-                k.trim(),
-                v.trim(),
-            )
+            || !insert(current.as_mut().unwrap_or(&mut interface), k, v.trim())
         {
             return Err(err);
         }

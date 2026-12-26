@@ -86,7 +86,7 @@ pub fn parse_text(text: &str, name: Option<String>) -> Result<Parsed, Error> {
     if config.lines().any(|line| {
         line.split('#')
             .next()
-            .is_some_and(|s| s.trim() == "[Interface]")
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("[Interface]"))
     }) {
         return amneziawg_import(config, name)
             .map(Parsed::Ready)

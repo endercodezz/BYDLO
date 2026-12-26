@@ -59,11 +59,19 @@ impl Profiles {
         let mut key = Zeroizing::new([0u8; 32]);
         getrandom::fill(&mut *key).map_err(|_| crate::vault::VaultError::Random)?;
         let file = OwnerKeyFile(store.directory().join(NAME));
-        file.save(&*key)
-            .map_err(|_| crate::vault::VaultError::Keyring)?;
         state.settings.linux_key_file = true;
-        store.save_locked(&state)?;
-        Ok(())
+        let saved = file
+            .save(&*key)
+            .map_err(|_| crate::vault::VaultError::Keyring.into())
+            .and_then(|()| store.save_locked(&state).map_err(ProfileError::from));
+        // A key that no settings refer to would refuse every later attempt. Keep it when the
+        // new settings may have reached the disk: they are useless without the key.
+        if saved.is_err()
+            && matches!(store.load_locked(), Ok(Loaded::Current(s)) if !s.settings.linux_key_file)
+        {
+            let _ = std::fs::remove_file(&file.0);
+        }
+        saved
     }
 }
 
@@ -122,6 +130,28 @@ mod tests {
         assert!(!path.exists());
         symlink(&original, &path).unwrap();
         assert!(Profiles::load_with(&store, Locked).is_err());
+    }
+
+    #[test]
+    fn a_failed_save_leaves_no_key_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::at(dir.path().into());
+        store
+            .save_desktop(crate::storage::Settings {
+                tray: true,
+                ..Default::default()
+            })
+            .unwrap();
+        // The previous settings cannot be backed up, so the new ones are not written.
+        let backup = dir.path().join("state.bak");
+        fs::remove_file(&backup).unwrap();
+        fs::create_dir(&backup).unwrap();
+        assert!(Profiles::enable_key_file(&store).is_err());
+        assert!(!dir.path().join(NAME).exists());
+        assert!(!store.settings().unwrap().linux_key_file);
+        fs::remove_dir(&backup).unwrap();
+        Profiles::enable_key_file(&store).unwrap();
+        assert!(dir.path().join(NAME).exists());
     }
 
     #[test]

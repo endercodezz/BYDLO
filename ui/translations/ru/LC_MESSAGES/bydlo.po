@@ -204,6 +204,10 @@ msgid "Zapret did not start. Install the helper and turn off device mode."
 msgstr "Zapret не запустился. Установите helper и выключите режим устройства."
 
 msgctxt "Desktop"
+msgid "Zapret stopped with an error. Check that the helper is running and turn Zapret on again."
+msgstr "Zapret остановился с ошибкой. Проверьте, что helper работает, и включите Zapret снова."
+
+msgctxt "Desktop"
 msgid "Clipboard"
 msgstr "Буфер обмена"
 
@@ -1560,8 +1564,8 @@ msgid "Save proxy settings"
 msgstr "Сохранить настройки прокси"
 
 msgctxt "Desktop"
-msgid "Could not download the CF domain list. The proxy works without it and will try again in an hour."
-msgstr "Не удалось загрузить список CF-доменов. Прокси работает без него и повторит попытку через час."
+msgid "Could not download the CF domain list. The proxy works without it and will try again."
+msgstr "Не удалось загрузить список CF-доменов. Прокси работает без него и повторит попытку."
 
 msgctxt "Desktop"
 msgid "Enter a private IPv4 address of this device, for example 192.168.1.20."

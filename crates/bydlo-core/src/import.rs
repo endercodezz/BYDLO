@@ -70,6 +70,16 @@ pub(crate) fn decode(s: &str) -> Result<String> {
     Ok(value.into_owned())
 }
 
+/// The name has no effect on the connection, so a stray `%` stays as written.
+fn label(s: &str) -> String {
+    percent_decode_str(s)
+        .decode_utf8()
+        .unwrap_or(s.into())
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
 fn uuid(s: &str) -> Result<Secret<UserId>> {
     s.parse().map(Secret::new).map_err(|_| E::Credentials)
 }
@@ -146,12 +156,12 @@ fn vmess(body: &str) -> Result<ImportedProfile> {
         .and_then(|n| u16::try_from(n).ok())
         .and_then(NonZeroU16::new)
         .ok_or(E::Endpoint)?;
-    let alter_id = if fields.contains_key("aid") {
-        number("aid")
+    let alter_id = match fields.get("aid") {
+        None => 0,
+        Some(Value::String(text)) if text.is_empty() => 0,
+        Some(_) => number("aid")
             .and_then(|n| u32::try_from(n).ok())
-            .ok_or(E::Json)?
-    } else {
-        0
+            .ok_or(E::Json)?,
     };
     let profile = Profile {
         name: string("ps").map(str::to_owned),
@@ -292,7 +302,7 @@ pub fn parse_link(input: &str) -> Result<ImportedProfile> {
         "vmess" => {
             let mut result = vmess(body)?;
             if let Some(name) = name {
-                result.profile.name = Some(decode(name)?)
+                result.profile.name = Some(label(name))
             }
             return Ok(result);
         }
@@ -329,7 +339,7 @@ pub fn parse_link(input: &str) -> Result<ImportedProfile> {
     };
     let port = port.and_then(NonZeroU16::new).ok_or(E::Endpoint)?;
     let mut profile = Profile {
-        name: name.map(decode).transpose()?,
+        name: name.map(label),
         host: host(url.host_str().ok_or(E::Endpoint)?)?,
         port,
         protocol,
@@ -347,6 +357,7 @@ pub fn parse_link(input: &str) -> Result<ImportedProfile> {
         }
         let value = decode(v)?;
         match key.as_str() {
+            "type" | "security" | "sni" if value.is_empty() => (),
             "type" => profile.transport = Some(value),
             "security" if scheme == "https" && value != "tls" => return Err(E::Link),
             "security" => profile.security = Some(value),

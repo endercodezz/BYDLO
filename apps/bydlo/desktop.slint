@@ -75,6 +75,7 @@ export enum Notice {
     invalid-login,
     helper-required,
     zapret-failed,
+    zapret-stopped,
     language-switch-failed,
     autostart-failed,
     theme-exported,
@@ -905,6 +906,7 @@ export component Desktop inherits Window {
         if notice == Notice.custom-rejected { return @tr("This JSON is refused. BYDLO does not allow files, remote lists, TUN, an API, or ports open to the network."); }
         if notice == Notice.custom-desktop { return @tr("Your own JSON works only in the desktop app."); }
         if notice == Notice.zapret-failed { return @tr("Zapret did not start. Install the helper and turn off device mode."); }
+        if notice == Notice.zapret-stopped { return @tr("Zapret stopped with an error. Check that the helper is running and turn Zapret on again."); }
         if notice == Notice.autostart-failed { return @tr("Could not change the login entry."); }
         if notice == Notice.language-switch-failed { return @tr("Could not switch language."); }
         if notice == Notice.theme-exported { return @tr("Theme saved."); }
@@ -1285,7 +1287,7 @@ export component Desktop inherits Window {
                         color: root.muted; wrap: word-wrap;
                     }
                     if root.tg-domains-failed : Text {
-                        text: @tr("Could not download the CF domain list. The proxy works without it and will try again in an hour.");
+                        text: @tr("Could not download the CF domain list. The proxy works without it and will try again.");
                         color: root.muted; wrap: word-wrap;
                     }
                     if !root.mock && !root.safe : Action {

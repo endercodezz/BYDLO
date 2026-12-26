@@ -390,3 +390,33 @@ fn socks_and_hysteria_links_of_other_clients_are_accepted_and_shared() {
         assert!(parse_link(&bad).is_err(), "{bad}");
     }
 }
+
+#[test]
+fn a_name_never_refuses_a_link() -> Result<(), E> {
+    let vmess = STANDARD.encode(format!(
+        r#"{{"id":"{ID}","add":"example.org","port":443,"aid":""}}"#
+    ));
+    for body in [
+        "trojan://pw@example.org:443".to_owned(),
+        format!("vmess://{vmess}"),
+    ] {
+        for (raw, name) in [
+            ("50% off", "50% off"),
+            ("100%25%20free%", "100% free%"),
+            ("%zz%41", "%zzA"),
+            ("%ff", "%ff"),
+            ("a%0Ab%00", "ab"),
+        ] {
+            let profile = parse_link(&format!("{body}#{raw}"))?.profile;
+            assert_eq!(profile.name.as_deref(), Some(name));
+        }
+    }
+    // Everything that describes the connection stays strict.
+    for bad in [
+        "trojan://p%w@example.org:443",
+        "trojan://pw@example.org:443?sni=%ff",
+    ] {
+        assert!(matches!(parse_link(bad), Err(E::Encoding)), "{bad}");
+    }
+    Ok(())
+}
