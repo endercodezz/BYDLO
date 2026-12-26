@@ -37,6 +37,20 @@ extern "system" fn Java_org_bydlo_preview_Native_windowVisible<'l>(
     VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Set while Android replaces the window, see `Native.kt`.
+#[cfg(target_os = "android")]
+static REPLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(target_os = "android")]
+#[allow(unsafe_code, non_snake_case)]
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_bydlo_preview_Native_windowReplaced<'l>(
+    _env: jni::EnvUnowned<'l>,
+    _this: jni::objects::JObject<'l>,
+) {
+    REPLACED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn window_visible() -> bool {
     #[cfg(target_os = "android")]
     {
@@ -199,6 +213,8 @@ fn simulate(ui: &Desktop) {
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 fn android_main(app: slint::android::AndroidApp) {
+    // Android opens a replacement only after the old window has finished.
+    REPLACED.store(false, std::sync::atomic::Ordering::Relaxed);
     // Storage and the secret store report their own errors when opened.
     let activity = bydlo_runtime::init_android(&app).ok();
     let ready = activity.is_some();
@@ -245,8 +261,11 @@ fn android_main(app: slint::android::AndroidApp) {
         );
         let _ = ui.run();
         journal.stop();
-        bydlo_runtime::vpn::close_window();
-        bydlo_runtime::tg_ws::service::close_window();
+        // The next window follows the connections of this one.
+        if !REPLACED.load(std::sync::atomic::Ordering::Relaxed) {
+            bydlo_runtime::vpn::close_window();
+            bydlo_runtime::tg_ws::service::close_window();
+        }
         if let Some(settings) = settings {
             settings.finish(&ui);
         }

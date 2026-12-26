@@ -59,6 +59,8 @@ class MainActivity : NativeActivity() {
         results.close()
         // Android may recreate the window while the save dialog is open: keep the file for it.
         if (isFinishing) saving = null
+        // super.onDestroy waits for the Rust code of this window.
+        if (isChangingConfigurations) Native.windowReplaced()
         super.onDestroy()
     }
 
