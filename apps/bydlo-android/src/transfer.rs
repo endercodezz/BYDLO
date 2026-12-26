@@ -4,6 +4,7 @@
 use super::{
     generated::{Desktop, Notice, Phase},
     import::Importer,
+    polls::{self, Hidden},
     shared::profile_error,
 };
 use bydlo_runtime::{
@@ -162,7 +163,7 @@ pub(crate) fn bind(
     store: Arc<Store>,
     profiles: Rc<RefCell<Profiles>>,
     documents: Rc<dyn Documents>,
-) -> slint::Timer {
+) -> polls::Polling {
     ui.set_transfer_available(true);
     ui.set_share_available(true);
     let pending = Rc::new(RefCell::new(Pending::default()));
@@ -353,31 +354,26 @@ pub(crate) fn bind(
     });
 
     let weak = ui.as_weak();
-    let timer = slint::Timer::default();
-    timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(500),
-        move || {
-            if !super::window_visible() {
-                return;
-            }
-            let Some(ui) = weak.upgrade() else { return };
-            // Poll one document at a time. A save acknowledgement must still
-            // reach the sheet while the export is marked busy.
-            if pending.borrow().exporting.is_none()
-                && (ui.get_loading()
-                    || ui.get_transfer_busy()
-                    || ui.get_transfer_step() != 0
-                    || ui.get_login_open())
-            {
-                return;
-            }
-            if let Some(event) = documents.take() {
-                handle(&ui, &pending, &importer, event);
-            }
-        },
-    );
-    timer
+    // A document of a hidden window waits in `MainActivity`.
+    polls::start(Duration::from_millis(500), move |visible| {
+        let Some(ui) = weak.upgrade().filter(|_| visible) else {
+            return Hidden::Stop;
+        };
+        // Poll one document at a time. A save acknowledgement must still
+        // reach the sheet while the export is marked busy.
+        if pending.borrow().exporting.is_none()
+            && (ui.get_loading()
+                || ui.get_transfer_busy()
+                || ui.get_transfer_step() != 0
+                || ui.get_login_open())
+        {
+            return Hidden::Stop;
+        }
+        if let Some(event) = documents.take() {
+            handle(&ui, &pending, &importer, event);
+        }
+        Hidden::Stop
+    })
 }
 
 fn handle(ui: &Desktop, pending: &RefCell<Pending>, importer: &Importer, event: Event) {

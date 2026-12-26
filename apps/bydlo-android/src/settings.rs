@@ -1,6 +1,7 @@
 //! Saved settings. Slint has no change event for all of them, so a timer compares.
 use super::{
     generated::{Desktop, Notice},
+    polls::{self, Hidden, Polling},
     shared::Preferences,
 };
 use bydlo_runtime::storage::Store;
@@ -9,7 +10,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 pub(crate) struct Saver {
     writer: Rc<RefCell<Preferences>>,
-    timer: slint::Timer,
+    polling: Polling,
 }
 
 /// Show the saved settings and keep later changes.
@@ -25,27 +26,26 @@ pub(crate) fn bind(ui: &Desktop, store: Arc<Store>) -> Saver {
     };
     let writer = Rc::new(RefCell::new(Preferences::new(store, shown)));
     let save = writer.clone();
-    let timer = slint::Timer::default();
     let weak = ui.as_weak();
-    let visible = std::cell::Cell::new(true);
-    timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_secs(1),
-        move || {
-            let shown = super::window_visible();
-            if (visible.replace(shown) || shown || save.borrow().pending())
-                && let Some(ui) = weak.upgrade()
-            {
-                save.borrow_mut().poll(&ui);
-            }
-        },
-    );
-    Saver { writer, timer }
+    // The last look at a hidden window finds a change made just before.
+    let polling = polls::start(Duration::from_secs(1), move |_| {
+        let Some(ui) = weak.upgrade() else {
+            return Hidden::Stop;
+        };
+        let mut save = save.borrow_mut();
+        save.poll(&ui);
+        if save.pending() {
+            Hidden::Continue
+        } else {
+            Hidden::Stop
+        }
+    });
+    Saver { writer, polling }
 }
 
 impl Saver {
     pub(crate) fn finish(self, ui: &Desktop) {
-        self.timer.stop();
+        drop(self.polling);
         let _ = self.writer.borrow_mut().finish(ui);
     }
 }

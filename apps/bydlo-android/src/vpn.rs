@@ -1,5 +1,8 @@
 //! The connect button outside Mock Mode, and the native methods of `Native.kt`.
-use super::generated::{Desktop, Notice, Phase};
+use super::{
+    generated::{Desktop, Notice, Phase},
+    polls::{self, Hidden, Polling},
+};
 use bydlo_runtime::{
     Routing, engines,
     profiles::Profiles,
@@ -25,8 +28,8 @@ fn managed() -> bool {
 }
 
 /// Wire the connect button to the VPN connection of this process. It may already be running
-/// from an earlier window. Returns the timer that follows it; keep it as long as the window.
-pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> slint::Timer {
+/// from an earlier window. Returns what follows it; keep it as long as the window.
+pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> Polling {
     if let Some(index) = vpn::active().and_then(|index| i32::try_from(index).ok()) {
         ui.set_selected(index);
     }
@@ -107,20 +110,15 @@ pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> sli
     });
 
     let weak = ui.as_weak();
-    let timer = slint::Timer::default();
-    timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(250),
-        move || {
-            if !super::window_visible() {
-                packages.forget();
-            } else if let Some(ui) = weak.upgrade() {
-                refresh(&ui);
-                packages.poll(&ui);
-            }
-        },
-    );
-    timer
+    polls::start(Duration::from_millis(250), move |visible| {
+        if !visible {
+            packages.forget();
+        } else if let Some(ui) = weak.upgrade() {
+            refresh(&ui);
+            packages.poll(&ui);
+        }
+        Hidden::Stop
+    })
 }
 
 /// Watches for excluded apps that are not on the device (#942). A typo would silently send
