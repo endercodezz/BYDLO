@@ -9,7 +9,7 @@ fn mixed_mihomo_list() {
     let result=clash(r#"
 mixed-port: 7890
 proxies:
-  - {name: "Frankfurt", type: ss, server: edge.example.org, port: 8388, cipher: aes-256-gcm, password: sample, udp: true, plugin: obfs}
+  - {name: "Frankfurt", type: ss, server: edge.example.org, port: 8388, cipher: aes-256-gcm, password: sample, udp: true, unknown: true}
   - type: vless
     server: edge.example.net
     port: 443
@@ -297,4 +297,30 @@ fn clash_ports_are_whole_numbers_in_range() {
     assert_eq!(ports, [1, 65535, 1, 65535]);
     let skipped: Vec<_> = (5..5 + bad.len()).map(Warning::Skipped).collect();
     assert_eq!(list.warnings, skipped);
+}
+
+#[test]
+fn clash_shadowsocks_with_a_plugin_is_skipped() {
+    let entry = |rest: &str| {
+        format!(
+            "  - {{type: ss, server: a.example.org, port: 8388, cipher: aes-256-gcm, password: sample{rest}}}\n"
+        )
+    };
+    let text: String = [
+        ", plugin: obfs, plugin-opts: {mode: tls, host: private.example}",
+        ", plugin: 5",
+        ", plugin: [obfs]",
+        ", plugin: true",
+        "",
+        ", plugin: \"\"",
+        ", plugin: null, plugin-opts: {mode: tls}",
+        ", plugin-opts: {mode: tls}",
+    ]
+    .map(entry)
+    .concat();
+    let list = clash(&format!("proxies:\n{text}")).unwrap();
+    assert_eq!(list.profiles.len(), 4);
+    let mut warnings: Vec<_> = (1..=4).map(Warning::Skipped).collect();
+    warnings.push(Warning::Options(8));
+    assert_eq!(list.warnings, warnings);
 }

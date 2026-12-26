@@ -222,6 +222,8 @@ fn proxy(p: &Value) -> Option<(ImportedProfile, bool)> {
             };
             (protocol, Credentials::Uuid(Secret::new(id)))
         }
+        // Without its plugin (obfs, v2ray-plugin) the server would never answer.
+        "ss" if text("plugin").is_some() => return None,
         "ss" | "trojan" | "hysteria2" | "hy2" => {
             let protocol = match ty.as_str() {
                 "ss" => Protocol::Shadowsocks {
@@ -244,6 +246,14 @@ fn proxy(p: &Value) -> Option<(ImportedProfile, bool)> {
         ),
         _ => return None,
     };
+    if ty == "ss" {
+        match fields.remove("plugin") {
+            None => (),
+            // Options of a plugin that is switched off.
+            Some(Value::Null | Value::String(_)) => drop(fields.remove("plugin-opts")),
+            Some(_) => return None,
+        }
+    }
     let port = number(fields.remove("port")?)?
         .try_into()
         .ok()
