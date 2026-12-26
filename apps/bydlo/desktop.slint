@@ -92,6 +92,7 @@ export enum Notice {
     server-silent,
     tls-failed,
     adapter-failed,
+    network-conflict,
     version-mismatch,
     helper-installed,
     helper-removed,
@@ -651,7 +652,7 @@ export component Desktop inherits Window {
         || notice == Notice.port-busy
         || notice == Notice.own-engine-missing || notice == Notice.own-engine-unsuitable || notice == Notice.elevated
         || notice == Notice.strict-reverse-path
-        || notice == Notice.login-refused || notice == Notice.server-silent || notice == Notice.tls-failed || notice == Notice.adapter-failed
+        || notice == Notice.login-refused || notice == Notice.server-silent || notice == Notice.tls-failed || notice == Notice.adapter-failed || notice == Notice.network-conflict
         || notice == Notice.version-mismatch;
     private property <bool> informational: notice == Notice.subscription-saved || notice == Notice.network-saved || notice == Notice.import-report || notice == Notice.entries-skipped
         || notice == Notice.report-copied || notice == Notice.link-copied || notice == Notice.telegram-saved || notice == Notice.telegram-changed
@@ -916,6 +917,7 @@ export component Desktop inherits Window {
         if notice == Notice.server-silent { return @tr("The server does not answer. Check the internet connection or choose another profile."); }
         if notice == Notice.tls-failed { return @tr("No secure connection to the server. Check the device clock, then get a new profile: its certificate or keys may have expired."); }
         if notice == Notice.adapter-failed { return @tr("The VPN network interface could not be created. Close other VPN apps and try again."); }
+        if notice == Notice.network-conflict { return @tr("Disconnected: another program keeps changing the routes or DNS. Turn off its network control or use Proxy mode."); }
         if notice == Notice.dns-unchanged { return @tr("Connected, but the system DNS is unchanged: another program manages /etc/resolv.conf. DNS queries may bypass the VPN."); }
         if notice == Notice.version-mismatch { return @tr("The helper or a component does not match this BYDLO version. Reinstall BYDLO and the helper."); }
         return "";

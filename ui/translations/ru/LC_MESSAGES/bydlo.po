@@ -1610,3 +1610,7 @@ msgstr "Не удалось установить защищённое соеди
 msgctxt "Desktop"
 msgid "The VPN network interface could not be created. Close other VPN apps and try again."
 msgstr "Не удалось создать сетевой интерфейс VPN. Закройте другие VPN-приложения и попробуйте снова."
+
+msgctxt "Desktop"
+msgid "Disconnected: another program keeps changing the routes or DNS. Turn off its network control or use Proxy mode."
+msgstr "VPN отключён: другая программа меняет маршруты или DNS. Отключите в ней управление сетью или выберите режим «Прокси»."

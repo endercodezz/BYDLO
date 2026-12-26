@@ -73,8 +73,63 @@ pub(super) fn open(policy: SafetyPolicy) -> io::Result<Network<Linux<Host>>> {
     Network::open(state, Linux::new(host, policy), policy).map_err(io::Error::other)
 }
 
+/// Notices changes without waking up: the kernel queues its events, and they are read only
+/// when the app asks for the state of the session.
+struct Watch {
+    events: Socket,
+    resolv_conf: Cell<Option<Stamp>>,
+}
+/// Device, inode, time and size: another file or another content.
+type Stamp = (u64, u64, i64, i64, u64);
+impl Watch {
+    fn open() -> io::Result<Self> {
+        // RTNLGRP_IPV4_IFADDR, IPV4_ROUTE, IPV4_RULE, IPV6_IFADDR, IPV6_ROUTE and IPV6_RULE.
+        const GROUPS: [u32; 6] = [5, 7, 8, 9, 11, 19];
+        let mut events = Socket::new(NETLINK_ROUTE)?;
+        events.bind_auto()?;
+        for group in GROUPS {
+            events.add_membership(group)?;
+        }
+        events.set_non_blocking(true)?;
+        Ok(Self {
+            events,
+            resolv_conf: Cell::new(None),
+        })
+    }
+    fn stamp() -> Option<Stamp> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = Path::new(RESOLV_CONF).symlink_metadata().ok()?;
+        Some((
+            meta.dev(),
+            meta.ino(),
+            meta.mtime(),
+            meta.mtime_nsec(),
+            meta.size(),
+        ))
+    }
+    fn disturbed(&self) -> bool {
+        let stamp = Self::stamp();
+        let mut disturbed = self.resolv_conf.replace(stamp) != stamp;
+        let mut buffer = [0; 8192];
+        // The content does not matter: a full check follows. The rest of a long queue is
+        // left for the next call. An overflow (ENOBUFS) also means changes.
+        for _ in 0..256 {
+            match self.events.recv(&mut &mut buffer[..], 0) {
+                Ok(_) => disturbed = true,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(_) => {
+                    disturbed = true;
+                    break;
+                }
+            }
+        }
+        disturbed
+    }
+}
+
 struct Running {
     link: String,
+    watch: Watch,
     child: Mutex<Child>,
     _files: tempfile::TempDir,
     control: Option<std::thread::JoinHandle<()>>,
@@ -213,6 +268,9 @@ impl Launcher for Host {
                 .as_ref()
                 .is_some_and(std::thread::JoinHandle::is_finished))
     }
+    fn disturbed(&self) -> bool {
+        self.running.as_ref().is_some_and(|r| r.watch.disturbed())
+    }
     fn kill(&mut self) -> io::Result<()> {
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;
         let Some(running) = &self.running else {
@@ -317,6 +375,7 @@ impl Host {
         config: Option<Secret<String>>,
     ) -> io::Result<rustix::process::Pid> {
         ensure_process_allows(GuardedAction::StartEngine)?;
+        let watch = Watch::open()?;
         let mut child = cmd
             .env_clear()
             .stdin(if config.is_some() {
@@ -333,6 +392,7 @@ impl Host {
         // Publish the child before any fallible handshake so rollback can always reap it.
         self.running = Some(Running {
             link: link.to_owned(),
+            watch,
             child: Mutex::new(child),
             _files: files,
             control: None,

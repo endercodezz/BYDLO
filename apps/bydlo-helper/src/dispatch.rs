@@ -8,8 +8,13 @@ use bydlo_runtime::{
 
 /// Privileged operations. Every method runs only after the safety policy allowed it.
 pub trait Services {
-    fn alive(&self) -> bool {
+    /// Whether the session still works. May put back what another program changed.
+    fn alive(&mut self) -> bool {
         true
+    }
+    /// Why the last session ended by itself, once.
+    fn ended(&mut self) -> Option<Refusal> {
+        None
     }
     fn activity(&self) -> Activity;
     /// The running device mode left the system DNS as it was.
@@ -127,7 +132,14 @@ impl Connection {
         }
         if matches!(request, Request::Status {}) {
             if (self.owns_tun || self.owns_zapret) && !services.alive() {
+                let reason = services.ended();
                 self.disconnect(services);
+                // A failed rollback is more important than the reason.
+                if let Some(reason) = reason
+                    && services.activity() == Activity::Idle
+                {
+                    return refused(reason);
+                }
             }
             return (
                 Response::Status {
