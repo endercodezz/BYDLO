@@ -168,6 +168,20 @@ pub fn device_dns(checked: &Secret<String>) -> Result<Ipv4Addr> {
         .ok_or(Error::Schema)
 }
 
+/// IPv6 is turned off in this system, so the engine could not set an IPv6 address on its TUN
+/// and would not start. Takes a document that this module checked.
+pub fn without_ipv6(checked: &Secret<String>) -> Result<Secret<String>> {
+    let mut doc: Value = serde_json::from_str(checked.expose()).map_err(|_| Error::Schema)?;
+    // The TUN of Xray has no addresses: the helper sets them.
+    if let Some(addresses) = doc["inbounds"][0]
+        .get_mut("address")
+        .and_then(Value::as_array_mut)
+    {
+        addresses.retain(|a| a.as_str().is_some_and(|a| !a.contains(':')));
+    }
+    Ok(Secret::new(doc.to_string()))
+}
+
 /// A random session id, never a caller-selected interface or route.
 pub fn windows_tun(input: &str, session: u64) -> Result<Secret<String>> {
     let (mut doc, dns) = rebuild(Engine::SingBox, input)?;
@@ -491,6 +505,32 @@ mod tests {
                 assert!(windows_tun(&bad.to_string(), 1).is_err());
             }
         }
+    }
+
+    #[test]
+    fn ipv6_can_be_left_out_of_the_tun() {
+        let link = "https://user:fake-secret@example.org:443";
+        let sing = sample(Engine::SingBox, link, Routing::EXCEPT_RUSSIAN);
+        for checked in [
+            linux_tun(Engine::SingBox, sing.expose(), "bydlo1", 1).unwrap(),
+            windows_tun(sing.expose(), 1).unwrap(),
+        ] {
+            let mut full: Value = serde_json::from_str(checked.expose()).unwrap();
+            assert_eq!(
+                full["inbounds"][0]["address"],
+                json!(["172.19.0.1/30", "fdfe:dcba:9876::1/126"])
+            );
+            full["inbounds"][0]["address"] = json!(["172.19.0.1/30"]);
+            let ipv4 = without_ipv6(&checked).unwrap();
+            let ipv4: Value = serde_json::from_str(ipv4.expose()).unwrap();
+            assert_eq!(ipv4, full);
+        }
+        let xray = sample(Engine::Xray, link, Routing::All);
+        let checked = linux_tun(Engine::Xray, xray.expose(), "bydlo1", 1).unwrap();
+        let ipv4 = without_ipv6(&checked).unwrap();
+        let [a, b]: [Value; 2] =
+            [&checked, &ipv4].map(|c| serde_json::from_str(c.expose()).unwrap());
+        assert_eq!(a, b);
     }
 
     fn sample(engine: Engine, link: &str, routing: Routing<'_>) -> Secret<String> {

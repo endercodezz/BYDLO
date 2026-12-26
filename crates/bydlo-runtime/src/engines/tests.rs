@@ -13,13 +13,17 @@ struct Fake {
     hang_start: bool,
     hang_stop: bool,
     crash: bool,
+    lives: Duration,
     unsuitable: bool,
     restart_error: Option<Error>,
+    /// Errors of the first starts, the last one first.
+    first_errors: Vec<Error>,
 }
 struct Child {
     stops: Arc<AtomicUsize>,
     hang: bool,
-    crash: bool,
+    /// Exits after this time.
+    crash: Option<Duration>,
 }
 impl Runner for Fake {
     type Child = Child;
@@ -43,7 +47,7 @@ impl Runner for Fake {
                 return Ok(Child {
                     stops: self.stops.clone(),
                     hang: false,
-                    crash: false,
+                    crash: None,
                 });
             }
             bydlo_ipc::TunEngine::OpenVpn => {
@@ -51,7 +55,7 @@ impl Runner for Fake {
                 return Ok(Child {
                     stops: self.stops.clone(),
                     hang: false,
-                    crash: false,
+                    crash: None,
                 });
             }
         };
@@ -60,7 +64,7 @@ impl Runner for Fake {
         Ok(Child {
             stops: self.stops.clone(),
             hang: false,
-            crash: false,
+            crash: None,
         })
     }
     async fn launch(&mut self, plan: Plan, _: broadcast::Sender<Event>) -> Result<Child, Error> {
@@ -72,6 +76,9 @@ impl Runner for Fake {
                 _ => self.crash = false,
             }
         }
+        if let Some(error) = self.first_errors.pop() {
+            return Err(error);
+        }
         if self.unsuitable {
             return Err(Error::Version);
         }
@@ -82,14 +89,17 @@ impl Runner for Fake {
         Ok(Child {
             stops: self.stops.clone(),
             hang: self.hang_stop,
-            crash: self.crash,
+            crash: self.crash.then_some(self.lives),
         })
     }
 }
 impl Process for Child {
     async fn wait(&mut self) -> Result<(), Error> {
-        if self.crash {
+        if let Some(lives) = self.crash {
             tokio::task::yield_now().await;
+            if !lives.is_zero() {
+                tokio::time::sleep(lives).await;
+            }
             Ok(())
         } else {
             std::future::pending().await
@@ -447,6 +457,7 @@ async fn retry_budget_reaps_each_crash_and_stops_at_limit() {
                 Duration::ZERO,
                 rx,
                 Some(first_start),
+                Startup::default(),
             ),
         )
         .await
@@ -495,6 +506,107 @@ async fn failed_restarts_consume_one_attempt_each() {
         } else {
             assert_eq!(task.await, Err(error));
             assert_eq!(start.elapsed(), Duration::from_secs(2));
+        }
+    }
+}
+
+/// #941: at login the network and the helper may not be ready yet.
+#[tokio::test(start_paused = true)]
+async fn a_connection_at_launch_waits_for_the_network() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = profile();
+    let c = local(&p, &tmp);
+    let run = |errors: Vec<Error>, startup: Startup, rx, first| {
+        let s = Supervisor::new(
+            SafetyPolicy::default(),
+            Fake {
+                first_errors: errors,
+                ..Default::default()
+            },
+        );
+        run_tracked(s, &c, 0, RECONNECT_DELAY, rx, Some(first), startup)
+    };
+    let begin = tokio::time::Instant::now;
+
+    // Two failed starts, then a connection.
+    let (stop, rx) = oneshot::channel();
+    let (first, connected) = oneshot::channel();
+    let startup = Startup::patient();
+    let waiting = startup.waiting.clone();
+    let start = begin();
+    let errors = vec![Error::HelperUnavailable, Error::Process];
+    let (result, ()) = tokio::join!(run(errors, startup, rx, first), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert!(waiting.load(Ordering::Relaxed));
+        connected.await.unwrap();
+        assert_eq!(start.elapsed().as_secs(), 2 + 4);
+        assert!(!waiting.load(Ordering::Relaxed));
+        stop.send(()).unwrap();
+    });
+    assert_eq!(result, Ok(()));
+
+    // Cancelling ends the wait at once.
+    let (stop, rx) = oneshot::channel();
+    let (first, _connected) = oneshot::channel();
+    let start = begin();
+    let errors = vec![Error::Process; 9];
+    let (result, ()) = tokio::join!(run(errors, Startup::patient(), rx, first), async {
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        stop.send(()).unwrap();
+    });
+    assert_eq!(result, Ok(()));
+    assert_eq!(start.elapsed().as_secs(), 3);
+
+    // The wait has a limit, a permanent error and the button have none.
+    for (error, startup, seconds) in [
+        (Error::Process, Startup::patient(), 2 + 4 + 8 + 16 + 32),
+        (Error::Proxy, Startup::patient(), 0),
+        (Error::HelperRequired, Startup::patient(), 0),
+        (Error::Process, Startup::default(), 0),
+    ] {
+        let (_stop, rx) = oneshot::channel();
+        let (first, _connected) = oneshot::channel();
+        let start = begin();
+        let result = run(vec![error; 9], startup, rx, first).await;
+        assert_eq!(result, Err(error));
+        assert_eq!(start.elapsed().as_secs(), seconds);
+    }
+}
+
+/// #925: a stable connection is not the same outage as the previous one.
+#[tokio::test(start_paused = true)]
+async fn a_stable_connection_restores_the_retry_budget() {
+    let tmp = tempfile::tempdir().unwrap();
+    let p = profile();
+    let c = local(&p, &tmp);
+    for (lives, stable) in [(59, false), (60, true)] {
+        let lives = Duration::from_secs(lives);
+        let s = Supervisor::new(
+            SafetyPolicy::default(),
+            Fake {
+                crash: true,
+                lives,
+                ..Default::default()
+            },
+        );
+        let mut events = s.logs();
+        let (tx, rx) = oneshot::channel();
+        let start = tokio::time::Instant::now();
+        let task = run_connection(s, &c, 3, Duration::from_secs(2), rx);
+        if stable {
+            let (result, ()) = tokio::join!(task, async {
+                for _ in 0..10 {
+                    assert_eq!(events.recv().await.unwrap(), Event::Started);
+                    assert_eq!(events.recv().await.unwrap(), Event::Error);
+                }
+                // The pause does not grow either.
+                assert_eq!(start.elapsed().as_secs(), 10 * 60 + 9 * 2);
+                tx.send(()).unwrap();
+            });
+            result.unwrap();
+        } else {
+            assert_eq!(task.await, Err(Error::Exited));
+            assert_eq!(start.elapsed().as_secs(), 4 * 59 + 2 + 4 + 8);
         }
     }
 }

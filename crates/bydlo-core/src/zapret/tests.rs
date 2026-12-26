@@ -113,6 +113,8 @@ fn linux_rules_and_profiles_agree() {
             let nft = plan.nft.as_ref().unwrap();
             assert!(nft.create.starts_with("create table inet bydlo_zapret\n"));
             assert!(nft.create.contains("meta mark & 0x40000000 != 0 return"));
+            assert!(nft.create.contains("tcp dport 80 queue num 21770 bypass\n"));
+            assert_eq!(nft.create.matches(" queue num ").count(), 3);
             assert_eq!(nft.remove, NFT_REMOVE);
             assert!(NFT_REMOVE.contains(&format!("delete table inet {TABLE}\n")));
             assert_eq!(&plan.args[..2], ["--qnum=21770", "--fwmark=0x40000000"]);
@@ -120,8 +122,10 @@ fn linux_rules_and_profiles_agree() {
             assert_eq!(profiles.len(), 2);
             for (p, proto, ports) in [(profiles[0], "tcp", tcp), (profiles[1], "udp", udp)] {
                 assert!(p.contains(&format!("--filter-{proto}={ports}")));
+                // Only HTTP requests are changed after the start of a connection (#915).
+                let limited = ports.trim_start_matches("80,");
                 assert!(nft.create.contains(&format!(
-                    "{proto} dport {{ {ports} }} queue num 21770 bypass"
+                    "{proto} dport {{ {limited} }} ct original packets 1-20 queue num 21770 bypass\n"
                 )));
                 for (file, _) in plan.lists() {
                     assert!(p.iter().any(|a| a.ends_with(file)));

@@ -234,6 +234,43 @@ fn a_failed_subscription_can_be_corrected(ui: &Desktop) {
     slint::platform::update_timers_and_animations();
 }
 
+/// #941: the wait at launch has a name, and another profile ends it.
+fn waiting_for_the_network_can_be_replaced(ui: &Desktop) {
+    use i_slint_backend_testing::{AccessibleRole, ElementHandle};
+    let profile = |name: &str| ProfileRow {
+        name: name.into(),
+        protocol: "SOCKS".into(),
+    };
+    let rows = vec![profile("Первый"), profile("Второй")];
+    show_whole_page(ui);
+    ui.set_profiles(Rc::new(slint::VecModel::from(rows)).into());
+    ui.set_selected(0);
+    ui.invoke_select_language(Language::Ru);
+    ui.set_phase(Phase::Connecting);
+    let toggled = Rc::new(std::cell::Cell::new(0));
+    let count = toggled.clone();
+    ui.on_toggle(move || count.set(count.get() + 1));
+    slint::platform::update_timers_and_animations();
+    let choose = |name: &str| {
+        ElementHandle::find_by_accessible_label(ui, &format!("{name}, SOCKS"))
+            .find(|e| e.accessible_role() == Some(AccessibleRole::Button))
+            .unwrap_or_else(|| panic!("no row “{name}”"))
+            .invoke_accessible_default_action();
+    };
+    choose("Второй");
+    assert_eq!((ui.get_selected(), toggled.get()), (0, 0));
+    assert_eq!(ui.get_status(), "Подключение…");
+    ui.set_network_waiting(true);
+    assert_eq!(ui.get_status(), "Ожидание сети…");
+    choose("Первый");
+    assert_eq!((ui.get_selected(), toggled.get()), (0, 0));
+    choose("Второй");
+    assert_eq!((ui.get_selected(), toggled.get()), (1, 1));
+    ui.set_network_waiting(false);
+    ui.set_phase(Phase::Idle);
+    ui.set_selected(0);
+}
+
 /// #942: a missing excluded app is named in Settings and next to an active connection.
 fn missing_excluded_apps_are_shown(ui: &Desktop) {
     let text = "Не найдены на устройстве: org.example.typo. Приложение с опечаткой в имени \
@@ -873,6 +910,7 @@ fn mock_desktop_session() {
     ui.show_profiles(&vpn.profiles, 0);
     removing_a_subscription_needs_consent(&ui);
     a_failed_subscription_can_be_corrected(&ui);
+    waiting_for_the_network_can_be_replaced(&ui);
     ui.show_profiles(&vpn.profiles, 0);
     fields_and_lists_are_named(&ui);
     missing_excluded_apps_are_shown(&ui);

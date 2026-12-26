@@ -172,6 +172,42 @@ fn luid(name: &str) -> io::Result<Option<u64>> {
         code => Err(io::Error::from_raw_os_error(code as i32)),
     }
 }
+/// Whether a new adapter can get an IPv6 address. Without IPv6 in Windows only the loopback
+/// interface has it. After an error IPv6 counts as available: a failed start is better than
+/// traffic past the VPN.
+pub(super) fn ipv6_available() -> bool {
+    let mut table = std::ptr::null_mut();
+    // SAFETY: table is a valid out parameter. No mutation.
+    if unsafe { GetIpInterfaceTable(AF_INET6, &mut table) } != NO_ERROR || table.is_null() {
+        return true;
+    }
+    // SAFETY: Windows returned a table with NumEntries rows; it is freed after the last use.
+    unsafe {
+        let count = (*table).NumEntries as usize;
+        let rows = std::slice::from_raw_parts(
+            (&raw const (*table).Table).cast::<MIB_IPINTERFACE_ROW>(),
+            count,
+        );
+        let found = rows.iter().any(|row| !loopback(row.InterfaceLuid.Value));
+        FreeMibTable(table.cast_const().cast());
+        found
+    }
+}
+
+/// The upper 16 bits of a LUID are the interface type, 24 is the software loopback.
+fn loopback(luid: u64) -> bool {
+    luid >> 48 == 24
+}
+
+#[test]
+fn the_loopback_interface_is_recognized() {
+    assert!(loopback(24 << 48));
+    assert!(loopback((24 << 48) | (1 << 24)));
+    assert!(!loopback((6 << 48) | (24 << 24)));
+    // Reads the interface table only.
+    let _ = ipv6_available();
+}
+
 /// Query the route table only. A CONNECTED event alone does not prove that
 /// OpenVPN installed redirect routes on the dedicated DCO adapter.
 pub(super) fn check_openvpn_routes(adapter: &str) -> io::Result<()> {
@@ -263,9 +299,9 @@ impl WindowsAwg {
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;
         let luid = luid(name)?.ok_or(io::ErrorKind::NotFound)?;
         let (ipv4, mut ipv6) = families(addresses, routes);
-        // Without an own address IPv6 may be turned off in Windows. Then nothing can leave
-        // through it, but an adapter without IPv6 on a system that has it would leak.
-        if ipv6 && !addresses.iter().any(|a| a.ip.is_ipv6()) && !Self::attached(luid, AF_INET6)? {
+        // IPv6 may be turned off in Windows. Then nothing can leave through it, but an
+        // adapter without IPv6 on a system that has it would leak.
+        if ipv6 && !Self::attached(luid, AF_INET6)? {
             if matches!(system_route(PUBLIC_IPV6.into()), Ok(Some(_))) {
                 return Err(io::ErrorKind::NotFound.into());
             }
@@ -275,7 +311,10 @@ impl WindowsAwg {
             // IPv4 cannot be turned off: a missing interface fails below.
             Self::attached(luid, AF_INET)?;
         }
-        for address in addresses {
+        for address in addresses
+            .iter()
+            .filter(|a| if a.ip.is_ipv4() { ipv4 } else { ipv6 })
+        {
             let mut row = MIB_UNICASTIPADDRESS_ROW::default();
             // SAFETY: row is a valid, writable MIB_UNICASTIPADDRESS_ROW.
             unsafe { InitializeUnicastIpAddressEntry(&mut row) };

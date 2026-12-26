@@ -9,7 +9,7 @@ use crate::{
 pub use amneziawg::{Device as AmneziaWg, Prefix, amneziawg, amneziawg_conf};
 pub use device::{
     DEVICE_DNS, android_openvpn, android_tun, android_vpn, device_dns, linux_tun, mac_tun,
-    windows_tun, windows_xray,
+    windows_tun, windows_xray, without_ipv6,
 };
 pub use rules::{Rules, parse_apps, parse_dns, parse_domains, parse_packages};
 use serde_json::{Value, json};

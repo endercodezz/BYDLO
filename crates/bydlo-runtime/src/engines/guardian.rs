@@ -43,6 +43,7 @@ const BUSY: u8 = 4;
 const CONFIRM: u8 = 5;
 const HELPER_ERROR: u8 = 6;
 const PROXY_UNSUPPORTED: u8 = 7;
+const HELPER_UNAVAILABLE: u8 = 8;
 const SYSTEM_PROXY: bool = cfg!(any(windows, target_os = "linux", target_os = "macos"));
 
 impl Runner for Guardian {
@@ -101,6 +102,7 @@ impl Runner for Guardian {
             Ok(VERSION_ERROR) => return Err(Error::Version),
             Ok(PORT_ERROR) => return Err(Error::PortUnavailable),
             Ok(HELPER_ERROR) => return Err(Error::HelperRequired),
+            Ok(HELPER_UNAVAILABLE) => return Err(Error::HelperUnavailable),
             Ok(PROXY_UNSUPPORTED) => return Err(Error::ProxyUnsupported),
             Ok(PROXY_ERROR) => return Err(Error::Proxy),
             Ok(BUSY) => return Err(Error::Busy),
@@ -276,6 +278,7 @@ pub(super) async fn supervise<R: Runner>(
             let _ = lease.rollback().await;
             let code = match error {
                 Error::HelperRequired => HELPER_ERROR,
+                Error::HelperUnavailable => HELPER_UNAVAILABLE,
                 Error::ProxyUnsupported => PROXY_UNSUPPORTED,
                 Error::Busy => BUSY,
                 Error::Version => VERSION_ERROR,

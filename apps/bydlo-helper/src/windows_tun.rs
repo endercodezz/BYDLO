@@ -305,8 +305,11 @@ impl Platform for Windows {
             return Err(Refusal::VersionMismatch);
         }
         let session = getrandom::u64().map_err(|_| Refusal::Failed)?;
-        let checked =
+        let mut checked =
             generate::windows_tun(&config.0, session).map_err(|_| Refusal::InvalidConfig)?;
+        if !crate::windows_awg::ipv6_available() {
+            checked = generate::without_ipv6(&checked).map_err(|_| Refusal::InvalidConfig)?;
+        }
         Ok(vec![Change::Adapter(Adapter {
             session,
             up: true,

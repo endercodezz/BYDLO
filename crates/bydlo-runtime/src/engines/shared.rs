@@ -7,7 +7,7 @@ use bydlo_core::{
     profile::ImportedProfile,
     redaction::Event,
 };
-use std::path::Path;
+use std::{path::Path, time::Duration};
 use thiserror::Error;
 use tokio::sync::{broadcast, watch};
 
@@ -16,7 +16,41 @@ pub mod library;
 
 /// Retry budget and initial delay after loss of a running connection.
 pub(crate) const RECONNECT_ATTEMPTS: u8 = 3;
-pub(crate) const RECONNECT_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+pub(crate) const RECONNECT_DELAY: Duration = Duration::from_secs(2);
+/// A connection that worked this long gets the whole budget again, as in Always-on VPN.
+pub(crate) const RECONNECT_STABLE: Duration = Duration::from_secs(60);
+
+/// The attempts to restore one lost connection. The pauses double.
+#[derive(Debug, Default)]
+pub(crate) struct Attempts {
+    limit: u8,
+    used: u8,
+    delay: Duration,
+}
+impl Attempts {
+    pub(crate) fn new(limit: u8, delay: Duration) -> Self {
+        Self {
+            limit,
+            used: 0,
+            delay,
+        }
+    }
+    /// Call when a running connection was lost.
+    pub(crate) fn worked_for(&mut self, time: Duration) {
+        if time >= RECONNECT_STABLE {
+            self.used = 0;
+        }
+    }
+    /// Uses one attempt and returns the pause before it.
+    pub(crate) fn next(&mut self) -> Option<Duration> {
+        if self.used >= self.limit {
+            return None;
+        }
+        let pause = self.delay.saturating_mul(1 << self.used.min(31));
+        self.used += 1;
+        Some(pause)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -49,6 +83,8 @@ pub enum Error {
     Config(#[from] generate::Error),
     #[error("device mode requires the privileged helper")]
     HelperRequired,
+    #[error("the installed helper does not answer")]
+    HelperUnavailable,
     #[error("custom executables cannot run with elevated privileges")]
     CustomTun,
     #[error("system proxy unavailable or recovery pending")]
@@ -77,6 +113,16 @@ pub enum Error {
     StartTimeout,
     #[error("engine shutdown timed out")]
     StopTimeout,
+}
+impl Error {
+    /// A restart that failed this way may work later. Safety refusals, configuration errors
+    /// and failed rollbacks never do.
+    pub(crate) fn transient(self) -> bool {
+        matches!(
+            self,
+            Self::Process | Self::StartTimeout | Self::Exited | Self::HelperUnavailable
+        )
+    }
 }
 /// Files that the user chose instead of the bundled engines (ADR-0013). Never verified, so
 /// they run only as a local proxy without administrator rights.

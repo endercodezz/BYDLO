@@ -110,6 +110,15 @@ fn strict_uplink(routes: &str, conf: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// The file is missing in a kernel without IPv6. After any other error IPv6 counts as
+/// available: a failed start is better than traffic past the VPN.
+fn ipv6(disabled: io::Result<String>) -> bool {
+    match disabled {
+        Ok(value) => value.trim() != "1",
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    }
+}
+
 impl Launcher for Host {
     fn check_uplink() -> Result<(), bydlo_ipc::Refusal> {
         use bydlo_ipc::Refusal;
@@ -130,8 +139,9 @@ impl Launcher for Host {
             .map(|c| c.version().to_owned())
     }
     fn environment() -> Environment {
-        let ipv6 = std::fs::read_to_string("/proc/sys/net/ipv6/conf/all/disable_ipv6")
-            .is_ok_and(|v| v.trim() == "0");
+        let ipv6 = ipv6(std::fs::read_to_string(
+            "/proc/sys/net/ipv6/conf/all/disable_ipv6",
+        ));
         let dns = match Path::new(RESOLV_CONF).symlink_metadata() {
             Ok(meta) if meta.is_file() => DnsMode::File,
             Ok(meta) if meta.is_symlink() => match std::fs::read_link(RESOLV_CONF) {

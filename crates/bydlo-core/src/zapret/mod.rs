@@ -318,6 +318,8 @@ fn windows(template: &str, tcp: bool, udp: bool, include: String, exclude: Strin
 
 /// Private nftables table of the Linux backend.
 const TABLE: &str = "bydlo_zapret";
+/// Outgoing packets of one connection that nfqws2 sees.
+const START_PACKETS: u8 = 20;
 /// Removes the private table whether or not it still exists, so a rollback after a
 /// crash or an external deletion never gets stuck. Only run while the helper journal
 /// records that this helper created the table.
@@ -368,13 +370,19 @@ fn linux(strategy: Strategy, tcp: bool, udp: bool, include: String, exclude: Str
         ]
         .map(String::from),
     );
+    // Strategies change only the start of a connection, so the rest skips the queue. The limit
+    // leaves room for a ClientHello in several packets and for retransmissions. Port 80 has
+    // none: every HTTP request of a kept connection is changed.
+    let start = format!("ct original packets 1-{START_PACKETS}");
+    let limited = tcp.replacen("80,", "", 1);
     // Submit as one exclusive transaction. Never flush or adopt a pre-existing table.
     let create = format!(
         "create table inet {TABLE}\n\
         add chain inet {TABLE} output {{ type filter hook output priority mangle; policy accept; }}\n\
         add rule inet {TABLE} output meta mark & {MARK} != 0 return\n\
-        add rule inet {TABLE} output tcp dport {{ {tcp} }} queue num {QUEUE} bypass\n\
-        add rule inet {TABLE} output udp dport {{ {udp} }} queue num {QUEUE} bypass\n"
+        add rule inet {TABLE} output tcp dport 80 queue num {QUEUE} bypass\n\
+        add rule inet {TABLE} output tcp dport {{ {limited} }} {start} queue num {QUEUE} bypass\n\
+        add rule inet {TABLE} output udp dport {{ {udp} }} {start} queue num {QUEUE} bypass\n"
     );
     Plan {
         platform: Platform::Linux,

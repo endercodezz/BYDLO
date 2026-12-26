@@ -811,11 +811,43 @@ fn helper_setup(policy: SafetyPolicy, action: Option<std::ffi::OsString>) -> Exi
     }
 }
 
+/// `--zapret-rules`: prints the rules of every game filter for the syntax check of the workflow.
+fn zapret_rules() -> ExitCode {
+    use bydlo_runtime::zapret::{GameFilter, NFT_REMOVE, Platform, Settings};
+    for game_filter in [
+        GameFilter::Off,
+        GameFilter::Tcp,
+        GameFilter::Udp,
+        GameFilter::All,
+    ] {
+        let Some(strategy) = Platform::Linux.strategies().into_iter().next() else {
+            return ExitCode::FAILURE;
+        };
+        let settings = Settings {
+            strategy,
+            game_filter,
+            include: String::new(),
+            exclude: String::new(),
+        };
+        match settings.plan(Platform::Linux) {
+            Ok(plan) if plan.nft.is_some() => {
+                let rules = plan.nft.map(|nft| nft.create).unwrap_or_default();
+                print!("{rules}{NFT_REMOVE}");
+            }
+            _ => return ExitCode::FAILURE,
+        }
+    }
+    ExitCode::SUCCESS
+}
+
 fn main() -> ExitCode {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
     if first.as_deref() == Some("--proxy-guardian".as_ref()) {
         return engines::run_guardian(args.collect());
+    }
+    if first.as_deref() == Some("--zapret-rules".as_ref()) {
+        return zapret_rules();
     }
     let target = first.as_deref() == Some("--device-target".as_ref());
     let setup = first.as_deref() == Some("--helper-setup".as_ref());
