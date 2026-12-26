@@ -1,7 +1,8 @@
 // Package main is the single Go library with the Android engines (ADR-0016).
 //
 // One library means one Go runtime in the process. It holds at most one running engine and
-// exposes a C API that Rust calls directly. No engine code is copied here: go.mod pins upstream.
+// exposes a C API that Rust calls directly. No engine code is copied here: go.mod pins upstream,
+// and pins.json the C sources of ByeDPI.
 package main
 
 /*
@@ -35,6 +36,7 @@ const (
 	engineSingBox   = 1
 	engineXray      = 2
 	engineAmneziaWG = 3
+	engineByeDPI    = 4
 )
 
 // Results of bydlo_engines_start, shared with the same Rust file.
@@ -168,6 +170,8 @@ func start(engine int, config string, tunFd int, log logSink, cancelled func() b
 			instance, err = startXray(config, tunFd)
 		case engineAmneziaWG:
 			instance, err = startAmneziaWG(config, tunFd, log)
+		case engineByeDPI:
+			instance, err = startByeDPI(config, tunFd, log, cancelled)
 		default:
 			err = errInvalid
 		}

@@ -37,6 +37,8 @@ class TunnelService : VpnService() {
     private var generation = 0
     // A connection from the window waits for its next attempt without an interface.
     private var waiting = false
+    // ByeDPI has its own name in the notification.
+    @Volatile private var title = NAME
 
     private fun reportManaged(value: Boolean) {
         managed = value
@@ -146,7 +148,9 @@ class TunnelService : VpnService() {
     private fun reconnectOrFinish(startId: Int, session: Long) {
         val delay = Native.retry(session)
         if (delay < 0) {
-            if (Native.lost(session)) showLost(this)
+            if (Native.lost(session)) {
+                showLost(this, if (title == NAME) R.string.vpn_lost else R.string.byedpi_lost)
+            }
             return finish(startId)
         }
         start = startId
@@ -197,6 +201,8 @@ class TunnelService : VpnService() {
         val session = Native.session()
         val settings = Native.begin() ?: return finish(startId)
         close()
+        title = settings.lineSequence().firstOrNull { it.startsWith("title ") }
+            ?.let { "$NAME · ${it.substringAfter(' ')}" } ?: NAME
         val tun = try {
             establish(settings)
         } catch (e: Exception) {
@@ -258,7 +264,7 @@ class TunnelService : VpnService() {
 
     private fun establish(settings: String): ParcelFileDescriptor? {
         val builder = Builder()
-            .setSession("BYDLO")
+            .setSession(title)
             .setConfigureIntent(window())
             // The engine's own connections must not return into the tunnel.
             .addDisallowedApplication(packageName)
@@ -305,7 +311,7 @@ class TunnelService : VpnService() {
         val icon = Icon.createWithResource(this, R.drawable.ic_vpn)
         val builder = Notification.Builder(this, CHANNEL)
             .setSmallIcon(icon)
-            .setContentTitle("BYDLO")
+            .setContentTitle(title)
             .setContentText(getString(state))
             .setContentIntent(window())
             .setOngoing(true)
@@ -323,7 +329,7 @@ class TunnelService : VpnService() {
         }
 
         /** One message without the server, also for the local proxy of the window. */
-        fun showLost(context: Context) {
+        fun showLost(context: Context, text: Int = R.string.vpn_lost) {
             val manager = context.getSystemService(NotificationManager::class.java)
             manager.createNotificationChannel(
                 NotificationChannel(
@@ -338,13 +344,14 @@ class TunnelService : VpnService() {
                 Notification.Builder(context, LOST_CHANNEL)
                     .setSmallIcon(Icon.createWithResource(context, R.drawable.ic_vpn))
                     .setContentTitle("BYDLO")
-                    .setContentText(context.getString(R.string.vpn_lost))
+                    .setContentText(context.getString(text))
                     .setContentIntent(window)
                     .setAutoCancel(true)
                     .build(),
             )
         }
 
+        private const val NAME = "BYDLO"
         const val CONNECT = "org.bydlo.CONNECT"
         private const val DISCONNECT = "org.bydlo.DISCONNECT"
         const val CHANNEL = "vpn"

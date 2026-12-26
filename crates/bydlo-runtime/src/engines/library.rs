@@ -15,6 +15,8 @@ pub enum LibraryKind {
     SingBox = 1,
     Xray = 2,
     AmneziaWg = 3,
+    /// ByeDPI together with sing-box (ADR-0020).
+    ByeDpi = 4,
 }
 
 /// Result codes of the library, see the same file.

@@ -14,7 +14,7 @@
 BYDLO is a free, open-source client for VPNs, proxies and tools that get around internet blocks. One window controls established
 engines (sing-box, Xray-core, AmneziaWG and OpenVPN), the DPI bypass tool
 [Zapret](https://github.com/bol-van/zapret2) with [Flowseal](https://github.com/Flowseal/zapret-discord-youtube)
-strategies on Windows and Linux, `tpws` on macOS, and [tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy), which carries Telegram traffic over WebSockets.
+strategies on Windows and Linux, `tpws` on macOS, [ByeDPI](https://github.com/hufrea/byedpi) on Android, and [tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy), which carries Telegram traffic over WebSockets.
 
 <p align="center">
   <img src="docs/images/en/desktop-6.png" width="265" alt="VPN tab in the dark theme with an active simulated connection and two fictional profiles">

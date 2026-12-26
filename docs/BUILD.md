@@ -90,7 +90,7 @@ python3 components/android-engines/build.py .tmp/android-engines
 export BYDLO_ANDROID_ENGINES="$PWD/.tmp/android-engines/jniLibs"
 ```
 
-Скрипт сам скачает нужную версию Go. Без `BYDLO_ANDROID_ENGINES` соберётся тестовый APK без движков, а `assembleRelease`
+Скрипт сам скачает нужную версию Go и исходники ByeDPI. Без `BYDLO_ANDROID_ENGINES` соберётся тестовый APK без движков, а `assembleRelease`
 остановится с ошибкой.
 
 ### Релизный APK

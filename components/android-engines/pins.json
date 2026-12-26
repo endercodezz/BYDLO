@@ -3,6 +3,11 @@
     "url": "https://go.dev/dl/go1.27.5.linux-amd64.tar.gz",
     "sha256": "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91"
   },
+  "byedpi": {
+    "version": "0.17.3",
+    "url": "https://codeload.github.com/hufrea/byedpi/tar.gz/7efde1b1296eaaa187b70e951894dde17527489c",
+    "sha256": "ca696af46ebe22f81dae66531aa7fcb53a77d636ffbb5685e68d08f6e61ebcc1"
+  },
   "ndk": "28.2.13676358",
   "min_sdk": 26
 }

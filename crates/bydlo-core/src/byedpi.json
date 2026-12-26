@@ -1,0 +1,10 @@
+{
+  "args": ["-N", "-U", "-c", "1024"],
+  "strategies": [
+    { "id": "auto", "args": ["-T", "5", "-s", "1+s", "-A", "torst,sslerr", "-r", "1+s", "-A", "torst,sslerr", "-d", "1+s", "-r", "3+s"] },
+    { "id": "split", "args": ["-s", "1+s"] },
+    { "id": "disorder", "args": ["-d", "1+s"] },
+    { "id": "tlsrec", "args": ["-r", "1+s"] },
+    { "id": "oob", "args": ["-o", "1+s"] }
+  ]
+}

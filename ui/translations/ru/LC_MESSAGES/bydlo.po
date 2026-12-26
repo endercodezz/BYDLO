@@ -364,6 +364,22 @@ msgid "Copy Telegram link"
 msgstr "Скопировать ссылку Telegram"
 
 msgctxt "Desktop"
+msgid "ByeDPI stopped with an error. Start it again or choose another strategy."
+msgstr "ByeDPI остановился с ошибкой. Запустите его снова или выберите другую стратегию."
+
+msgctxt "Desktop"
+msgid "Android runs only one of them at a time: the VPN connection or ByeDPI. Turn off the other one first."
+msgstr "Android держит только одно из двух: VPN-подключение или ByeDPI. Сначала выключите другое."
+
+msgctxt "Desktop"
+msgid "Simulate ByeDPI"
+msgstr "Имитировать ByeDPI"
+
+msgctxt "Desktop"
+msgid "If a site still does not open, stop ByeDPI and try another strategy. It uses the VPN permission of Android, but there is no server: your address stays the same."
+msgstr "Если сайт не открывается, остановите ByeDPI и попробуйте другую стратегию. ByeDPI использует разрешение Android на VPN, но сервера здесь нет: ваш адрес не меняется."
+
+msgctxt "Desktop"
 msgid "Simulate Zapret"
 msgstr "Имитировать Zapret"
 
@@ -374,6 +390,10 @@ msgstr "На этой платформе недоступен."
 msgctxt "Desktop"
 msgid "DPI bypass with Flowseal strategies"
 msgstr "Обход DPI со стратегиями Flowseal"
+
+msgctxt "Desktop"
+msgid "DPI bypass for TCP connections without a server. Browsers switch from QUIC to TCP."
+msgstr "Обход DPI для TCP-соединений без сервера. Браузеры переходят с QUIC на TCP."
 
 msgctxt "Desktop"
 msgid "DPI bypass for TCP connections. QUIC and other UDP are not changed."

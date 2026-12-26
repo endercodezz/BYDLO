@@ -2,6 +2,7 @@
 #![cfg(any(target_os = "android", test))]
 
 use bydlo_runtime::{
+    byedpi::Strategy,
     engines::{Engine, MockEngine, State},
     safety::{EngineMode, SafetyPolicy},
     storage::Settings,
@@ -157,6 +158,11 @@ fn window(policy: SafetyPolicy) -> Result<Desktop, slint::PlatformError> {
     let mock = policy.engine_mode() == EngineMode::Mock;
     ui.set_android(true);
     ui.set_device_mode_available(true);
+    ui.set_zap_supported(true);
+    let strategies: Vec<slint::SharedString> = Strategy::all()
+        .map(|strategy| strategy.id().into())
+        .collect();
+    ui.set_zap_strategies(ModelRc::new(VecModel::from(strategies)));
     ui.global::<Metrics>().set_touch(true);
     ui.set_mock(mock);
     ui.set_safe(policy.is_safe_dev());
@@ -259,7 +265,10 @@ fn android_main(app: slint::android::AndroidApp) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use slint::platform::{PointerEventButton, WindowEvent};
+    use slint::{
+        Model,
+        platform::{PointerEventButton, WindowEvent},
+    };
 
     /// One testing backend for every test of this crate.
     pub(crate) fn platform() {
@@ -281,6 +290,8 @@ mod tests {
         // Outside Mock Mode nothing is simulated and there is no profile to connect.
         let ui = window(SafetyPolicy::from_sources(|_| None, [] as [&str; 0])).unwrap();
         assert!(!ui.get_mock() && !ui.get_can_toggle());
+        assert!(ui.get_zap_supported() && !ui.get_zap());
+        assert_eq!(ui.get_zap_strategies().row_data(0).unwrap(), "auto");
         ui.invoke_toggle();
         assert_eq!(ui.get_phase(), Phase::Idle);
         assert!(ui.get_offer_paste());

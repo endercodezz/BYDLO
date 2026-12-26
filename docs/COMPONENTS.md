@@ -61,3 +61,10 @@ cargo run --locked --release -p bydlo-runtime --example offline -- <прилож
 4. Перенесите из лога сборки в lock-файл имена, размеры и SHA-256 архивов, версию и данные исходников.
 5. Убедитесь, что повторный запуск с `--check` проходит, затем проверьте `Desktop archives`.
 6. Обновите [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+
+### Обновление ByeDPI на Android
+
+1. Укажите в [pins.json](../components/android-engines/pins.json) версию, коммит и SHA-256 исходников.
+2. Сравните `Makefile` и `main.c` с [build.py](../components/android-engines/build.py) и
+   [bydlo.c](../components/android-engines/byedpi/bydlo.c): список файлов, вызов `run` и глобальное состояние.
+3. Дождитесь `Android engines` и `e2e ByeDPI (Linux)`, затем обновите [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
