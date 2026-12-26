@@ -448,7 +448,7 @@ impl Device for Windows {
     ) -> io::Result<()> {
         // Only Xray sessions come here. Its sockets name the interface and not the gateway.
         let job = self.running.as_mut().ok_or(io::ErrorKind::NotFound)?;
-        job.uplink = Uplink::current(true, false)?;
+        job.uplink = Uplink::current(true, false);
         WindowsAwg::configure_adapter(name, addresses, routes, dns, None)
     }
     fn stop(&mut self, expected: &Adapter) -> io::Result<()> {

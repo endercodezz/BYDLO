@@ -59,18 +59,19 @@ pub(super) struct Uplink {
     lost: Cell<Option<Instant>>,
 }
 impl Uplink {
-    /// Read only. Call before the tunnel gets its routes. `None` without a default route.
-    pub(super) fn current(ipv4: bool, gateway: bool) -> io::Result<Option<Self>> {
+    /// Read only. Call before the tunnel gets its routes. `None` without a default route:
+    /// a server in the local network needs none.
+    pub(super) fn current(ipv4: bool, gateway: bool) -> Option<Self> {
         let probe = if ipv4 {
             PUBLIC_IPV4.into()
         } else {
             PUBLIC_IPV6.into()
         };
-        Ok(system_route(probe)?.map(|route| Self {
-            route,
+        Some(Self {
+            route: system_route(probe).ok()??,
             gateway,
             lost: Cell::new(None),
-        }))
+        })
     }
     /// The network is another one for longer than a short interruption.
     pub(super) fn changed(&self) -> bool {
@@ -115,7 +116,7 @@ fn only_a_lasting_change_of_the_network_ends_a_session() {
 #[test]
 fn the_current_network_is_not_a_changed_one() {
     for gateway in [true, false] {
-        if let Some(uplink) = Uplink::current(true, gateway).unwrap() {
+        if let Some(uplink) = Uplink::current(true, gateway) {
             assert!(!uplink.changed());
             assert!(uplink.lost.get().is_none());
         }
@@ -615,7 +616,7 @@ impl Os for WindowsAwg {
         for ipv4 in [true, false] {
             let bound = |ip: IpAddr| ip.is_ipv4() == ipv4 && routed(&device.routes, ip);
             if device.endpoints.iter().any(|peer| bound(peer.ip())) {
-                job.uplinks.extend(Uplink::current(ipv4, true)?);
+                job.uplinks.extend(Uplink::current(ipv4, true));
             }
         }
         Self::configure_adapter(
