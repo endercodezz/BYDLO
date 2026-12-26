@@ -158,25 +158,25 @@ pub(super) fn zapret(
             let weak = weak.clone();
             if slint::spawn_local(async move {
                 let current = state.borrow_mut().take();
-                let (running, ok) = match current {
-                    Some(session) => {
-                        let stopped = tokio::spawn(session.stop()).await;
-                        (false, matches!(stopped, Ok(Ok(()))))
-                    }
+                let (running, notice) = match current {
+                    Some(session) => match tokio::spawn(session.stop()).await {
+                        Ok(Ok(())) => (false, Notice::None),
+                        _ => (false, Notice::ZapretStopped),
+                    },
                     None => match tokio::spawn(ZapretSession::start(settings)).await {
                         Ok(Ok(session)) => {
                             wake.follow(session.changes());
                             *state.borrow_mut() = Some(session);
-                            (true, true)
+                            (true, Notice::None)
                         }
-                        _ => (false, false),
+                        _ => (false, Notice::ZapretFailed),
                     },
                 };
                 let Some(ui) = weak.upgrade() else { return };
                 ui.set_zap(running);
                 ui.set_zap_busy(false);
-                if !ok {
-                    ui.set_notice(Notice::ZapretFailed);
+                if notice != Notice::None {
+                    ui.set_notice(notice);
                 }
             })
             .is_err()
@@ -191,7 +191,7 @@ pub(super) fn zapret(
         if slot.borrow().as_ref().is_some_and(|s| s.is_finished()) {
             slot.borrow_mut().take();
             ui.set_zap(false);
-            ui.set_notice(Notice::ZapretFailed);
+            ui.set_notice(Notice::ZapretStopped);
         }
     });
     #[cfg(not(any(windows, target_os = "linux")))]
