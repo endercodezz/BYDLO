@@ -8,6 +8,7 @@ name: e2e
 on:
   pull_request:
     paths:
+      - "crates/bydlo-core/src/byedpi.*"
       - "crates/bydlo-core/src/generate.rs"
       - "crates/bydlo-core/src/generate/**"
       - "crates/bydlo-core/src/openvpn/**"
@@ -125,6 +126,24 @@ jobs:
           export BYDLO_DATA_DIR="$RUNNER_TEMP/bydlo-data"
           export BYDLO_E2E_INPUTS="$RUNNER_TEMP/e2e-inputs"
           cargo test --locked -p bydlo-runtime --test e2e
+
+  # ByeDPI and sing-box of the Android library (ADR-0020), built for this runner. A local proxy
+  # takes the place of the TUN device and a server on 127.0.0.1 the place of a site.
+  byedpi:
+    name: e2e ByeDPI (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build the tests of the library
+        run: python3 components/android-engines/build.py --test .tmp/android-engines
+      - name: Strategies and failures
+        working-directory: components/android-engines
+        env:
+          BYDLO_E2E: "1"
+        run: ../../.tmp/android-engines/engines.test -test.v -test.timeout 5m
 
   # Level 2: device mode through the helper, Linux only. Everything runs inside two network
   # namespaces of the disposable runner, so the runner's own connection is never touched:

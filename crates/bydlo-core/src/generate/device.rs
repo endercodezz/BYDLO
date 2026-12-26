@@ -276,7 +276,7 @@ pub fn android_xray(input: &str) -> Result<Secret<String>> {
     Ok(Secret::new(doc.to_string()))
 }
 
-fn bind_android(doc: &mut Value, dns: Ipv4Addr) {
+pub(crate) fn bind_android(doc: &mut Value, dns: Ipv4Addr) {
     let tun = &mut doc["inbounds"][0];
     tun["mtu"] = json!(1500);
     tun["dns_mode"] = json!("disabled");

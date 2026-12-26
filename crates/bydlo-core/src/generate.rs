@@ -7,6 +7,7 @@ use crate::{
     profile::{Credentials, ImportedProfile, Profile, Protocol, Secret},
 };
 pub use amneziawg::{Device as AmneziaWg, Prefix, amneziawg, amneziawg_conf};
+pub(crate) use device::bind_android;
 pub use device::{
     DEVICE_DNS, android_openvpn, android_tun, android_vpn, android_xray, device_dns, linux_tun,
     mac_tun, windows_tun, windows_xray, without_ipv6,
@@ -63,7 +64,7 @@ const LOCAL: &[&str] = &[
     "fc00::/7",
     "fe80::/10",
 ];
-fn base(engine: Engine, mode: Mode, routing: Routing<'_>) -> Result<Value> {
+pub(crate) fn base(engine: Engine, mode: Mode, routing: Routing<'_>) -> Result<Value> {
     let mut doc = match engine {
         Engine::SingBox => {
             let inbound = match mode {

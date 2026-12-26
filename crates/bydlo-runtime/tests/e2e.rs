@@ -962,7 +962,7 @@ fn install(data: &Path, inputs: &Path, kind: Kind) -> Result<PathBuf, String> {
         .map_err(|e| format!("install {}: {e}", engine_name(kind)))
 }
 
-/// sing-box parses the OpenVPN document of Android (#729). Nothing connects: `check` only
+/// sing-box parses the Android documents for OpenVPN (#729) and ByeDPI. Nothing connects: `check` only
 /// reads the configuration, and the pinned desktop build has the same OpenVPN client.
 fn check_openvpn(singbox: &Path, dir: &Path) -> Result<(), String> {
     let pem = std::env::var_os("BYDLO_E2E_CERT").ok_or("BYDLO_E2E_CERT")?;
@@ -981,9 +981,19 @@ fn check_openvpn(singbox: &Path, dir: &Path) -> Result<(), String> {
     let profile = bydlo_core::openvpn::parse(&text)
         .and_then(|config| config.into_profile(None))
         .map_err(|e| e.to_string())?;
-    let path = dir.join("android-openvpn.json");
+    let path = dir.join("android.json");
+    let mut configs = Vec::new();
     for routing in [Routing::All, Routing::EXCEPT_RUSSIAN] {
-        let config = generate::android_openvpn(&profile, routing).map_err(|e| e.to_string())?;
+        configs.push(generate::android_openvpn(&profile, routing).map_err(|e| e.to_string())?);
+        // The library fills in the port of ByeDPI.
+        let bypass = bydlo_core::byedpi::config(bydlo_core::byedpi::Strategy::AUTO, routing)
+            .map_err(|e| e.to_string())?;
+        let mut bypass: serde_json::Value =
+            serde_json::from_str(bypass.expose()).map_err(|e| e.to_string())?;
+        bypass["box"]["outbounds"][0]["server_port"] = 1.into();
+        configs.push(bydlo_core::profile::Secret::new(bypass["box"].to_string()));
+    }
+    for config in configs {
         std::fs::write(&path, config.expose()).map_err(|e| e.to_string())?;
         let out = Command::new(singbox)
             .args(["check".as_ref(), "-c".as_ref(), path.as_os_str()])

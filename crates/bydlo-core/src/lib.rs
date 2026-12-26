@@ -9,6 +9,7 @@ pub const VERSION: &str = match option_env!("BYDLO_RELEASE_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
+pub mod byedpi;
 pub mod color;
 pub mod config_import;
 pub mod custom;

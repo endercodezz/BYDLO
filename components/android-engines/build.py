@@ -2,9 +2,13 @@
 """Reproducible build of libbydlo-engines.so, the Go library with the Android engines (ADR-0016).
 
 Builds only, never loads the result. Runs on Linux x86_64 with the pinned Android NDK. The Go
-toolchain is pinned by SHA-256 in pins.json, the engines by go.mod and go.sum.
+toolchain and the C sources of ByeDPI are pinned by SHA-256 in pins.json, the other engines by
+go.mod and go.sum.
 
     python3 components/android-engines/build.py OUT_DIR    # OUT_DIR/jniLibs/<abi>/libbydlo-engines.so
+    python3 components/android-engines/build.py --test OUT_DIR    # OUT_DIR/engines.test for this host
+
+The second form builds the Go tests, which start engines. Only the e2e workflow runs them (ADR-0008).
 """
 import hashlib
 import json
@@ -30,6 +34,11 @@ TARGETS = {
 }
 # The sing-box features BYDLO generates configurations for, plus the upstream linker tags.
 TAGS = "with_gvisor,with_quic,with_utls,with_wireguard,with_openvpn,badlinkname,tfogo_checklinkname0"
+# The Makefile of ByeDPI. Only main.c changes, see byedpi/bydlo.c.
+BYEDPI = {
+    "main.c": ["-Dmain=byedpi_main", "-Drun=bydlo_run"],
+    **{name: [] for name in ("packets.c", "conev.c", "proxy.c", "desync.c", "mpool.c", "extend.c")},
+}
 LDFLAGS = (
     "-s -w -buildid= -checklinkname=0 "
     f"-extldflags=-Wl,-soname,{LIBRARY},--build-id=none,-z,max-page-size=16384"
@@ -59,15 +68,19 @@ def check_xray(go: pathlib.Path, env: dict[str, str]) -> None:
         raise SystemExit(f"go.mod uses Xray {found}, components.lock.json {LOCK['xray']['schema']}")
 
 
+def fetch(name: str, archive: pathlib.Path) -> None:
+    if not archive.exists():
+        with urllib.request.urlopen(PINS[name]["url"], timeout=120) as response:
+            archive.write_bytes(response.read(256 * 1024 * 1024))
+    if hashlib.sha256(archive.read_bytes()).hexdigest() != PINS[name]["sha256"]:
+        archive.unlink()
+        raise SystemExit(f"SHA-256 mismatch: {name}")
+
+
 def toolchain(out: pathlib.Path) -> pathlib.Path:
     """Unpacks the pinned Go and applies the CLOCK_BOOTTIME patch."""
     archive = out / "go.tar.gz"
-    if not archive.exists():
-        with urllib.request.urlopen(PINS["go"]["url"], timeout=120) as response:
-            archive.write_bytes(response.read(256 * 1024 * 1024))
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != PINS["go"]["sha256"]:
-        archive.unlink()
-        raise SystemExit("SHA-256 mismatch: Go toolchain")
+    fetch("go", archive)
     shutil.rmtree(out / "go", ignore_errors=True)
     with tarfile.open(archive, mode="r:gz") as tar:
         tar.extractall(out, filter="data")
@@ -76,6 +89,39 @@ def toolchain(out: pathlib.Path) -> pathlib.Path:
         cwd=out / "go", check=True,
     )
     return out / "go"
+
+
+def byedpi_source(out: pathlib.Path) -> pathlib.Path:
+    archive = out / "byedpi.tar.gz"
+    fetch("byedpi", archive)
+    shutil.rmtree(out / "byedpi", ignore_errors=True)
+    with tarfile.open(archive, mode="r:gz") as tar:
+        tar.extractall(out / "byedpi", filter="data")
+    (source,) = (out / "byedpi").iterdir()
+    main = (source / "main.c").read_text(encoding="utf-8")
+    if f'#define VERSION "{PINS["byedpi"]["version"].removeprefix("0.")}"' not in main:
+        raise SystemExit("the ByeDPI version in pins.json is wrong")
+    return source
+
+
+def byedpi(source: pathlib.Path, build: pathlib.Path, cc: str, ar: str) -> pathlib.Path:
+    """Compiles ByeDPI and byedpi/bydlo.c into a static library."""
+    shutil.rmtree(build, ignore_errors=True)
+    build.mkdir(parents=True)
+    files = [(source / name, extra) for name, extra in BYEDPI.items()]
+    objects = []
+    for file, extra in [*files, (HERE / "byedpi" / "bydlo.c", ["-Wall", "-Wextra", "-Werror"])]:
+        objects.append(str(build / f"{file.stem}.o"))
+        subprocess.run(
+            [
+                cc, "-std=c99", "-O2", "-fPIC", "-fvisibility=hidden", "-D_DEFAULT_SOURCE",
+                "-isystem", str(source), *extra, "-c", str(file), "-o", objects[-1],
+            ],
+            check=True,
+        )
+    archive = build / "libbyedpi.a"
+    subprocess.run([ar, "rcsD", str(archive), *objects], check=True)
+    return archive
 
 
 def inspect(readelf: pathlib.Path, library: pathlib.Path) -> None:
@@ -93,14 +139,15 @@ def inspect(readelf: pathlib.Path, library: pathlib.Path) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) != 2:
+    args = sys.argv[1:]
+    test = args[:1] == ["--test"]
+    if len(args) != 1 + test or args[-1].startswith("-"):
         raise SystemExit(__doc__)
     check_versions()
-    out = pathlib.Path(sys.argv[1]).resolve()
+    out = pathlib.Path(args[-1]).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    ndk = pathlib.Path(os.environ["ANDROID_HOME"]) / "ndk" / PINS["ndk"]
-    tools = ndk / "toolchains/llvm/prebuilt/linux-x86_64/bin"
     go = toolchain(out)
+    source = byedpi_source(out)
     env = {
         **os.environ,
         "GOROOT": str(go),
@@ -111,12 +158,26 @@ def main() -> None:
         "GOCACHE": str(out / "gocache"),
         "GOPROXY": "https://proxy.golang.org",
         "GOSUMDB": "sum.golang.org",
-        "GOOS": "android",
         "CGO_ENABLED": "1",
     }
     subprocess.run([go / "bin/go", "mod", "download"], cwd=HERE, env=env, check=True)
     check_xray(go, env)
+    if test:
+        archive = byedpi(source, out / "host", "cc", "ar")
+        subprocess.run(
+            [
+                go / "bin/go", "test", "-c", "-trimpath", f"-tags={TAGS}",
+                "-ldflags=-checklinkname=0", "-o", str(out / "engines.test"), ".",
+            ],
+            cwd=HERE, env={**env, "CGO_LDFLAGS": str(archive)}, check=True,
+        )
+        return
+    env["GOOS"] = "android"
+    ndk = pathlib.Path(os.environ["ANDROID_HOME"]) / "ndk" / PINS["ndk"]
+    tools = ndk / "toolchains/llvm/prebuilt/linux-x86_64/bin"
     for abi, (goarch, target) in TARGETS.items():
+        cc = str(tools / f"{target}{PINS['min_sdk']}-clang")
+        archive = byedpi(source, out / "byedpi-build" / abi, cc, str(tools / "llvm-ar"))
         library = out / "jniLibs" / abi / LIBRARY
         library.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(
@@ -125,7 +186,7 @@ def main() -> None:
                 f"-tags={TAGS}", f"-ldflags={LDFLAGS}", "-o", str(library), ".",
             ],
             cwd=HERE,
-            env={**env, "GOARCH": goarch, "CC": str(tools / f"{target}{PINS['min_sdk']}-clang")},
+            env={**env, "GOARCH": goarch, "CC": cc, "CGO_LDFLAGS": str(archive)},
             check=True,
         )
         library.with_suffix(".h").unlink()
