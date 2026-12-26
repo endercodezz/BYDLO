@@ -11,7 +11,7 @@ use thiserror::Error;
 pub mod limits;
 
 /// Protocol version. Bumped on every incompatible message change; app and helper must match.
-pub const PROTOCOL_VERSION: u32 = 7;
+pub const PROTOCOL_VERSION: u32 = 8;
 /// Largest accepted frame body. Generated configs and Zapret lists fit well below it.
 pub const MAX_FRAME: usize = 1024 * 1024;
 
@@ -126,6 +126,9 @@ pub enum Refusal {
     Tls,
     #[error("the engine could not create its network interface")]
     Adapter,
+    /// The answer to [`Request::Status`] after the session ended for this reason.
+    #[error("another program keeps changing the routes or DNS")]
+    NetworkConflict,
     #[error("operation failed")]
     Failed,
 }

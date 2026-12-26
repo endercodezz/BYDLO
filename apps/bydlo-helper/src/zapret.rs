@@ -44,12 +44,15 @@ fn refusal(error: Error) -> Refusal {
 }
 
 impl<S: Services, B: Backend> Services for WithZapret<S, B> {
-    fn alive(&self) -> bool {
+    fn alive(&mut self) -> bool {
         if self.zapret.active() {
             self.zapret.alive()
         } else {
             self.inner.alive()
         }
+    }
+    fn ended(&mut self) -> Option<Refusal> {
+        self.inner.ended()
     }
     fn activity(&self) -> Activity {
         match self.inner.activity() {

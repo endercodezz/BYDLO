@@ -143,7 +143,7 @@ pub fn resource(value: &Net) -> Resource {
 }
 
 /// Current state of the object `target` names.
-fn observe(sys: &impl System, target: &Net) -> io::Result<Net> {
+pub fn observe(sys: &impl System, target: &Net) -> io::Result<Net> {
     Ok(match target {
         Net::Address(a) => Net::Address(Address {
             present: sys.address(&a.link, &a.cidr)?,

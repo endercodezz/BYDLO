@@ -103,6 +103,8 @@ pub enum Error {
     Tls,
     #[error("the engine could not create its network interface")]
     Adapter,
+    #[error("another program keeps changing the routes or DNS")]
+    NetworkConflict,
     #[error("engine process failed")]
     Process,
     #[error("local proxy port is unavailable")]

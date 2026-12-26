@@ -64,6 +64,11 @@ pub trait Backend {
     fn negotiated(&mut self) -> Vec<Self::Snapshot> {
         Vec::new()
     }
+    /// The present state of an applied change, read again during the session. Only for a
+    /// backend that calls [`Lease::reapply`].
+    fn current(&self, _applied: &Self::Snapshot) -> io::Result<Self::Snapshot> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     /// Return false on ownership mismatch. Compare again immediately before writing.
     fn replace(&mut self, expected: &Self::Snapshot, desired: &Self::Snapshot) -> io::Result<bool>;
 }
@@ -226,6 +231,34 @@ impl<B: Backend> Lease<B> {
             }
             Err(error) => Err(backend_error(error)),
         }
+    }
+
+    /// Put back the changes that another program undid during the session and return their
+    /// number. What that program left becomes the state to restore at the end.
+    pub fn reapply(&mut self) -> Result<usize, Error> {
+        if self.damaged {
+            return Err(Error::Invalid);
+        }
+        if self.checkpoint_pending {
+            return Err(Error::Pending);
+        }
+        let mut changed = 0;
+        for index in 0..self.journal.changes.len() {
+            let applied = &self.journal.changes[index].applied;
+            let current = self.backend.current(applied).map_err(backend_error)?;
+            if current == *applied {
+                continue;
+            }
+            changed += 1;
+            self.journal.changes[index].before = current;
+            self.checkpoint()?;
+            let c = &self.journal.changes[index];
+            // False: changed once more in between. The next check sees that.
+            self.backend
+                .replace(&c.before, &c.applied)
+                .map_err(backend_error)?;
+        }
+        Ok(changed)
     }
 
     /// Keep every applied change, for example a driver the user chose to install.

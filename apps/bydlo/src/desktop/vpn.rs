@@ -199,6 +199,7 @@ impl Vpn {
                 Ok(Err(Error::Authentication)) => Notice::LoginRefused,
                 Ok(Err(Error::Unreachable)) => Notice::ServerSilent,
                 Ok(Err(Error::Tls)) => Notice::TlsFailed,
+                Ok(Err(Error::NetworkConflict)) => Notice::NetworkConflict,
                 Ok(Err(Error::Adapter)) => Notice::AdapterFailed,
                 Ok(Err(Error::HelperRequired | Error::HelperUnavailable)) => Notice::HelperRequired,
                 Ok(Err(Error::Config(ConfigError::Option))) => Notice::UnsupportedOptions,

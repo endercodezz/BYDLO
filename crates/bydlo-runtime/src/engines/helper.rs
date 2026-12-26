@@ -344,6 +344,13 @@ async fn monitor(
                     activity: Activity::Idle,
                 },
             ) => return Ok(()),
+            // The helper has already rolled the session back.
+            (
+                false,
+                Response::Refused {
+                    reason: bydlo_ipc::Refusal::NetworkConflict,
+                },
+            ) => return Err(Error::NetworkConflict),
             _ => return Err(Error::Process),
         }
     }
@@ -640,6 +647,32 @@ mod tests {
             .await;
             assert_eq!(result, rollback);
         }
+    }
+
+    /// #939: the session ended, and a new one would end the same way.
+    #[tokio::test(start_paused = true)]
+    async fn a_network_conflict_is_reported_and_not_retried() {
+        let (client, mut server) = tokio::io::duplex(128);
+        let (_stop, rx) = oneshot::channel();
+        let helper = async {
+            let len = server.read_u32_le().await.unwrap();
+            server.read_exact(&mut vec![0; len as usize]).await.unwrap();
+            let answer = encode(&Response::Refused {
+                reason: bydlo_ipc::Refusal::NetworkConflict,
+            });
+            server.write_all(&answer.unwrap()).await.unwrap();
+        };
+        let session = monitor(
+            client,
+            rx,
+            Activity::Tun,
+            || Request::StopTun {},
+            limits::TUN_STOP,
+            std::future::ready(Ok(())),
+        );
+        let (result, ()) = tokio::join!(session, helper);
+        assert_eq!(result, Err(Error::NetworkConflict));
+        assert!(!Error::NetworkConflict.transient());
     }
 
     /// #909: the user learns the reason, and only a reason that can pass is tried again.

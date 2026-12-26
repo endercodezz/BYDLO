@@ -102,6 +102,8 @@ pub trait Launcher {
     /// The link of the child this helper started and has not stopped yet.
     fn child(&self) -> Option<String>;
     fn exited(&self) -> io::Result<bool>;
+    /// Routes, rules or `/etc/resolv.conf` may have changed since the last call.
+    fn disturbed(&self) -> bool;
     /// Stop and reap the own child. No-op without one. Never signals a stored PID.
     fn kill(&mut self) -> io::Result<()>;
 }
@@ -225,6 +227,17 @@ impl<H: Host> Backend for Linux<H> {
             Snapshot::Net(net) => Ok(Snapshot::Net(linux_net::capture(&self.host, net)?)),
         }
     }
+    fn current(&self, applied: &Snapshot) -> io::Result<Snapshot> {
+        Ok(match applied {
+            Snapshot::Device(device) => Snapshot::Device(Device {
+                engine: device.engine,
+                link: device.link.clone(),
+                up: self.host.link_exists(&device.link)?,
+                config: RefCell::default(),
+            }),
+            Snapshot::Net(net) => Snapshot::Net(linux_net::observe(&self.host, net)?),
+        })
+    }
     fn replace(&mut self, expected: &Snapshot, desired: &Snapshot) -> io::Result<bool> {
         self.policy
             .ensure_allowed(GuardedAction::PrivilegedOperation)
@@ -308,6 +321,9 @@ impl<H: Host> Platform for Linux<H> {
             None => false,
         }
     }
+    fn disturbed(&self) -> bool {
+        self.host.disturbed()
+    }
     fn dns_unchanged(&self) -> bool {
         H::environment().dns == DnsMode::Untouched
     }
@@ -368,6 +384,8 @@ mod tests {
         /// Checks that still find the new link down, as between sing-box's create and start.
         down_checks: Cell<usize>,
         bad_reply: bool,
+        /// No events, so nothing is checked.
+        quiet: bool,
         spawned: Vec<String>,
     }
     #[derive(Clone, Default)]
@@ -487,6 +505,9 @@ mod tests {
         }
         fn exited(&self) -> io::Result<bool> {
             Ok(self.0.borrow().exited)
+        }
+        fn disturbed(&self) -> bool {
+            !self.0.borrow().quiet
         }
         fn kill(&mut self) -> io::Result<()> {
             let mut world = self.0.borrow_mut();
@@ -612,6 +633,118 @@ mod tests {
                 assert!(world.net.addresses.is_empty());
                 assert!(world.net.writes >= fail);
             }
+        }
+    }
+
+    /// A session of sing-box on a system with a plain `/etc/resolv.conf`.
+    fn file_session(host: &FakeHost, dir: &std::path::Path) -> Network<Linux<FakeHost>> {
+        host.0.borrow_mut().net.resolv_conf = "nameserver 192.0.2.1\n".into();
+        let original = ENVIRONMENT.with(|e| {
+            e.replace(Environment {
+                ipv6: true,
+                dns: DnsMode::File,
+            })
+        });
+        let mut network = Network::open(dir, backend(host), policy()).unwrap();
+        network
+            .start_tun(TunEngine::SingBox, "test", &config(Engine::SingBox))
+            .unwrap();
+        ENVIRONMENT.with(|e| e.set(original));
+        network
+    }
+
+    /// #939: networkd removes foreign rules, NetworkManager rewrites resolv.conf.
+    #[test]
+    fn settings_removed_by_another_program_are_put_back() {
+        let host = FakeHost::default();
+        let dir = tempfile::tempdir().unwrap();
+        let mut network = file_session(&host, dir.path());
+        let applied = host.0.borrow().net.clone();
+        assert!(network.alive());
+        assert_eq!(host.0.borrow().net.writes, applied.writes);
+        {
+            let mut world = host.0.borrow_mut();
+            world.net.rules.clear();
+            world.net.routes.pop();
+            world.net.resolv_conf = "nameserver 192.0.2.2\n".into();
+            world.quiet = true;
+        }
+        // Without an event nothing is read or written.
+        assert!(network.alive());
+        assert!(host.0.borrow().net.rules.is_empty());
+        host.0.borrow_mut().quiet = false;
+        assert!(network.alive());
+        {
+            let world = host.0.borrow();
+            assert_eq!(world.net.rules.len(), applied.rules.len());
+            assert!(applied.rules.iter().all(|r| world.net.rules.contains(r)));
+            assert_eq!(world.net.routes.len(), applied.routes.len());
+            assert_eq!(world.net.resolv_conf, applied.resolv_conf);
+        }
+        network.stop_tun().unwrap();
+        let world = host.0.borrow();
+        assert!(clean(&world));
+        // The latest file of the other program, not the one from before the session.
+        assert_eq!(world.net.resolv_conf, "nameserver 192.0.2.2\n");
+    }
+
+    #[test]
+    fn a_conflict_with_another_program_ends_the_session() {
+        use crate::dispatch::Connection;
+        use bydlo_ipc::{Request, Response};
+        let refused = |reason| Response::Refused { reason };
+        // Another program undoes every repair, or takes resolv.conf over.
+        for (repeated, writes_allowed) in [(true, 3), (false, 0)] {
+            let host = FakeHost::default();
+            let dir = tempfile::tempdir().unwrap();
+            host.0.borrow_mut().net.resolv_conf = "nameserver 192.0.2.1\n".into();
+            let original = ENVIRONMENT.with(|e| {
+                e.replace(Environment {
+                    ipv6: true,
+                    dns: DnsMode::File,
+                })
+            });
+            let mut network = Network::open(dir.path(), backend(&host), policy()).unwrap();
+            let mut connection = Connection::default();
+            let mut ask = |request| connection.handle(&policy(), &mut network, &request).0;
+            ask(Request::Hello {
+                protocol: bydlo_ipc::PROTOCOL_VERSION,
+            });
+            let start = Request::StartTun {
+                engine: TunEngine::SingBox,
+                version: "test".into(),
+                config: config(Engine::SingBox),
+            };
+            assert_eq!(ask(start), Response::Done);
+            ENVIRONMENT.with(|e| e.set(original));
+            let mut repairs = 0;
+            let answer = loop {
+                {
+                    let mut world = host.0.borrow_mut();
+                    if repeated {
+                        world.net.rules.clear();
+                    } else {
+                        world.net.resolv_error = Some(io::ErrorKind::Unsupported);
+                    }
+                }
+                match ask(Request::Status {}) {
+                    Response::Status {
+                        activity: Activity::Tun,
+                    } => repairs += 1,
+                    answer => break answer,
+                }
+                assert!(repairs < 10, "endless repairs");
+            };
+            assert_eq!(answer, refused(Refusal::NetworkConflict));
+            assert_eq!(repairs, writes_allowed);
+            // The reason is told once. The rollback is complete.
+            assert_eq!(
+                ask(Request::Status {}),
+                Response::Status {
+                    activity: Activity::Idle
+                }
+            );
+            assert!(clean(&host.0.borrow()));
         }
     }
 
@@ -869,7 +1002,7 @@ mod tests {
             assert_eq!(world.net.dns.len(), 1);
             assert!(world.spawned[0].contains("\"mark\":25209"));
         }
-        assert!(Services::alive(&net));
+        assert!(Services::alive(&mut net));
         let journal = std::fs::read_to_string(dir.path().join("rollback.json")).unwrap();
         assert!(!journal.contains("fake-secret"));
         net.stop_tun().unwrap();

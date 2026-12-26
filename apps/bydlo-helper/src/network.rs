@@ -6,13 +6,21 @@ use bydlo_runtime::{
     safety::{GuardedAction, SafetyPolicy},
     zapret::Settings,
 };
-use std::path::Path;
+use std::{
+    collections::VecDeque,
+    path::Path,
+    time::{Duration, Instant},
+};
 
 /// Planning is read-only. All mutations including TUN creation must pass
 /// through Backend::replace so the before-image is durable before each write.
 pub trait Platform: Backend {
     fn alive(&self) -> bool {
         true
+    }
+    /// Something changed the network since the last call. Only a hint for a full check.
+    fn disturbed(&self) -> bool {
+        false
     }
     /// The platform cannot point the system DNS at the tunnel.
     fn dns_unchanged(&self) -> bool {
@@ -38,7 +46,15 @@ pub struct Network<B: Platform> {
     lease: Lease<B>,
     activity: Activity,
     policy: SafetyPolicy,
+    /// When settings of this session were put back.
+    repairs: VecDeque<Instant>,
+    ended: Option<Refusal>,
 }
+/// Two programs that undo each other's settings would never stop. The session ends instead
+/// when it needs more repairs than this within the period.
+const REPAIRS: usize = 3;
+const REPAIR_PERIOD: Duration = Duration::from_secs(60);
+
 impl<B: Platform> Network<B> {
     /// Only call with a service-owned directory, never the desktop data dir.
     pub fn open(dir: &Path, backend: B, policy: SafetyPolicy) -> Result<Self, Refusal> {
@@ -53,6 +69,8 @@ impl<B: Platform> Network<B> {
             lease,
             activity: Activity::Recovering,
             policy,
+            repairs: VecDeque::new(),
+            ended: None,
         };
         // A transient failure must leave RestoreNetwork available over IPC. A damaged
         // journal is reported there too instead of stopping the service.
@@ -71,6 +89,8 @@ impl<B: Platform> Network<B> {
             return Err(Refusal::InvalidConfig);
         }
         self.activity = Activity::Recovering;
+        self.repairs.clear();
+        self.ended = None;
         let output = Output::default();
         if let Err(error) = output.scope(|| self.lease.apply(targets)) {
             // A failed rollback is reported before the reason of the failed start.
@@ -82,6 +102,36 @@ impl<B: Platform> Network<B> {
         }
         self.activity = activity;
         Ok(())
+    }
+    /// Check the applied settings after a change in the system and put them back (#939).
+    fn keep(&mut self) -> bool {
+        if self
+            .policy
+            .ensure_allowed(GuardedAction::PrivilegedOperation)
+            .is_err()
+        {
+            return false;
+        }
+        let kept = match self.lease.reapply() {
+            Ok(0) => return true,
+            Ok(_) => {
+                let now = Instant::now();
+                self.repairs
+                    .retain(|time| now.duration_since(*time) < REPAIR_PERIOD);
+                self.repairs.push_back(now);
+                self.repairs.len() <= REPAIRS
+            }
+            Err(_) => false,
+        };
+        // Neither names nor addresses.
+        eprintln!(
+            "bydlo-helper: another program changed the network: {}",
+            if kept { "restored" } else { "session ended" }
+        );
+        if !kept {
+            self.ended = Some(Refusal::NetworkConflict);
+        }
+        kept
     }
     fn recover(&mut self) -> Result<(), Refusal> {
         self.policy
@@ -101,8 +151,13 @@ impl<B: Platform> Network<B> {
     }
 }
 impl<B: Platform> Services for Network<B> {
-    fn alive(&self) -> bool {
-        self.activity == Activity::Tun && self.lease.backend().alive()
+    fn alive(&mut self) -> bool {
+        self.activity == Activity::Tun
+            && self.lease.backend().alive()
+            && (!self.lease.backend().disturbed() || self.keep())
+    }
+    fn ended(&mut self) -> Option<Refusal> {
+        self.ended.take()
     }
     fn activity(&self) -> Activity {
         self.activity
