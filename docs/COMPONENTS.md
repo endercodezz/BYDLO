@@ -7,7 +7,7 @@ OpenVPN берётся из `pkgs.openvpn`.
 |---|---|
 | Windows | sing-box, Xray, AmneziaWG, OpenVPN; на x64 также zapret2 и стратегии Flowseal |
 | Linux | sing-box, Xray, AmneziaWG, OpenVPN с OpenSSL, zapret2 |
-| macOS | sing-box, Xray; на Apple Silicon также AmneziaWG и OpenVPN с OpenSSL |
+| macOS | sing-box, Xray; на Apple Silicon также AmneziaWG, OpenVPN с OpenSSL и tpws |
 | Android | sing-box (в том числе для OpenVPN), Xray и AmneziaWG одной библиотекой ([ADR-0016](ARCHITECTURE.md#adr-0016-одна-библиотека-движков-на-android)) |
 
 Версии и лицензии видны в «Настройки → Компоненты», из командной строки — `bydlo component sing-box`
