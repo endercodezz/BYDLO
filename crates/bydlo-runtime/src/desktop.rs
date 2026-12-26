@@ -569,6 +569,7 @@ mod tests {
         let (first_start, connected) = oneshot::channel();
         let mut session = Session {
             split_openvpn: false,
+            waiting: Default::default(),
             events: tokio::sync::broadcast::channel(1).1,
             stop: Some(stop),
             connected,

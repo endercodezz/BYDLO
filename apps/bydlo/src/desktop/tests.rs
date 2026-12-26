@@ -247,7 +247,7 @@ fn waiting_for_the_network_can_be_replaced(ui: &Desktop) {
     ui.set_selected(0);
     ui.invoke_select_language(Language::Ru);
     ui.set_phase(Phase::Connecting);
-    let toggled = Rc::new(Cell::new(0));
+    let toggled = Rc::new(std::cell::Cell::new(0));
     let count = toggled.clone();
     ui.on_toggle(move || count.set(count.get() + 1));
     slint::platform::update_timers_and_animations();
