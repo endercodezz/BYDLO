@@ -117,8 +117,9 @@ HTTP-прокси передаёт только TCP, сервер SOCKS може
 в блоках `ca`, `cert`, `key`, `tls-auth`, `tls-crypt`, `tls-crypt-v2`. Внешние файлы, плагины, скрипты, `management` и вложенные
 конфигурации запрещены. Сами сертификаты при импорте не проверяются.
 
-Строка `ignore-unknown-option` пропускается, `setenv opt …` проверяется как обычная директива, другие `setenv`, кроме
-`FORWARD_COMPATIBLE`, отклоняются. Кириллица и другие символы вне ASCII допустимы только в комментариях.
+Строки `ignore-unknown-option`, `fast-io`, `tun-ipv6`, `ping-timer-rem` и `tun-mtu-extra` пропускаются: на соединение
+они не влияют. `setenv opt …` проверяется как обычная директива, `setenv FORWARD_COMPATIBLE` и `setenv CLIENT_CERT`
+пропускаются, другие `setenv` отклоняются. Кириллица и другие символы вне ASCII допустимы только в комментариях.
 
 ## Свой JSON
 

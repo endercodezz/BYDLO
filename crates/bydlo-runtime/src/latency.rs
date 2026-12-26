@@ -7,7 +7,7 @@ use crate::{
 };
 use bydlo_core::profile::{Profile, Protocol};
 use std::{
-    net::{SocketAddr, TcpStream, ToSocketAddrs},
+    net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs},
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -100,10 +100,25 @@ impl Dial for Tcp {
     }
 }
 
+/// More than there are workers: a lookup that outlives its time limit keeps its slot, and the
+/// other servers still need theirs.
+const LOOKUPS: usize = WORKERS * 4;
+
 // Keep the permit until the resolver returns, including after the caller times out.
 fn lookup(host: String, port: u16) -> Option<Vec<SocketAddr>> {
-    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(WORKERS);
-    bounded_lookup(&SLOTS, LIMIT, move || {
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(LOOKUPS);
+    resolve(&SLOTS, host, port)
+}
+
+fn resolve(
+    slots: &'static tokio::sync::Semaphore,
+    host: String,
+    port: u16,
+) -> Option<Vec<SocketAddr>> {
+    if let Ok(ip) = host.parse::<IpAddr>() {
+        return Some(vec![SocketAddr::new(ip, port)]);
+    }
+    bounded_lookup(slots, LIMIT, move || {
         (host.as_str(), port)
             .to_socket_addrs()
             .map(|list| list.take(4).collect())
@@ -246,6 +261,17 @@ mod tests {
         assert!(bounded_lookup(&SLOTS, LIMIT, Vec::new).is_none());
         release.send(()).unwrap();
         finished.recv_timeout(LIMIT).unwrap();
+    }
+
+    #[test]
+    fn an_address_needs_no_lookup_slot() {
+        static NONE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
+        for ip in ["192.0.2.1", "2001:db8::1"] {
+            let address = SocketAddr::new(ip.parse().unwrap(), 443);
+            assert_eq!(resolve(&NONE, ip.into(), 443), Some(vec![address]));
+        }
+        // Without a slot a name is refused before anything asks the system.
+        assert_eq!(resolve(&NONE, "server.example".into(), 443), None);
     }
 
     /// Never opens a connection.
