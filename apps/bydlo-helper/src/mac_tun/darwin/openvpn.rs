@@ -1,7 +1,7 @@
 use super::{Net, Session, command, peer};
 use bydlo_core::profile::Secret;
 use bydlo_helper::{
-    cancel,
+    cancel, failure,
     openvpn::{management, monitor},
 };
 use bydlo_ipc::limits;
@@ -87,7 +87,7 @@ pub(super) fn start(s: &mut Session, cmd: &mut Command, config: Secret<String>) 
             monitor(input);
         }
     })?);
-    let plan = cancel::receive(&rx, limits::OPENVPN_CONNECT)??;
+    let plan = failure::connected(cancel::receive(&rx, limits::OPENVPN_CONNECT).flatten())?;
     let net = super::super::openvpn_net(&plan, &s.link)?;
     for prefix in plan.addresses {
         if !s.running() {

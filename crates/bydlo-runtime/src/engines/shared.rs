@@ -95,6 +95,14 @@ pub enum Error {
     ProxyUnsupported,
     #[error("strict Linux reverse path filtering (rp_filter) prevents device mode")]
     StrictReversePath,
+    #[error("the server refused the login")]
+    Authentication,
+    #[error("the server does not answer")]
+    Unreachable,
+    #[error("no secure connection to the server: check its certificate, the keys and the clock")]
+    Tls,
+    #[error("the engine could not create its network interface")]
+    Adapter,
     #[error("engine process failed")]
     Process,
     #[error("local proxy port is unavailable")]
@@ -120,7 +128,12 @@ impl Error {
     pub(crate) fn transient(self) -> bool {
         matches!(
             self,
-            Self::Process | Self::StartTimeout | Self::Exited | Self::HelperUnavailable
+            Self::Process
+                | Self::StartTimeout
+                | Self::Exited
+                | Self::HelperUnavailable
+                | Self::Unreachable
+                | Self::Adapter
         )
     }
 }

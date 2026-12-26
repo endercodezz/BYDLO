@@ -463,6 +463,12 @@ mod tests {
             }
             if engine == TunEngine::OpenVpn {
                 let transcript = if world.bad_reply {
+                    crate::failure::watch(
+                        Some(
+                            "AUTH: Received control message: AUTH_FAILED,fake-secret\n".as_bytes(),
+                        ),
+                        None::<io::Empty>,
+                    )?;
                     ">FATAL:fake-secret\n"
                 } else {
                     UP
@@ -585,10 +591,18 @@ mod tests {
                 }
                 let dir = tempfile::tempdir().unwrap();
                 let mut network = Network::open(dir.path(), backend(&host), policy()).unwrap();
+                // #909: only the code of the reason leaves the helper.
+                let reason = if engine == TunEngine::OpenVpn && fail == 0 {
+                    Refusal::Authentication
+                } else {
+                    Refusal::Failed
+                };
                 assert_eq!(
                     network.start_tun(engine, "test", &profile(engine)),
-                    Err(Refusal::Failed)
+                    Err(reason)
                 );
+                let answer = bydlo_ipc::encode(&bydlo_ipc::Response::Refused { reason }).unwrap();
+                assert!(!String::from_utf8_lossy(&answer).contains("fake-secret"));
                 assert_eq!(network.activity(), Activity::Idle);
                 network.restore_network().unwrap();
                 let world = host.0.borrow();

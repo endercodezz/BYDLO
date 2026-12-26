@@ -10,7 +10,7 @@ use bydlo_core::{
 use bydlo_helper::awg::Os as _;
 use bydlo_helper::{
     awg::{self, Awg, Step},
-    cancel,
+    cancel, failure,
     network::{Network, Platform},
 };
 use bydlo_ipc::{Config, Refusal, TunEngine, limits};
@@ -498,8 +498,8 @@ impl Device for Windows {
             c.args(args)
                 .current_dir(cwd)
                 .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
         });
         crate::windows_process::hide(&mut cmd);
         if present(session)? {
@@ -507,6 +507,7 @@ impl Device for Windows {
         }
         let mut child = cmd.spawn()?;
         let mut input = child.stdin().take().ok_or(io::ErrorKind::BrokenPipe)?;
+        let output = (child.stdout().take(), child.stderr().take());
         self.running = Some(Running {
             full_openvpn: false,
             session,
@@ -515,6 +516,7 @@ impl Device for Windows {
             control: None,
             _files: files,
         });
+        failure::watch(output.0, output.1)?;
         // Bound pipe writes even if the child dies or never reads its input.
         let writer = std::thread::Builder::new()
             .spawn(move || input.write_all(config.expose().as_bytes()))?;

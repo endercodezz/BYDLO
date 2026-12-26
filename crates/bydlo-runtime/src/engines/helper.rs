@@ -387,6 +387,18 @@ async fn begin(
             reason: bydlo_ipc::Refusal::StrictReversePath,
         } => return Err(Error::StrictReversePath),
         Response::Refused {
+            reason: bydlo_ipc::Refusal::Authentication,
+        } => return Err(Error::Authentication),
+        Response::Refused {
+            reason: bydlo_ipc::Refusal::Unreachable,
+        } => return Err(Error::Unreachable),
+        Response::Refused {
+            reason: bydlo_ipc::Refusal::Tls,
+        } => return Err(Error::Tls),
+        Response::Refused {
+            reason: bydlo_ipc::Refusal::Adapter,
+        } => return Err(Error::Adapter),
+        Response::Refused {
             reason: bydlo_ipc::Refusal::Busy,
         } => return Err(Error::Busy),
         Response::Refused {
@@ -627,6 +639,34 @@ mod tests {
             )
             .await;
             assert_eq!(result, rollback);
+        }
+    }
+
+    /// #909: the user learns the reason, and only a reason that can pass is tried again.
+    #[tokio::test]
+    async fn the_reason_of_a_failed_engine_reaches_the_app() {
+        use bydlo_ipc::Refusal;
+        for (reason, expected, transient) in [
+            (Refusal::Authentication, Error::Authentication, false),
+            (Refusal::Tls, Error::Tls, false),
+            (Refusal::Unreachable, Error::Unreachable, true),
+            (Refusal::Adapter, Error::Adapter, true),
+        ] {
+            let (client, mut server) = tokio::io::duplex(4096);
+            let request = TunRequest {
+                engine: TunEngine::OpenVpn,
+                version: "test".into(),
+                config: Secret::new("{}".into()),
+            };
+            let helper = async {
+                let len = server.read_u32_le().await.unwrap();
+                server.read_exact(&mut vec![0; len as usize]).await.unwrap();
+                let answer = encode(&Response::Refused { reason }).unwrap();
+                server.write_all(&answer).await.unwrap();
+            };
+            let (child, ()) = tokio::join!(begin(client, request), helper);
+            assert_eq!(child.err(), Some(expected));
+            assert_eq!(expected.transient(), transient);
         }
     }
 
