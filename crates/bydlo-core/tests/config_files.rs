@@ -38,7 +38,7 @@ fn malformed_optional_fields_warn_without_dropping_clash_profiles() {
     let result = clash(
         r#"
 proxies:
-  - {type: trojan, server: a.example.org, port: 443, password: sample, network: 42}
+  - {type: trojan, server: a.example.org, port: 443, password: sample, network: []}
   - {type: trojan, server: b.example.org, port: 443, password: sample, servername: " ", sni: edge.example.org}
   - {type: trojan, server: c.example.org, port: 443, password: sample, sni: false, name: []}
   - {type: trojan, server: d.example.org, port: 443, password: sample, network: tcp}
@@ -161,6 +161,8 @@ fn clash_reality_is_kept_or_skipped_but_never_saved_as_plain_tls() {
     let good = [
         "tls: true, flow: xtls-rprx-vision, client-fingerprint: firefox, reality-opts: {public-key: key, short-id: 0a1b}",
         "tls: true, reality-opts: {public-key: key, short-id: 12345678}",
+        "tls: true, reality-opts: {public-key: key, short-id: 0012}",
+        "tls: true, reality-opts: {public-key: key, short-id: 12e4}",
         "tls: true, reality-opts: {public-key: key, unknown: true}",
     ];
     let bad = [
@@ -188,9 +190,11 @@ fn clash_reality_is_kept_or_skipped_but_never_saved_as_plain_tls() {
             pair("sid", "0a1b")
         ]
     );
-    assert_eq!(options(1), [pair("pbk", "key"), pair("sid", "12345678")]);
-    let mut warnings = vec![Warning::Options(3)];
-    warnings.extend((4..=9).map(Warning::Skipped));
+    for (i, id) in ["12345678", "0012", "12e4"].into_iter().enumerate() {
+        assert_eq!(options(i + 1), [pair("pbk", "key"), pair("sid", id)]);
+    }
+    let mut warnings = vec![Warning::Options(5)];
+    warnings.extend((6..=11).map(Warning::Skipped));
     assert_eq!(list.warnings, warnings);
 }
 
@@ -230,4 +234,67 @@ fn a_small_mtu_needs_an_ipv4_only_tunnel() {
     assert!(parse(575, "0.0.0.0/0").is_err());
     assert!(parse(1279, "0.0.0.0/0,::/0").is_err());
     assert_eq!(parse(1280, "0.0.0.0/0,::/0"), Ok(Some(1280)));
+}
+
+#[test]
+fn clash_numbers_in_text_fields_keep_their_spelling() {
+    let long = "123456789012345678901234567890123456789012345678";
+    let spellings = [
+        "12345678", "0123", "0899", "0x1F", "+5", "-5", "1_000", "1.50", "1e5", "12e456", long,
+    ];
+    let mut text = String::from("proxies:\n");
+    for password in spellings {
+        text.push_str(&format!(
+            "  - {{type: trojan, name: 7, server: a.example.org, port: \"443\", password: {password}}}\n"
+        ));
+    }
+    let list = clash(&text).unwrap();
+    assert_eq!(list.warnings, []);
+    assert_eq!(list.profiles.len(), spellings.len());
+    for (profile, expected) in list.profiles.iter().zip(spellings) {
+        assert!(
+            matches!(&profile.credentials, Credentials::Password(s) if s.expose() == expected),
+            "{expected}"
+        );
+        assert_eq!(profile.profile.port.get(), 443);
+        assert_eq!(profile.profile.name.as_deref(), Some("7"));
+    }
+
+    // The shared fields of an anchor are read the same way.
+    let list = clash(
+        "base: &base {type: trojan, port: 443, password: 007}\nproxies:\n  - {<<: *base, server: a.example.org}\n",
+    )
+    .unwrap();
+    assert!(
+        matches!(&list.profiles[0].credentials, Credentials::Password(s) if s.expose() == "007")
+    );
+}
+
+#[test]
+fn clash_ports_are_whole_numbers_in_range() {
+    let entry = |port: &str| {
+        format!("  - {{type: trojan, server: a.example.org, port: {port}, password: sample}}\n")
+    };
+    let bad = [
+        "0",
+        "65536",
+        "\"65536\"",
+        "-1",
+        "443.0",
+        "4e2",
+        "0443",
+        "0x1BB",
+        "\"\"",
+        "\" 443\"",
+        "\"+443\"",
+        "true",
+        "[443]",
+    ];
+    let good = ["1", "65535", "\"1\"", "'65535'"];
+    let text: String = good.iter().chain(&bad).map(|port| entry(port)).collect();
+    let list = clash(&format!("proxies:\n{text}")).unwrap();
+    let ports: Vec<_> = list.profiles.iter().map(|p| p.profile.port.get()).collect();
+    assert_eq!(ports, [1, 65535, 1, 65535]);
+    let skipped: Vec<_> = (5..5 + bad.len()).map(Warning::Skipped).collect();
+    assert_eq!(list.warnings, skipped);
 }
