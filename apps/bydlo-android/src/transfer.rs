@@ -78,21 +78,9 @@ pub(crate) fn active(ui: &Desktop) -> Option<usize> {
 pub(crate) fn preview(
     ui: &Desktop,
     pending: &RefCell<Pending>,
-    mut contents: Contents,
+    contents: Contents,
     report: ImportReport,
 ) {
-    let skipped = contents.remove_desktop_profiles();
-    ui.set_transfer_desktop_skipped(skipped as i32);
-    if skipped > 0
-        && contents.count() == 0
-        && transfer::usable(&contents.exclusions, true).is_empty()
-    {
-        pending.borrow_mut().contents = None;
-        ui.set_transfer_preview(Default::default());
-        ui.set_transfer_step(0);
-        ui.set_notice(Notice::CustomDesktop);
-        return;
-    }
     ui.show_transfer(&contents);
     ui.set_transfer_invalid(report.invalid as i32);
     ui.set_transfer_options(report.ignored_options as i32);

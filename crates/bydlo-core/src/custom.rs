@@ -252,7 +252,10 @@ fn sing_box_files(value: &Value, parent: &str) -> Result<()> {
                     "netns" => true,
                     // A name of a list in a rule, or the list itself.
                     "rule_set" => remote_list(value),
-                    _ => key.ends_with("_path") || key.ends_with("_directory"),
+                    "plugin_opts" => plugin_file(value),
+                    _ => ["_path", "_directory", "_file", "_files"]
+                        .iter()
+                        .any(|suffix| key.ends_with(suffix)),
                 };
                 if file {
                     return Err(Refused::File);
@@ -293,12 +296,30 @@ fn remote_list(value: &Value) -> bool {
             .is_some_and(|items| items.iter().any(external))
 }
 
+/// `v2ray-plugin` takes options like `tls;cert=/path`, with `\` before special characters.
+fn plugin_file(value: &Value) -> bool {
+    value.as_str().is_some_and(|options| {
+        options.replace('\\', "").split(';').any(|option| {
+            let name = option.split('=').next().unwrap_or_default();
+            name.trim().eq_ignore_ascii_case("cert")
+        })
+    })
+}
+
 fn xray_files(value: &Value) -> Result<()> {
     match value {
         Value::Object(fields) => fields.iter().try_for_each(|(key, value)| {
             let key = key.to_lowercase();
-            // `webhook` in a routing rule reports connections to any address.
-            if key.ends_with("file") || key == "masterkeylog" || key == "webhook" {
+            // A VLESS outbound with `reverse` lets the server open connections from here.
+            if key == "reverse" {
+                return Err(Refused::Section);
+            }
+            // `webhook` in a routing rule reports connections to any address, `script` is a
+            // Lua file, and the xdrive transport can keep its data in a local folder.
+            // `bbrProfile` is a name, not a file.
+            if (key.ends_with("file") && !key.ends_with("profile"))
+                || ["masterkeylog", "webhook", "script", "xdrivesettings"].contains(&key.as_str())
+            {
                 return Err(Refused::File);
             }
             xray_files(value)
@@ -481,6 +502,18 @@ mod tests {
             ),
             ("/outbounds/0", "path", json!("/etc/x"), Refused::File),
             (
+                "/outbounds/0",
+                "plugin_opts",
+                json!("tls;c\\ert=/etc/x"),
+                Refused::File,
+            ),
+            (
+                "/route",
+                "dhcp_lease_files",
+                json!(["/etc/x"]),
+                Refused::File,
+            ),
+            (
                 "/route",
                 "rule_set",
                 json!([{"type":"local","path":"x"}]),
@@ -566,6 +599,26 @@ mod tests {
             ),
             (
                 "/outbounds/0/settings",
+                "reverse",
+                json!({"tag":"in"}),
+                Refused::Section,
+            ),
+            ("/routing", "script", json!("route.lua"), Refused::File),
+            ("", "dns", json!({"Script":"dns.lua"}), Refused::File),
+            (
+                "/outbounds/0/streamSettings",
+                "finalmask",
+                json!({"udp":[{"type":"noise","settings":{"script":"x.lua"}}]}),
+                Refused::File,
+            ),
+            (
+                "/outbounds/0/streamSettings",
+                "xdriveSettings",
+                json!({"service":"local","remoteFolder":"/tmp/x"}),
+                Refused::File,
+            ),
+            (
+                "/outbounds/0/settings",
                 "address",
                 json!("env:HOME"),
                 Refused::File,
@@ -574,6 +627,19 @@ mod tests {
             let text = edited(XRAY_DOC, pointer, key, value);
             assert_eq!(check(Engine::Xray, &text), Err(reason), "{pointer} {key}");
         }
+    }
+
+    #[test]
+    fn similar_harmless_fields_are_allowed() {
+        let stream = "/outbounds/0/streamSettings";
+        let quic = json!({"quicParams":{"bbrProfile":"standard"}});
+        check(Engine::Xray, &edited(XRAY_DOC, stream, "finalmask", quic)).unwrap();
+        let options = json!("tls;host=cert.example;certRaw=AA");
+        check(
+            Engine::SingBox,
+            &edited(SING, "/outbounds/0", "plugin_opts", options),
+        )
+        .unwrap();
     }
 
     #[test]

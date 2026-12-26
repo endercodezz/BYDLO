@@ -110,7 +110,6 @@ export enum Notice {
     own-engine-unsuitable,
     elevated,
     custom-rejected,
-    custom-desktop,
 }
 
 export struct AccentPreset {
@@ -702,7 +701,6 @@ export component Desktop inherits Window {
     in property <bool> transfer-has-appearance;
     /// Profiles in the file, those of subscriptions included.
     in property <int> transfer-count;
-    in property <int> transfer-desktop-skipped;
     // What content shared by another app has besides the profiles above.
     in property <int> transfer-invalid;
     in property <int> transfer-options;
@@ -906,7 +904,6 @@ export component Desktop inherits Window {
         if notice == Notice.own-engine-unsuitable { return @tr("The engine file you chose does not start or has another version. The version must match the one under Components in Settings."); }
         if notice == Notice.elevated { return @tr("BYDLO runs as administrator. Your own engine files and JSON work only without these rights: restart BYDLO as a normal user."); }
         if notice == Notice.custom-rejected { return @tr("This JSON is refused. BYDLO does not allow files, remote lists, TUN, an API, or ports open to the network."); }
-        if notice == Notice.custom-desktop { return @tr("Your own JSON works only in the desktop app."); }
         if notice == Notice.zapret-failed && zap-tpws { return @tr("tpws did not start. Install the helper, turn off device mode and the system proxy."); }
         if notice == Notice.zapret-failed { return @tr("Zapret did not start. Install the helper and turn off device mode."); }
         if notice == Notice.zapret-stopped && zap-tpws { return @tr("tpws stopped with an error. Check that the helper is running and turn tpws on again."); }
@@ -2342,8 +2339,7 @@ export component Desktop inherits Window {
             color: root.danger; wrap: word-wrap; font-size: 13px;
         }
         if root.transfer-step == 3 : Text {
-            text: root.transfer-desktop-skipped > 0 ? @tr("Android will skip {} desktop JSON profiles. Import the remaining items?", root.transfer-desktop-skipped)
-                : root.transfer-preview.length == 0 ? @tr("The file has no profiles.")
+            text: root.transfer-preview.length == 0 ? @tr("The file has no profiles.")
                 : @tr("Profiles in the file: {}. Existing profiles, subscriptions and exclusions are kept; identical ones are skipped.", root.transfer-count);
             color: root.muted; wrap: word-wrap; font-size: 13px;
         }

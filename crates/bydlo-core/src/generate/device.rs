@@ -276,6 +276,51 @@ pub fn android_xray(input: &str) -> Result<Secret<String>> {
     Ok(Secret::new(doc.to_string()))
 }
 
+/// The document of the local proxy on Android. sing-box reads the system DNS servers from
+/// `/etc/resolv.conf`, which Android does not have, so it gets a server by address (#994).
+/// Xray asks the system itself.
+pub fn android_proxy(
+    engine: Engine,
+    config: Secret<String>,
+    dns: Option<Ipv4Addr>,
+) -> Result<Secret<String>> {
+    if engine == Engine::Xray {
+        return Ok(config);
+    }
+    let address = dns.unwrap_or(DEVICE_DNS);
+    let mut doc: Value = serde_json::from_str(config.expose()).map_err(|_| Error::Schema)?;
+    let dns = doc
+        .as_object_mut()
+        .ok_or(Error::Schema)?
+        .entry("dns")
+        .or_insert(Value::Null);
+    if dns.is_null() {
+        *dns = json!({});
+    }
+    let servers = dns
+        .as_object_mut()
+        .ok_or(Error::Schema)?
+        .entry("servers")
+        .or_insert(Value::Null);
+    if servers.is_null() {
+        *servers = json!([]);
+    }
+    let servers = servers.as_array_mut().ok_or(Error::Schema)?;
+    if servers.is_empty() {
+        // The engine would add the system servers itself.
+        servers.push(json!({"type":"local"}));
+    }
+    for server in servers.iter_mut().filter(|s| s["type"] == "local") {
+        let mut direct = json!({"type":"udp","server":address});
+        // Rules refer to the server by its tag.
+        if let Some(tag) = server.get("tag") {
+            direct["tag"] = tag.clone();
+        }
+        *server = direct;
+    }
+    Ok(Secret::new(doc.to_string()))
+}
+
 fn bind_android(doc: &mut Value, dns: Ipv4Addr) {
     let tun = &mut doc["inbounds"][0];
     tun["mtu"] = json!(1500);
@@ -814,6 +859,33 @@ mod tests {
             rules.push(rules[0].clone());
             assert!(rebuild(engine, &bad.to_string()).is_err());
         }
+    }
+
+    #[test]
+    fn android_proxy_never_depends_on_resolv_conf() {
+        let run = |engine, text: &str, dns| {
+            let doc = android_proxy(engine, Secret::new(text.into()), dns);
+            doc.map(|doc| serde_json::from_str::<Value>(doc.expose()).unwrap())
+        };
+        let udp = json!([{"type":"udp","server":"1.1.1.1"}]);
+        for text in ["{}", r#"{"dns":null}"#, r#"{"dns":{"servers":[]}}"#] {
+            assert_eq!(
+                run(Engine::SingBox, text, None).unwrap()["dns"]["servers"],
+                udp
+            );
+        }
+        let text = r#"{"dns":{"servers":[{"type":"local","tag":"a","prefer_go":true},
+            {"type":"tls","tag":"b","server":"9.9.9.9"}],"final":"b"}}"#;
+        let doc = run(Engine::SingBox, text, Some([8, 8, 4, 4].into())).unwrap();
+        assert_eq!(
+            doc["dns"],
+            json!({"servers":[{"type":"udp","tag":"a","server":"8.8.4.4"},
+                {"type":"tls","tag":"b","server":"9.9.9.9"}],"final":"b"})
+        );
+        for text in ["[]", r#"{"dns":1}"#, r#"{"dns":{"servers":{}}}"#] {
+            assert!(run(Engine::SingBox, text, None).is_err());
+        }
+        assert_eq!(run(Engine::Xray, "{}", None).unwrap(), json!({}));
     }
 
     #[test]
