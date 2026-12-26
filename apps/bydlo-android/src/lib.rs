@@ -333,6 +333,12 @@ mod tests {
                 .dispatch_event(WindowEvent::PointerReleased { position, button });
             assert_eq!(ui.get_page(), page);
             assert_eq!(ui.get_phase(), Phase::Connected);
+            // "Back" returns to the first page and leaves the connection alone.
+            slint::platform::update_timers_and_animations();
+            let text = slint::SharedString::from(slint::platform::Key::Back);
+            ui.window().dispatch_event(WindowEvent::KeyPressed { text });
+            assert_eq!(ui.get_page(), 0);
+            assert_eq!(ui.get_phase(), Phase::Connected);
         }
         ui.invoke_toggle();
         assert_eq!(ui.get_phase(), Phase::Idle);

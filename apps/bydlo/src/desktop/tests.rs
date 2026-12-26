@@ -101,6 +101,14 @@ fn press(ui: &Desktop, label: &str) {
     slint::platform::update_timers_and_animations();
 }
 
+fn key(ui: &Desktop, key: slint::platform::Key) {
+    let text = slint::SharedString::from(key);
+    let window = ui.window();
+    window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window.dispatch_event(WindowEvent::KeyReleased { text });
+    slint::platform::update_timers_and_animations();
+}
+
 fn shows(ui: &Desktop, text: &str) -> bool {
     i_slint_backend_testing::ElementHandle::find_by_accessible_label(ui, text)
         .next()
@@ -269,6 +277,94 @@ fn waiting_for_the_network_can_be_replaced(ui: &Desktop) {
     ui.set_network_waiting(false);
     ui.set_phase(Phase::Idle);
     ui.set_selected(0);
+}
+
+/// #927: Escape and "Back" act as "Cancel", and the keyboard cannot leave an open dialog.
+fn dialogs_keep_the_keyboard(ui: &Desktop) {
+    use slint::platform::Key;
+    type Dialog = (&'static str, fn(&Desktop), &'static str);
+    let dialogs: [Dialog; 6] = [
+        (
+            "profile",
+            |ui| press(ui, "Изменить профиль «Helsinki»"),
+            "Имя профиля",
+        ),
+        (
+            "share",
+            |ui| {
+                press(ui, "Изменить профиль «Helsinki»");
+                press(ui, "Ссылка или QR-код…");
+            },
+            "Скопировать ссылку",
+        ),
+        (
+            "subscriptions",
+            |ui| ui.set_subscriptions_open(true),
+            "Ссылка HTTPS",
+        ),
+        ("login", |ui| ui.set_login_open(true), "Имя пользователя"),
+        (
+            "migration",
+            |ui| ui.set_migration_step(super::generated::MigrationStep::Confirm),
+            "Перенести",
+        ),
+        ("transfer", |ui| ui.set_transfer_step(1), "Повторите пароль"),
+    ];
+    show_whole_page(ui);
+    ui.invoke_select_language(Language::Ru);
+    ui.set_page(0);
+    let toggled = Rc::new(std::cell::Cell::new(0));
+    let count = toggled.clone();
+    ui.on_toggle(move || count.set(count.get() + 1));
+    let logins = Rc::new(std::cell::Cell::new(0));
+    let count = logins.clone();
+    ui.on_login_cancel(move || count.set(count.get() + 1));
+    for (name, open, content) in dialogs {
+        let show = || {
+            open(ui);
+            slint::platform::update_timers_and_animations();
+            assert!(shows(ui, content), "{name} is closed");
+        };
+        for close in [Key::Escape, Key::Back] {
+            for step in [Key::Tab, Key::Backtab] {
+                // More steps than any dialog has controls.
+                for steps in 0..12 {
+                    show();
+                    for _ in 0..steps {
+                        key(ui, step);
+                    }
+                    key(ui, close);
+                    assert!(!shows(ui, content), "{name} after {steps} steps");
+                }
+            }
+        }
+    }
+    assert_eq!((toggled.get(), logins.get()), (0, 48));
+    // The question about a deletion replaces the button that opened it.
+    press(ui, "Изменить профиль «Helsinki»");
+    press(ui, "Удалить…");
+    key(ui, Key::Escape);
+    assert!(!shows(ui, "Удалить профиль?"));
+    // A running operation keeps its dialog.
+    ui.set_transfer_step(1);
+    ui.set_transfer_busy(true);
+    slint::platform::update_timers_and_animations();
+    for close in [Key::Escape, Key::Back] {
+        key(ui, close);
+        assert_eq!(ui.get_transfer_step(), 1);
+    }
+    ui.set_transfer_busy(false);
+    slint::platform::update_timers_and_animations();
+    key(ui, Key::Escape);
+    assert_eq!(ui.get_transfer_step(), 0);
+    // Without a dialog "Back" returns to the first page.
+    for page in [1, 2, 0] {
+        ui.set_page(page);
+        slint::platform::update_timers_and_animations();
+        key(ui, Key::Back);
+        assert_eq!(ui.get_page(), 0);
+    }
+    assert_eq!(toggled.get(), 0);
 }
 
 /// #942: a missing excluded app is named in Settings and next to an active connection.
@@ -913,6 +1009,7 @@ fn mock_desktop_session() {
     waiting_for_the_network_can_be_replaced(&ui);
     ui.show_profiles(&vpn.profiles, 0);
     fields_and_lists_are_named(&ui);
+    dialogs_keep_the_keyboard(&ui);
     missing_excluded_apps_are_shown(&ui);
     for _ in 0..25 {
         vpn.toggle(&ui, policy, &store);
