@@ -13,8 +13,8 @@
 
 BYDLO is a free, open-source client for VPNs, proxies and tools that get around internet blocks. One window controls established
 engines (sing-box, Xray-core, AmneziaWG and OpenVPN), the DPI bypass tool
-[Zapret](https://github.com/Flowseal/zapret-discord-youtube) and
-[tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy), which carries Telegram traffic over WebSockets.
+[Zapret](https://github.com/bol-van/zapret2) with [Flowseal](https://github.com/Flowseal/zapret-discord-youtube)
+strategies on Windows and Linux, and [tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy), which carries Telegram traffic over WebSockets.
 
 <p align="center">
   <img src="docs/images/en/desktop-6.png" width="265" alt="VPN tab in the dark theme with an active simulated connection and two fictional profiles">
@@ -36,7 +36,8 @@ Version 0.9 is written from scratch and deliberately does less:
 - **Privacy:** no telemetry, no background requests by default, a log of every external request, and encrypted keys
   and passwords.
 - **Engines included:** BYDLO downloads nothing extra and checks each engine’s SHA-256 before its first launch
-  ([ADR-0013](docs/adr/0013-bundled-engines.md), in Russian).
+  ([ADR-0013](docs/adr/0013-bundled-engines.md), in Russian). The exception is OpenVPN on Linux, which needs
+  the `openvpn` package, version 2.6 or later.
 - **Windows, Linux, macOS and Android** ([what works where](docs/COMPATIBILITY.md), in Russian).
 
 The planned features are in place and manual testing remains. A public `0.9.0-beta` comes next, then `0.9.0` after a week
@@ -50,7 +51,8 @@ Until 0.9.0 ships, 0.4.x receives critical fixes only. Installers, `.deb` packag
 
 ## Installation
 
-There are no 0.9 builds yet. A release will contain these files, plus archives for manual extraction on desktop.
+There are no ready-made 0.9 builds yet, though the NixOS package can already be built from source. A release will contain
+these files, plus archives for manual extraction on desktop.
 
 | System | File |
 |---|---|
@@ -63,9 +65,10 @@ There are no 0.9 builds yet. A release will contain these files, plus archives f
 | macOS, Apple Silicon | `bydlo-<version>-macos-aarch64.pkg` |
 | Android 8.0 and later, arm64 | `bydlo-<version>-android-arm64-v8a.apk` |
 
-Sending the whole computer’s traffic through the VPN requires the BYDLO Helper service. The Windows and macOS installers
-set it up, Linux packages need [one command](docs/DESKTOP.md#установка-helper-на-linux) (in Russian), and the AppImage has
-a button in Settings.
+On a computer, Whole device mode, WireGuard, AmneziaWG, OpenVPN and Zapret require the BYDLO Helper service, and so does
+the system proxy on macOS. The Windows and macOS installers set it up, Linux packages need
+[one command](docs/DESKTOP.md#установка-helper-на-linux), the AppImage has a button in Settings, and NixOS has
+a [module](docs/NIXOS.md#модуль-nixos) (both guides are in Russian).
 
 The Windows and macOS builds have no developer signature, so the system will warn you about an unknown publisher.
 [VERIFY.md](docs/VERIFY.md) (in Russian) explains how to check a file and open the app.
@@ -101,7 +104,7 @@ You can support BYDLO by sending **Tether (USDT)** on the **TRON (TRC-20)** netw
 
 BYDLO builds on the work of
 [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube),
-[bol-van/zapret](https://github.com/bol-van/zapret),
+[bol-van/zapret2](https://github.com/bol-van/zapret2),
 [Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy),
 [SagerNet/sing-box](https://github.com/SagerNet/sing-box),
 [XTLS/Xray-core](https://github.com/XTLS/Xray-core),

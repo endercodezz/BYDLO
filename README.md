@@ -13,8 +13,9 @@
 
 BYDLO — бесплатный клиент с открытым исходным кодом для VPN, прокси и обхода блокировок. В одном окне он управляет
 готовыми движками — sing-box, Xray-core, AmneziaWG и OpenVPN, — а также
-[Zapret](https://github.com/Flowseal/zapret-discord-youtube) и
-[tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy).
+[Zapret](https://github.com/bol-van/zapret2) со стратегиями
+[Flowseal](https://github.com/Flowseal/zapret-discord-youtube) (в Windows и Linux) и
+[tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) для Telegram.
 
 <p align="center">
   <img src="docs/images/desktop-6.png" width="265" alt="Вкладка VPN в тёмной теме: имитация подключения активна, в списке два вымышленных профиля">
@@ -36,7 +37,7 @@ BYDLO — бесплатный клиент с открытым исходным
 - **Приватность:** нет телеметрии и фоновых запросов по умолчанию, все внешние запросы видны в журнале, а ключи
   и пароли зашифрованы.
 - **Движки в комплекте:** BYDLO ничего не докачивает и сверяет SHA-256 каждого движка перед первым запуском
-  ([ADR-0013](docs/adr/0013-bundled-engines.md)).
+  ([ADR-0013](docs/adr/0013-bundled-engines.md)). Исключение — OpenVPN в Linux: нужен пакет `openvpn` 2.6 или новее.
 - **Windows, Linux, macOS и Android** ([что где работает](docs/COMPATIBILITY.md)).
 
 Запланированные функции готовы, осталась ручная проверка. Затем выйдет публичная `0.9.0-beta`, а после недели без
@@ -50,7 +51,8 @@ BYDLO — бесплатный клиент с открытым исходным
 
 ## Установка
 
-Сборок 0.9 ещё нет. В релизе будут такие файлы, а для десктопа — ещё и архивы для ручной распаковки:
+Готовых сборок 0.9 ещё нет, только в NixOS пакет уже можно собрать из исходников. В релизе будут такие файлы,
+а для десктопа — ещё и архивы для ручной распаковки:
 
 | Система | Файл |
 |---|---|
@@ -63,8 +65,10 @@ BYDLO — бесплатный клиент с открытым исходным
 | macOS, Apple Silicon | `bydlo-<версия>-macos-aarch64.pkg` |
 | Android 8.0 и новее, arm64 | `bydlo-<версия>-android-arm64-v8a.apk` |
 
-Чтобы направить в VPN трафик всего компьютера, нужна служба BYDLO Helper. В Windows и macOS её ставит установщик,
-в Linux — [одна команда](docs/DESKTOP.md#установка-helper-на-linux), в AppImage — кнопка в настройках.
+На компьютере для режима «Всё устройство», WireGuard, AmneziaWG, OpenVPN и Zapret нужна служба BYDLO Helper,
+а в macOS — ещё и для системного прокси. В Windows и macOS её ставит установщик, в Linux —
+[одна команда](docs/DESKTOP.md#установка-helper-на-linux), в AppImage — кнопка в настройках, в NixOS —
+[модуль](docs/NIXOS.md#модуль-nixos).
 
 У сборок для Windows и macOS нет подписи разработчика, поэтому система предупредит о неизвестном издателе.
 Как проверить файл и открыть приложение — в [VERIFY.md](docs/VERIFY.md).
@@ -98,7 +102,7 @@ source scripts/env.sh   # PowerShell: . ./scripts/env.ps1
 
 BYDLO использует работу этих проектов:
 [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube),
-[bol-van/zapret](https://github.com/bol-van/zapret),
+[bol-van/zapret2](https://github.com/bol-van/zapret2),
 [Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy),
 [SagerNet/sing-box](https://github.com/SagerNet/sing-box),
 [XTLS/Xray-core](https://github.com/XTLS/Xray-core),
