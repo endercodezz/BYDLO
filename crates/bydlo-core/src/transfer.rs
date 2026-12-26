@@ -158,20 +158,6 @@ impl Contents {
         self.profiles.len() + self.feeds.iter().map(|f| f.profiles.len()).sum::<usize>()
     }
 
-    /// ADR-0017: desktop JSON is never imported on Android, including from subscriptions.
-    /// The caller displays the skipped count before the user accepts the rest.
-    pub fn remove_desktop_profiles(&mut self) -> usize {
-        let before = self.count();
-        let supported =
-            |item: &ImportedProfile| !matches!(item.profile.protocol, Protocol::Custom { .. });
-        self.profiles.retain(supported);
-        self.feeds.retain_mut(|feed| {
-            feed.profiles.retain(supported);
-            !feed.profiles.is_empty()
-        });
-        before - self.count()
-    }
-
     pub fn preview(&self) -> Preview {
         Preview {
             feeds: self
