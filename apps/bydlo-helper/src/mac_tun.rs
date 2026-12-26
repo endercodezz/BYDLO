@@ -259,7 +259,11 @@ pub(super) mod tests {
         >STATE:1,CONNECTED,SUCCESS,10.8.0.2,192.0.2.1,1194\n";
 
     fn transcript(text: &str, full: bool) -> io::Result<Net> {
-        let plan = bydlo_helper::openvpn::management(&mut text.as_bytes(), full)?;
+        let kind = bydlo_helper::openvpn::Kind {
+            full,
+            several: false,
+        };
+        let plan = bydlo_helper::openvpn::management(&mut text.as_bytes(), kind)?;
         openvpn_net(&plan, "utun7")
     }
 

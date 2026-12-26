@@ -495,7 +495,7 @@ mod tests {
                     &mut transcript.as_bytes(),
                     link,
                     Self::environment(),
-                    true,
+                    kind(true),
                 );
             }
             Ok(Vec::new())
@@ -526,6 +526,12 @@ mod tests {
         >UPDOWN:ENV,unrelated=fake-secret\r\n\
         >UPDOWN:ENV,END\r\n>STATE:1,CONNECTED,SUCCESS,10.8.0.2,\r\n";
     const KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+    fn kind(full: bool) -> crate::openvpn::Kind {
+        crate::openvpn::Kind {
+            full,
+            several: false,
+        }
+    }
     const NATIVE: [TunEngine; 2] = [TunEngine::AmneziaWg, TunEngine::OpenVpn];
     fn profile(engine: TunEngine) -> Config {
         if engine == TunEngine::AmneziaWg {
@@ -825,13 +831,18 @@ mod tests {
                 &mut input.as_bytes(),
                 "bydlo0",
                 FakeHost::environment(),
-                true,
+                kind(true),
             )
             .unwrap_err();
             assert!(!err.to_string().contains("fake-secret"));
         }
-        let split =
-            vpn::management(&mut UP.as_bytes(), "bydlo0", FakeHost::environment(), false).unwrap();
+        let split = vpn::management(
+            &mut UP.as_bytes(),
+            "bydlo0",
+            FakeHost::environment(),
+            kind(false),
+        )
+        .unwrap();
         assert_eq!(
             split.iter().filter(|n| matches!(n, Net::Route(_))).count(),
             1
@@ -846,7 +857,7 @@ mod tests {
                 &mut text.as_bytes(),
                 "bydlo0",
                 FakeHost::environment(),
-                full,
+                kind(full),
             )
             .unwrap();
             let mut found = nets.iter().filter_map(|net| match net {

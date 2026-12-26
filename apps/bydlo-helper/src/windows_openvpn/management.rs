@@ -1,5 +1,8 @@
 //! Reverse management channel. Only the helper chooses the endpoint and commands.
-use bydlo_helper::{cancel, openvpn::monitor};
+use bydlo_helper::{
+    cancel,
+    openvpn::{RELEASE, monitor},
+};
 use process_wrap::std::ChildWrapper;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
@@ -87,8 +90,7 @@ pub(super) fn accept(
 
 /// Returns the thread that follows the state for the rest of the session.
 pub(super) fn connect(mut socket: &TcpStream, deadline: Instant) -> io::Result<JoinHandle<()>> {
-    // Subscribe before releasing the initial hold.
-    socket.write_all(b"state on\nhold off\nhold release\n")?;
+    socket.write_all(RELEASE)?;
     let (rx, follower) = follow(BufReader::new(socket.try_clone()?))?;
     cancel::receive(&rx, deadline.saturating_duration_since(Instant::now()))??;
     Ok(follower)

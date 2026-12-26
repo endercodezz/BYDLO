@@ -481,11 +481,15 @@ async fn run_target() -> Result<(), String> {
 
 fn openvpn_profile(
     ca: &str,
-    port: u16,
+    ports: &[u16],
     password: &str,
 ) -> Result<bydlo_core::profile::ImportedProfile, String> {
+    let remotes: String = ports
+        .iter()
+        .map(|port| format!("remote {DEVICE_SERVER} {port}\n"))
+        .collect();
     let text = format!(
-        "client\ndev tun\nproto udp\nremote {DEVICE_SERVER} {port}\nnobind\n\
+        "client\ndev tun\nproto udp\n{remotes}nobind\n\
          remote-cert-tls server\n<ca>\n{}\n</ca>\n\
          <auth-user-pass>\n{OPENVPN_USER}\n{password}\n</auth-user-pass>\n",
         ca.trim()
@@ -498,14 +502,19 @@ fn openvpn_profile(
 /// OpenVPN through the helper, and the reasons of its failures (#909).
 async fn openvpn_cases(policy: SafetyPolicy, data: &Path, ca: &Path) -> Result<(), String> {
     let ca = std::fs::read_to_string(ca).map_err(|e| format!("OpenVPN CA: {e}"))?;
-    let profile = openvpn_profile(&ca, OPENVPN_PORT, PASSWORD)?;
+    let profile = openvpn_profile(&ca, &[OPENVPN_PORT], PASSWORD)?;
     device_case(policy, data, &profile, None).await?;
     println!("ok    OpenVPN device mode");
+    let profile = openvpn_profile(&ca, &[SILENT_PORT, OPENVPN_PORT], PASSWORD)?;
+    device_case(policy, data, &profile, None)
+        .await
+        .map_err(|e| format!("second server: {e}"))?;
+    println!("ok    OpenVPN second server after a silent one");
     for (port, password, expected) in [
         (OPENVPN_PORT, "wrong", engines::Error::Authentication),
         (SILENT_PORT, PASSWORD, engines::Error::Unreachable),
     ] {
-        let profile = openvpn_profile(&ca, port, password)?;
+        let profile = openvpn_profile(&ca, &[port], password)?;
         let mut engine = engines::session(policy);
         let started = engine
             .start(&Connection {

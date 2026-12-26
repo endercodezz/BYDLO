@@ -442,11 +442,7 @@ impl Host {
         let path = files.path().join("management.sock");
         let listener = UnixListener::bind(&path)?;
         listener.set_nonblocking(true)?;
-        let full = !config
-            .expose()
-            .lines()
-            .take_while(|line| !line.starts_with('<'))
-            .any(|line| line == "route-nopull");
+        let kind = bydlo_helper::openvpn::Kind::of(&config);
         let binary = match external_openvpn()? {
             Some(path) => path,
             None => Package::current(Id::OpenVpn)
@@ -485,14 +481,14 @@ impl Host {
         let pid = self.launch(cmd, link, files, Some(config))?;
         let mut socket = self.channel(pid, || listener.accept().map(|(s, _)| s))?;
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;
-        socket.write_all(b"state on\nhold release\n")?;
+        socket.write_all(bydlo_helper::openvpn::RELEASE)?;
         let (tx, rx) = mpsc::sync_channel(1);
         let name = link.to_owned();
         let env = Self::environment();
         let reader = std::thread::Builder::new().spawn(move || {
             use std::io::BufReader;
             let mut input = BufReader::new(socket);
-            let result = vpn::management(&mut input, &name, env, full);
+            let result = vpn::management(&mut input, &name, env, kind);
             let ok = result.is_ok();
             if tx.send(result).is_err() || !ok {
                 return;
