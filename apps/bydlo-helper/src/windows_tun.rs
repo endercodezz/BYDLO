@@ -116,6 +116,7 @@ pub(super) enum Change {
     Awg(Step),
 }
 struct Running {
+    full_openvpn: bool,
     session: u64,
     kind: Kind,
     child: Box<dyn ChildWrapper>,
@@ -245,6 +246,9 @@ impl Platform for Windows {
         let running = unsafe { WaitForSingleObject(child.as_raw_handle(), 0) } == WAIT_TIMEOUT;
         running
             && match job.kind {
+                Kind::OpenVpn if job.full_openvpn => {
+                    crate::windows_awg::check_openvpn_routes(windows_openvpn::ADAPTER).is_ok()
+                }
                 Kind::OpenVpn => matches!(exists(windows_openvpn::ADAPTER), Ok(true)),
                 _ => matches!(present(job.session), Ok(true)),
             }
@@ -389,18 +393,28 @@ impl Windows {
                 return Ok(false);
             }
             let config = desired.config.take().ok_or(io::ErrorKind::InvalidData)?;
+            let full_openvpn = !config
+                .expose()
+                .lines()
+                .take_while(|line| !line.starts_with('<'))
+                .any(|line| line == "route-nopull");
             let windows_openvpn::Session {
                 child,
                 files,
                 control,
             } = windows_openvpn::start(&self.dir, config)?;
             self.running = Some(Running {
+                full_openvpn,
                 session: desired.session,
                 kind: Kind::OpenVpn,
                 child,
                 control: Some(control),
                 _files: files,
             });
+            if full_openvpn {
+                // Keep the child under journal ownership even if verification fails.
+                crate::windows_awg::check_openvpn_routes(windows_openvpn::ADAPTER)?;
+            }
             return Ok(true);
         }
         replace_device(self, expected, desired)
@@ -491,6 +505,7 @@ impl Device for Windows {
         let mut child = cmd.spawn()?;
         let mut input = child.stdin().take().ok_or(io::ErrorKind::BrokenPipe)?;
         self.running = Some(Running {
+            full_openvpn: false,
             session,
             kind,
             child,

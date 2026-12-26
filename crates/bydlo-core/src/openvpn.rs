@@ -638,8 +638,17 @@ impl Config {
 
     /// Canonical text: allow-listed directives and inline blocks only. [`parse`] accepts it again.
     pub fn render(&self) -> Secret<String> {
+        self.render_profile(false)
+    }
+
+    /// An explicit request to keep the system defaults.
+    pub fn split_routes(&self) -> bool {
+        self.options.iter().any(|option| option == "route-nopull")
+    }
+
+    fn render_profile(&self, windows_full: bool) -> Secret<String> {
         // Allocate once. Growing would leave copies of the keys in freed memory.
-        let size = 256
+        let size = 512
             + self
                 .remotes
                 .iter()
@@ -670,7 +679,32 @@ impl Config {
             out.push_str("remote-random\n");
         }
         for option in &self.options {
+            if windows_full && option.starts_with("redirect-") {
+                continue;
+            }
             out.push_str(option);
+            out.push('\n');
+        }
+        if windows_full {
+            // A pushed ifconfig-ipv6 replaces the fallback. Without a server
+            // address DCO still needs a local IPv6 endpoint for redirect routes.
+            out.push_str("ifconfig-ipv6 fdfe:dcba:9876::2/64 fdfe:dcba:9876::1\n");
+            out.push_str("pull-filter ignore redirect-\nredirect-gateway def1 ipv6");
+            for flag in [
+                "local",
+                "autolocal",
+                "bypass-dhcp",
+                "bypass-dns",
+                "block-local",
+            ] {
+                if self.options.iter().any(|option| {
+                    option.starts_with("redirect-")
+                        && option.split_ascii_whitespace().any(|s| s == flag)
+                }) {
+                    out.push(' ');
+                    out.push_str(flag);
+                }
+            }
             out.push('\n');
         }
         if self.needs_credentials() {
@@ -706,7 +740,7 @@ impl Config {
         if self.needs_credentials() {
             return Err(Error::Missing("login"));
         }
-        let base = self.render();
+        let base = self.render_profile(!self.split_routes());
         let mut out = String::with_capacity(base.expose().len() + adapter.len() + 128);
         out.push_str(base.expose());
         let _ = write!(

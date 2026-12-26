@@ -57,6 +57,8 @@ pub enum Error {
     Journal,
     #[error("incompatible system proxy settings")]
     ProxyUnsupported,
+    #[error("strict Linux reverse path filtering (rp_filter) prevents device mode")]
+    StrictReversePath,
     #[error("engine process failed")]
     Process,
     #[error("local proxy port is unavailable")]

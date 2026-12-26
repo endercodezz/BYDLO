@@ -87,7 +87,40 @@ pub(super) struct Host {
     running: Option<Running>,
 }
 
+// The kernel uses max(all, interface). Ignore loopback and interfaces
+// without an active IPv4 default route (e.g. container bridges).
+fn strict_uplink(routes: &str, conf: &Path) -> io::Result<bool> {
+    let read = |dir: &str| -> io::Result<u8> {
+        std::fs::read_to_string(conf.join(dir).join("rp_filter"))?
+            .trim()
+            .parse()
+            .map_err(|_| io::ErrorKind::InvalidData.into())
+    };
+    let all = read("all")?;
+    for line in routes.lines().skip(1) {
+        let fields: Vec<_> = line.split_ascii_whitespace().collect();
+        if let [name, "00000000", _, flags, _, _, _, "00000000", ..] = fields.as_slice()
+            && *name != "lo"
+            && u32::from_str_radix(flags, 16).is_ok_and(|flags| flags & 1 != 0)
+            && all.max(read(name)?) == 1
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 impl Launcher for Host {
+    fn check_uplink() -> Result<(), bydlo_ipc::Refusal> {
+        use bydlo_ipc::Refusal;
+        let routes = std::fs::read_to_string("/proc/net/route").map_err(|_| Refusal::Failed)?;
+        match strict_uplink(&routes, Path::new("/proc/sys/net/ipv4/conf")) {
+            Ok(false) => Ok(()),
+            Ok(true) => Err(Refusal::StrictReversePath),
+            Err(_) => Err(Refusal::Failed),
+        }
+    }
+
     fn version(engine: TunEngine) -> Option<String> {
         if engine == TunEngine::OpenVpn {
             return openvpn_binary().ok().map(|_| "system".to_owned());
@@ -845,6 +878,26 @@ mod resolved {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reverse_path_check_uses_effective_mode_on_the_uplink() {
+        let dir = tempfile::tempdir().unwrap();
+        let routes = "Iface Destination Gateway Flags RefCnt Use Metric Mask\neth1 00000000 0 0000 0 0 0 00000000\neth0 00000000 0 0003 0 0 0 00000000\n";
+        for name in ["all", "eth0"] {
+            std::fs::create_dir(dir.path().join(name)).unwrap();
+        }
+        for (global, local, strict) in [
+            (0, 1, true),
+            (1, 0, true),
+            (2, 1, false),
+            (1, 2, false),
+            (0, 0, false),
+        ] {
+            std::fs::write(dir.path().join("all/rp_filter"), global.to_string()).unwrap();
+            std::fs::write(dir.path().join("eth0/rp_filter"), local.to_string()).unwrap();
+            assert_eq!(strict_uplink(routes, dir.path()).unwrap(), strict);
+        }
+    }
 
     #[test]
     fn merged_system_directory_resolves_before_checking_the_binary() {
