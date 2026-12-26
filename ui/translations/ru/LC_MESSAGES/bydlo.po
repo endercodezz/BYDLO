@@ -916,6 +916,14 @@ msgid "Xray does not connect to VLESS without TLS on a public server. Use sing-b
 msgstr "Xray не подключается к VLESS без TLS на публичный сервер. Используйте sing-box или профиль с TLS или REALITY."
 
 msgctxt "Desktop"
+msgid "Partial VPN"
+msgstr "Частичный VPN"
+
+msgctxt "Desktop"
+msgid "Linux blocks device mode with strict reverse path filtering (rp_filter). Use proxy mode or see the Linux requirements."
+msgstr "Строгая проверка обратного пути в Linux (rp_filter) мешает подключению. Выберите режим «Прокси» или проверьте требования к Linux."
+
+msgctxt "Desktop"
 msgid "Connected, but the system DNS is unchanged: another program manages /etc/resolv.conf. DNS queries may bypass the VPN."
 msgstr "Подключено, но системный DNS не изменён: файлом /etc/resolv.conf управляет другая программа. DNS-запросы могут идти мимо VPN."
 

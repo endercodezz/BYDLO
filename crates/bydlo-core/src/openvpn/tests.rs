@@ -242,6 +242,35 @@ fn logins_live_only_in_the_secret_and_never_in_errors_or_summary() {
 }
 
 #[test]
+fn windows_requests_both_defaults_unless_route_nopull() {
+    for extra in [
+        "",
+        "redirect-gateway def1\n",
+        "redirect-gateway ipv6 !ipv4\n",
+    ] {
+        let config = parse(&format!("{}{extra}", base())).unwrap();
+        let text = config.render_windows("BYDLO-OpenVPN").unwrap();
+        let lines: Vec<_> = text.expose().lines().collect();
+        assert!(lines.contains(&"redirect-gateway def1 ipv6"));
+        assert_eq!(
+            lines.iter().filter(|l| l.starts_with("redirect-")).count(),
+            1
+        );
+        assert!(lines.iter().any(|l| l.starts_with("ifconfig-ipv6 ")));
+    }
+    let split = parse(&format!(
+        "{}route-nopull\nroute 10.0.0.0 255.0.0.0\n",
+        base()
+    ))
+    .unwrap();
+    assert!(split.split_routes());
+    let text = split.render_windows("BYDLO-OpenVPN").unwrap();
+    assert!(text.expose().contains("route 10.0.0.0 255.0.0.0"));
+    assert!(!text.expose().contains("redirect-gateway"));
+    assert!(!text.expose().contains("ifconfig-ipv6"));
+}
+
+#[test]
 fn windows_configuration_adds_fixed_settings_only_for_valid_adapters() {
     let config = parse(&base()).unwrap();
     let text = config.render_windows("BYDLO-OpenVPN").unwrap();

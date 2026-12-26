@@ -172,6 +172,43 @@ fn luid(name: &str) -> io::Result<Option<u64>> {
         code => Err(io::Error::from_raw_os_error(code as i32)),
     }
 }
+/// Query the route table only. A CONNECTED event alone does not prove that
+/// OpenVPN installed redirect routes on the dedicated DCO adapter.
+pub(super) fn check_openvpn_routes(adapter: &str) -> io::Result<()> {
+    let interface = luid(adapter)?.ok_or(io::ErrorKind::NotFound)?;
+    check_defaults(interface, |ip| {
+        Ok(system_route(ip)?.map(|route| route.interface))
+    })
+}
+
+fn check_defaults(
+    interface: u64,
+    lookup: impl Fn(IpAddr) -> io::Result<Option<u64>>,
+) -> io::Result<()> {
+    // One destination per IPv4 /1 and a global unicast IPv6 destination.
+    for ip in [
+        IpAddr::from([64, 0, 0, 1]),
+        IpAddr::from([192, 0, 2, 1]),
+        PUBLIC_IPV6.into(),
+    ] {
+        match lookup(ip)? {
+            Some(id) if id == interface => (),
+            None if ip.is_ipv6() => (), // No IPv6 connectivity to leak.
+            _ => return Err(io::Error::other("OpenVPN redirect routes missing")),
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn openvpn_rejects_an_isp_default_for_either_family() {
+    assert!(check_defaults(7, |_| Ok(Some(7))).is_ok());
+    assert!(check_defaults(7, |ip| Ok(ip.is_ipv4().then_some(7))).is_ok());
+    for v4 in [true, false] {
+        assert!(check_defaults(7, |ip| Ok(Some(if ip.is_ipv4() == v4 { 9 } else { 7 }))).is_err());
+    }
+}
+
 fn pipe_server_pid(pipe: &std::fs::File) -> io::Result<u32> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::System::Pipes::GetNamedPipeServerProcessId;

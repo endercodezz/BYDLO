@@ -170,6 +170,7 @@ impl Vpn {
                 }
             }
             self.session = None;
+            ui.set_split_openvpn(false);
             self.previous = None;
             ui.set_phase(Phase::Idle);
             if ui.get_notice() == Notice::DnsUnchanged {
@@ -186,6 +187,7 @@ impl Vpn {
                 Ok(Err(Error::Unsupported)) => Notice::ProtocolUnsupported,
                 Ok(Err(Error::AmneziaWgMissing)) => Notice::AwgMissing,
                 Ok(Err(Error::OpenVpnMissing)) => Notice::OpenvpnMissing,
+                Ok(Err(Error::StrictReversePath)) => Notice::StrictReversePath,
                 Ok(Err(Error::HelperRequired)) => Notice::HelperRequired,
                 Ok(Err(Error::Config(ConfigError::Option))) => Notice::UnsupportedOptions,
                 Ok(Err(Error::Config(ConfigError::PlainVless))) => Notice::XrayPlainVless,
@@ -204,6 +206,7 @@ impl Vpn {
                 _ => Phase::Connecting,
             };
             if phase != ui.get_phase() {
+                ui.set_split_openvpn(session.split_openvpn);
                 ui.set_phase(phase);
                 if phase == Phase::Connected && session.dns_unchanged() {
                     ui.set_notice(Notice::DnsUnchanged);

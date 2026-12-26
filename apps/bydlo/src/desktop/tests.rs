@@ -81,7 +81,14 @@ fn click(ui: &Desktop, x: f32, y: f32) {
         .dispatch_event(WindowEvent::PointerReleased { position, button });
 }
 
+/// Element queries skip what a ScrollView clips, so make the window as tall as any page.
+fn show_whole_page(ui: &Desktop) {
+    ui.window().set_size(slint::LogicalSize::new(820., 4000.));
+    slint::platform::update_timers_and_animations();
+}
+
 /// Activate a button as assistive technology does.
+#[track_caller]
 fn press(ui: &Desktop, label: &str) {
     use i_slint_backend_testing::{AccessibleRole, ElementQuery};
     ElementQuery::from_root(ui)
@@ -163,6 +170,7 @@ fn missing_excluded_apps_are_shown(ui: &Desktop) {
     let text = "Не найдены на устройстве: org.example.typo. Приложение с опечаткой в имени \
                 пакета пойдёт через VPN. Сюда могут попасть и приложения без значка в меню.";
     let device = ui.get_device_mode();
+    show_whole_page(ui);
     ui.set_android(true);
     ui.set_device_mode_available(true);
     ui.set_page(2);
@@ -228,6 +236,7 @@ fn fields_and_lists_are_named(ui: &Desktop) {
     };
     let (mock, zapret) = (ui.get_mock(), ui.get_zap_supported());
     let (available, device) = (ui.get_device_mode_available(), ui.get_device_mode());
+    show_whole_page(ui);
     ui.invoke_select_language(Language::Ru);
     ui.set_mock(false);
     ui.set_zap_supported(true);

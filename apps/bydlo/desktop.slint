@@ -83,6 +83,7 @@ export enum Notice {
     unsupported-options,
     xray-plain-vless,
     dns-unchanged,
+    strict-reverse-path,
     version-mismatch,
     helper-installed,
     helper-removed,
@@ -519,6 +520,7 @@ export component Desktop inherits Window {
     in-out property <int> zap-strategy;
     in-out property <int> zap-game;
     in property <Phase> phase;
+    in property <bool> split-openvpn;
     in property <bool> loading;
     in property <bool> tool-busy;
     /// Saved TgWsProxy settings and the values being edited (ADR-0009).
@@ -686,6 +688,7 @@ export component Desktop inherits Window {
     private property <[string]> pages: [@tr("VPN"), @tr("Tools"), @tr("Settings")];
     private property <[image]> symbols: [@image-url("../../ui/icons/vpn.svg"), @image-url("../../ui/icons/tools.svg"), @image-url("../../ui/icons/settings.svg")];
     out property <string> status: phase == Phase.connecting ? @tr("Connecting…") :
+        phase == Phase.connected && split-openvpn ? @tr("Partial VPN") :
         phase == Phase.connected ? (device-active ? @tr("Connected · whole device") : @tr("Connected")) :
         phase == Phase.stopping ? @tr("Stopping…") : @tr("Disconnected");
     out property <bool> offer-paste: profiles.length == 0 && phase == Phase.idle;
@@ -791,6 +794,7 @@ export component Desktop inherits Window {
         if notice == Notice.transfer-write-failed { return @tr("Cannot write the file. Choose another folder."); }
         if notice == Notice.unsupported-options { return @tr("This profile uses unsupported connection options."); }
         if notice == Notice.xray-plain-vless { return @tr("Xray does not connect to VLESS without TLS on a public server. Use sing-box or a profile with TLS or REALITY."); }
+        if notice == Notice.strict-reverse-path { return @tr("Linux blocks device mode with strict reverse path filtering (rp_filter). Use proxy mode or see the Linux requirements."); }
         if notice == Notice.dns-unchanged { return @tr("Connected, but the system DNS is unchanged: another program manages /etc/resolv.conf. DNS queries may bypass the VPN."); }
         if notice == Notice.version-mismatch { return @tr("The helper or a component does not match this BYDLO version. Reinstall BYDLO and the helper."); }
         return "";
@@ -885,7 +889,7 @@ export component Desktop inherits Window {
                         status: root.loading && root.profiles.length == 0 ? @tr("Updating profiles…") :
                             root.failed ? @tr("Connection error") :
                             root.phase == Phase.stopping ? @tr("Please wait") :
-                            root.phase == Phase.connected ? @tr("Connected") : root.status;
+                            root.phase == Phase.connected && !root.split-openvpn ? @tr("Connected") : root.status;
                         ink: root.status-color;
                         canvas: root.canvas;
                         empty: root.offer-paste;
