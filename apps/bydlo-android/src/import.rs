@@ -63,18 +63,21 @@ impl Importer {
         let weak = ui.as_weak();
         let this = importer.clone();
         ui.on_login_submit(move |user, password| {
-            let Some(ui) = weak.upgrade() else { return };
+            let Some(ui) = weak.upgrade() else {
+                return true;
+            };
             let Some((mut config, name)) = this.login.borrow_mut().take() else {
-                return;
+                return true;
             };
             if config.set_credentials(&user, &password).is_err() {
-                ui.set_notice(Notice::InvalidLogin);
-                return;
+                *this.login.borrow_mut() = Some((config, name));
+                return false;
             }
             match import::openvpn_import(*config, name) {
                 Ok(data) => this.add(&ui, data),
                 Err(_) => ui.set_notice(Notice::OpenvpnRejected),
             }
+            true
         });
         let login = importer.login.clone();
         ui.on_login_cancel(move || {

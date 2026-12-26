@@ -361,6 +361,20 @@ fn dialogs_keep_the_keyboard(ui: &Desktop) {
         }
     }
     assert_eq!((toggled.get(), logins.get()), (0, 48));
+    // #1005: a login that cannot be used does not lose the chosen file.
+    let usable = Rc::new(std::cell::Cell::new(false));
+    let answer = usable.clone();
+    ui.on_login_submit(move |_, _| answer.get());
+    let reason = "Логин OpenVPN не указан или содержит недопустимые символы.";
+    ui.set_login_open(true);
+    slint::platform::update_timers_and_animations();
+    assert!(!shows(ui, reason));
+    press(ui, "Сохранить");
+    assert!(ui.get_login_open() && shows(ui, reason));
+    usable.set(true);
+    press(ui, "Сохранить");
+    assert!(!ui.get_login_open() && !shows(ui, reason));
+    assert_eq!(logins.get(), 48);
     // The question about a deletion replaces the button that opened it.
     press(ui, "Изменить профиль «Helsinki»");
     press(ui, "Удалить…");

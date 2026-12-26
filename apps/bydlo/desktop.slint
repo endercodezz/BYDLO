@@ -693,6 +693,7 @@ export component Desktop inherits Window {
     out property <string> log-peer-lookup: @tr("AmneziaWG peer lookup");
     out property <string> log-telegram: @tr("Telegram connection");
     in-out property <bool> login-open;
+    private property <bool> login-wrong;
     in property <bool> driver-busy;
     private property <bool> consent-open;
     // .bydlo transfer sheet: 0 closed, 1 export, 2 import password, 3 import preview.
@@ -751,7 +752,8 @@ export component Desktop inherits Window {
             + (items.length > 2 ? ", " + name[items[2]] : "")
             + (items.length > 3 ? ", " + name[items[3]] : "");
     }
-    callback login-submit(string, string);
+    /// False: the login cannot be used, and the dialog stays open.
+    callback login-submit(string, string) -> bool;
     callback login-cancel();
     callback install-driver();
     callback telegram();
@@ -2194,7 +2196,7 @@ export component Desktop inherits Window {
         open: root.dialog-open; surface: root.sheet-color; line: root.line; limit: 420px; gap: 12px;
         cancel => {
             if root.login-open { root.login-cancel(); }
-            root.login-open = false; root.consent-open = false; root.helper-step = 0;
+            root.login-open = false; root.login-wrong = false; root.consent-open = false; root.helper-step = 0;
             user.text = ""; password.text = "";
         }
         if root.login-open : Text {
@@ -2213,6 +2215,10 @@ export component Desktop inherits Window {
             visible: root.login-open; height: root.login-open ? self.preferred-height : 0px;
             placeholder-text: @tr("Password"); input-type: InputType.password;
             accessible-label: self.placeholder-text;
+        }
+        if root.login-open && root.login-wrong : Text {
+            text: @tr("OpenVPN login is missing or contains unsupported characters.");
+            color: root.danger; wrap: word-wrap; font-size: 13px;
         }
         if root.consent-open : Text {
             text: @tr("Install the OpenVPN DCO driver?");
@@ -2242,7 +2248,8 @@ export component Desktop inherits Window {
                 label: root.login-open ? @tr("Save") : root.helper-step == 2 ? @tr("Remove") : @tr("Install");
                 activate => {
                     if root.login-open {
-                        root.login-submit(user.text, password.text);
+                        root.login-wrong = !root.login-submit(user.text, password.text);
+                        if root.login-wrong { return; }
                         root.login-open = false;
                     } else if root.helper-step != 0 {
                         root.setup-helper(root.helper-step == 1);
