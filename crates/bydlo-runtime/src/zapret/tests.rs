@@ -46,7 +46,7 @@ impl Backend for Fake {
     fn spawn(&mut self, _: &Plan) -> Result<(), ()> {
         self.record("spawn")
     }
-    fn install_table(&mut self, _: &Nft) -> Result<(), ()> {
+    fn install_table(&mut self, _: &Firewall) -> Result<(), ()> {
         self.record("install")
     }
     fn remove_owned_table(&mut self) -> Result<(), ()> {
@@ -144,4 +144,19 @@ fn linux_rolls_back_before_stopping() {
             ["prepare", "spawn", "install", "rollback", "wait", "finish"]
         );
     }
+}
+
+#[test]
+fn tpws_keeps_running_while_its_rules_remain() {
+    let (mut session, settings) = fixture(Platform::MacOs);
+    session.start(&settings).unwrap();
+    session.backend.fail = Some("rollback");
+    // Without tpws the redirected connections would go nowhere.
+    assert_eq!(session.stop(), Err(Error::Cleanup));
+    assert_eq!(
+        session.backend.calls,
+        ["prepare", "spawn", "install", "rollback"]
+    );
+    session.stop().unwrap();
+    assert_eq!(session.backend.calls[4..], ["rollback", "wait", "finish"]);
 }

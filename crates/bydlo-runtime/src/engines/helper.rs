@@ -548,14 +548,14 @@ impl guardian::Network for MacProxy {
 
 /// Zapret run by the helper. The helper stops it when this pipe closes,
 /// so dropping the session without `stop` still ends interception.
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 #[allow(missing_debug_implementations)]
 pub struct ZapretSession {
     stop: Option<oneshot::Sender<()>>,
     task: JoinHandle<Result<(), Error>>,
     ended: tokio::sync::watch::Receiver<()>,
 }
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "macos"))]
 impl ZapretSession {
     pub async fn start(settings: crate::zapret::Settings) -> Result<Self, Error> {
         ensure_process_allows(GuardedAction::StartEngine)?;

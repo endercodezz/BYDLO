@@ -14,7 +14,7 @@
 BYDLO — бесплатный клиент с открытым исходным кодом для VPN, прокси и обхода блокировок. В одном окне он управляет
 готовыми движками — sing-box, Xray-core, AmneziaWG и OpenVPN, — а также
 [Zapret](https://github.com/bol-van/zapret2) со стратегиями
-[Flowseal](https://github.com/Flowseal/zapret-discord-youtube) (в Windows и Linux) и
+[Flowseal](https://github.com/Flowseal/zapret-discord-youtube) (в Windows и Linux), `tpws` (в macOS) и
 [tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy) для Telegram.
 
 <p align="center">
@@ -68,7 +68,7 @@ BYDLO — бесплатный клиент с открытым исходным
 
 Архитектура — `x86_64` для процессоров Intel и AMD, `aarch64` для ARM64. На Windows ARM64 нет Zapret.
 
-На компьютере для режима «Всё устройство», WireGuard, AmneziaWG, OpenVPN и Zapret нужна служба BYDLO Helper,
+На компьютере для режима «Всё устройство», WireGuard, AmneziaWG, OpenVPN и обхода DPI нужна служба BYDLO Helper,
 а в macOS — ещё и для системного прокси. В Windows и macOS её ставит установщик, в Linux —
 [одна команда](docs/DESKTOP.md#установка-helper-на-linux), в AppImage — кнопка в настройках, в NixOS —
 [модуль](docs/NIXOS.md#модуль-nixos).
@@ -107,6 +107,7 @@ source scripts/env.sh   # PowerShell: . ./scripts/env.ps1
 BYDLO использует работу этих проектов:
 [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube),
 [bol-van/zapret2](https://github.com/bol-van/zapret2),
+[bol-van/zapret](https://github.com/bol-van/zapret),
 [Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy),
 [SagerNet/sing-box](https://github.com/SagerNet/sing-box),
 [XTLS/Xray-core](https://github.com/XTLS/Xray-core),

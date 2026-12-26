@@ -34,6 +34,7 @@ fn versions(text: &mut String) {
         Id::AmneziaWg,
         Id::OpenVpn,
         Id::Zapret2,
+        Id::Tpws,
         Id::FlowsealZapret,
     ] {
         if let Ok(package) = Package::current(id) {

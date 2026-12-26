@@ -67,6 +67,8 @@ pub enum Id {
     Xray,
     /// bol-van/zapret2: `winws2`/`nfqws2`, WinDivert and the upstream Lua library.
     Zapret2,
+    /// `tpws` of the first bol-van/zapret, only for macOS (ADR-0019).
+    Tpws,
     /// Flowseal strategy data for zapret2: blobs, host lists and Flowseal Lua scripts.
     FlowsealZapret,
     AmneziaWg,
@@ -86,6 +88,7 @@ impl Id {
             Self::SingBox => Engine::SingBox.as_str(),
             Self::Xray => Engine::Xray.as_str(),
             Self::Zapret2 => "zapret2",
+            Self::Tpws => "tpws",
             Self::FlowsealZapret => "flowseal-zapret",
             Self::AmneziaWg => "amneziawg",
             Self::OpenVpn => "openvpn",
@@ -312,6 +315,17 @@ impl Package {
                     cabinet: None,
                 }
             }
+            Id::Tpws => Layout {
+                prefix: format!("zapret-v{}/", self.version),
+                executable: "tpws".into(),
+                // One file for both processor types.
+                files: vec![
+                    ("binaries/mac64/tpws".into(), "tpws".into()),
+                    ("docs/LICENSE.txt".into(), "LICENSE".into()),
+                ],
+                dirs: Vec::new(),
+                cabinet: None,
+            },
             Id::FlowsealZapret => Layout {
                 prefix: format!("zapret-discord-youtube-{}/", self.version),
                 // Data only: no program from this archive is ever started.

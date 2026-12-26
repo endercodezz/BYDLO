@@ -14,7 +14,7 @@
 BYDLO is a free, open-source client for VPNs, proxies and tools that get around internet blocks. One window controls established
 engines (sing-box, Xray-core, AmneziaWG and OpenVPN), the DPI bypass tool
 [Zapret](https://github.com/bol-van/zapret2) with [Flowseal](https://github.com/Flowseal/zapret-discord-youtube)
-strategies on Windows and Linux, and [tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy), which carries Telegram traffic over WebSockets.
+strategies on Windows and Linux, `tpws` on macOS, and [tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy), which carries Telegram traffic over WebSockets.
 
 <p align="center">
   <img src="docs/images/en/desktop-6.png" width="265" alt="VPN tab in the dark theme with an active simulated connection and two fictional profiles">
@@ -66,7 +66,7 @@ these files, plus archives for manual extraction on desktop.
 
 `<arch>` is `x86_64` for Intel and AMD processors or `aarch64` for ARM64. Zapret is not available on Windows ARM64.
 
-On a computer, Whole device mode, WireGuard, AmneziaWG, OpenVPN and Zapret require the BYDLO Helper service, and so does
+On a computer, Whole device mode, WireGuard, AmneziaWG, OpenVPN and the DPI bypass require the BYDLO Helper service, and so does
 the system proxy on macOS. The Windows and macOS installers set it up, Linux packages need
 [one command](docs/DESKTOP.md#установка-helper-на-linux), the AppImage has a button in Settings, and NixOS has
 a [module](docs/NIXOS.md#модуль-nixos) (both guides are in Russian).
@@ -107,6 +107,7 @@ You can support BYDLO by sending **Tether (USDT)** on the **TRON (TRC-20)** netw
 BYDLO builds on the work of
 [Flowseal/zapret-discord-youtube](https://github.com/Flowseal/zapret-discord-youtube),
 [bol-van/zapret2](https://github.com/bol-van/zapret2),
+[bol-van/zapret](https://github.com/bol-van/zapret),
 [Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy),
 [SagerNet/sing-box](https://github.com/SagerNet/sing-box),
 [XTLS/Xray-core](https://github.com/XTLS/Xray-core),

@@ -12,8 +12,6 @@
 
 #[cfg(target_os = "linux")]
 mod linux_host;
-#[cfg(target_os = "linux")]
-mod linux_zapret_host;
 #[cfg(windows)]
 mod windows_awg;
 #[cfg(windows)]
@@ -38,6 +36,8 @@ mod owner;
 mod server;
 #[cfg(windows)]
 mod service;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix_zapret_host;
 
 use anyhow::{Context, Result, bail};
 use bydlo_runtime::safety::{GuardedAction, SafetyPolicy};
@@ -142,7 +142,7 @@ fn serve(owner: Owner, policy: SafetyPolicy) -> Result<()> {
     // `open` verified the root-owned helper directory and created the state directory.
     let exe = std::env::current_exe().context("cannot locate the helper binary")?;
     let dir = exe.parent().context("helper binary has no directory")?;
-    let zapret = linux_zapret_host::open(policy, dir.to_owned(), linux_host::STATE_DIR.into());
+    let zapret = unix_zapret_host::open(policy, dir.to_owned(), linux_host::STATE_DIR.into());
     let services = bydlo_helper::zapret::WithZapret::new(network, zapret);
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
