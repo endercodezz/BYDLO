@@ -7,11 +7,11 @@ This file is the **single** instruction file for coding agents working on this r
 Keep `CLAUDE.md` as a one-line import of `AGENTS.md`. Do not duplicate these rules elsewhere.
 
 **BYDLO 0.9 is a rewrite in Rust** with a deliberately smaller feature set. Before changing anything, read
-`docs/adr/` (accepted decisions) and `docs/ROADMAP.md` (release criteria and tasks for the
+`docs/ARCHITECTURE.md` (accepted decisions, numbered ADR-NNNN) and `docs/ROADMAP.md` (release criteria and tasks for the
 [0.9.0 milestone](https://github.com/endercodezz/BYDLO/milestone/10)). The C# 0.4 code base
 lives in the `legacy/0.4` branch and receives only critical fixes; its own rules are in that branch's
-`CLAUDE.md`. When a task conflicts with an ADR, the ADR wins; propose a new ADR instead of
-silently diverging. Do not add features outside `docs/adr/0006-scope-0.9.md`.
+`CLAUDE.md`. When a task conflicts with an ADR, the ADR wins; propose a change to its section instead of
+silently diverging. Do not add features outside ADR-0006.
 
 ---
 
@@ -81,7 +81,7 @@ apps/bydlo             Desktop application (UI and tray), only displays runtime 
 apps/bydlo-helper      Privileged helper (ADR-0004).
 apps/bydlo-android     Android application (Kotlin, Rust and Slint, ADR-0012).
 ui/                    UI files, icons, theme tokens, translations.
-docs/                  User guides, ADRs, roadmap, build, testing, compatibility (Russian).
+docs/                  User guides, architecture decisions, roadmap, build, testing, compatibility (Russian).
 scripts/               env + check scripts (bash and PowerShell).
 .claude/               Agent skills, hooks, settings (see .claude/README.md).
 notice.json, themes/   Read by installed 0.4 apps from `main`; keep them until 0.9.0 replaces 0.4.
@@ -117,7 +117,7 @@ and checks the Rust code for the Android targets, never the `VpnService` or engi
 
 ## 4. Architecture rules
 
-- Follow the ADRs in `docs/adr/`. Scope is fixed by ADR-0006; anything else needs an issue answering its five questions.
+- Follow the decisions in `docs/ARCHITECTURE.md`. Scope is fixed by ADR-0006; anything else needs an issue answering its five questions.
 - Engines are upstream programs managed through one engine trait (lifecycle, state and log streams), never rewrites
   (ADR-0013). No engine is mandatory. Components are verified against SHA-256 from the components lock file.
 - Profiles hold non-secret options only. Secrets live in the encrypted secret store; secret values are wrapped in
@@ -153,7 +153,7 @@ and checks the Rust code for the Android targets, never the `VpnService` or engi
 
 ## 6. Git
 
-The model is defined in `docs/adr/0007-git-and-review.md`.
+The model is defined in ADR-0007 (`docs/ARCHITECTURE.md`).
 
 - `main` is the only long-lived branch and the default branch. The old integration branch `developer`
   was merged into `main` and deleted.

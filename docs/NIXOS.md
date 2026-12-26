@@ -58,7 +58,7 @@ nix run github:endercodezz/BYDLO
 |---|---|---|
 | `programs.bydlo.enable` | `false` | Ставит приложение, ярлык и иконки |
 | `programs.bydlo.package` | пакет из flake | Свой вариант пакета |
-| `programs.bydlo.helper.enable` | `false` | Служба `bydlo-helper.service` от root ([ADR-0004](adr/0004-privileges.md)) |
+| `programs.bydlo.helper.enable` | `false` | Служба `bydlo-helper.service` от root ([ADR-0004](ARCHITECTURE.md#adr-0004-права-администратора-и-helper)) |
 | `programs.bydlo.helper.owner` | — | Имя пользователя из `users.users`, не `root` |
 
 Запускайте BYDLO от имени владельца helper, без `sudo`. Если его UID не задан в `users.users.<имя>.uid`, служба

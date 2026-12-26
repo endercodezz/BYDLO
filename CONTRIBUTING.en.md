@@ -24,7 +24,7 @@ connection or remote access to your machine.
   then refuses to start real engines and privileged operations.
 - **Check the UI in Mock Mode** (`--mock` or `BYDLO_MOCK=1`). It simulates the engines and leaves the network alone.
 - **Local tests start no engines and open no connections.** They replace processes, HTTP and OS services with fakes.
-  Real engines start automatically only in [end-to-end tests on GitHub runners](docs/adr/0008-ci-e2e.md).
+  Real engines start automatically only in [end-to-end tests on GitHub runners](docs/ARCHITECTURE.md#adr-0008-проверки-подключений-только-в-github-actions).
 - **Test real connections where losing connectivity is safe:** in a virtual machine or on a separate device, following
   the [testing guide](docs/TESTING.md).
 
@@ -63,13 +63,13 @@ docs/                  Documentation and architecture decisions.
 ```
 
 Dependencies flow one way: `apps → bydlo-runtime → bydlo-platform, bydlo-ipc → bydlo-core`.
-The UI reaches processes and the OS only through `bydlo-runtime` ([ADR-0001](docs/adr/0001-rust-workspace.md)).
+The UI reaches processes and the OS only through `bydlo-runtime` ([ADR-0001](docs/ARCHITECTURE.md#adr-0001-rust-и-структура-проекта)).
 
 ## Coding guidelines
 
 - **Secrets** (UUIDs, passwords, keys, WireGuard and OpenVPN configurations) are stored separately from profiles and stay
-  out of logs and error messages ([ADR-0005](docs/adr/0005-privacy-network-secrets.md)).
-- **Privileged operations** run in the helper on desktop ([ADR-0004](docs/adr/0004-privileges.md)) and in `VpnService`
+  out of logs and error messages ([ADR-0005](docs/ARCHITECTURE.md#adr-0005-приватность-и-секреты)).
+- **Privileged operations** run in the helper on desktop ([ADR-0004](docs/ARCHITECTURE.md#adr-0004-права-администратора-и-helper)) and in `VpnService`
   on Android. The safety policy is checked before each one.
 - **Network requests** go through the shared client, only after a user action or a setting the user turned on.
 - **Platform support** is described honestly. If a feature is missing, the UI and
@@ -82,9 +82,9 @@ The UI reaches processes and the OS only through `bydlo-runtime` ([ADR-0001](doc
 
 ## New features, protocols and engines
 
-Until 0.9.0 ships, we accept only what is in the [scope of 0.9](docs/adr/0006-scope-0.9.md). Describe ideas for later
-in an issue and answer the five questions at the end of ADR-0006. BYDLO runs the original engines instead of rewriting
-them ([ADR-0013](docs/adr/0013-bundled-engines.md)) and credits their authors
+Until 0.9.0 ships, we accept only what is in the [scope of 0.9](docs/ARCHITECTURE.md#adr-0006-состав-090). Describe ideas for later
+in an issue and answer the five questions in ADR-0006. BYDLO runs the original engines instead of rewriting
+them ([ADR-0013](docs/ARCHITECTURE.md#adr-0013-движки-в-комплекте)) and credits their authors
 in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
 ## Workflow: issue → branch → PR

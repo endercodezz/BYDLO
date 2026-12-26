@@ -36,7 +36,7 @@ Version 0.9 is written from scratch and deliberately does less:
 - **Privacy:** no telemetry, no background requests by default, a log of every external request, and encrypted keys
   and passwords.
 - **Engines included:** BYDLO downloads nothing extra and checks each engine’s SHA-256 before its first launch
-  ([ADR-0013](docs/adr/0013-bundled-engines.md), in Russian). The exception is OpenVPN on Linux, which needs
+  ([ADR-0013](docs/ARCHITECTURE.md#adr-0013-движки-в-комплекте), in Russian). The exception is OpenVPN on Linux, which needs
   the `openvpn` package, version 2.6 or later.
 - **Windows, Linux, macOS and Android** ([what works where](docs/COMPATIBILITY.md), in Russian).
 
@@ -90,7 +90,7 @@ All documents are in Russian unless noted.
 - [Interface and settings](docs/DESKTOP.md) · [Import and data storage](docs/IMPORT-AND-DATA.md)
 - [Compatibility](docs/COMPATIBILITY.md) · [Verifying files](docs/VERIFY.md) · [NixOS](docs/NIXOS.md)
 - [Building](docs/BUILD.md) · [Testing](docs/TESTING.md) · [Engines](docs/COMPONENTS.md)
-- [Roadmap](docs/ROADMAP.md) · [Scope of 0.9](docs/adr/0006-scope-0.9.md) · [Architecture decisions](docs/adr/README.md)
+- [Roadmap](docs/ROADMAP.md) · [Scope of 0.9](docs/ARCHITECTURE.md#adr-0006-состав-090) · [Architecture decisions](docs/ARCHITECTURE.md)
 - [Contributing](CONTRIBUTING.en.md) (in English) · [Branches and review](docs/GIT-WORKFLOW.md) · [Rules for AI agents](AGENTS.md) (in English)
 - [Release history](https://github.com/endercodezz/BYDLO/releases) · [Third-party components and licenses](THIRD_PARTY_NOTICES.md)
 

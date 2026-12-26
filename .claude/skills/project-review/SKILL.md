@@ -31,7 +31,7 @@ create nothing. Without it, running this skill authorizes creating the issues, a
 1. `git fetch`, detect the default branch and record the SHA of its tip.
 2. Leave the maintainer's checkout alone. Export a snapshot and read only that:
    `mkdir -p .tmp/review && git archive <sha> | tar -x -C .tmp/review`.
-3. Read `AGENTS.md`, `docs/adr/`, `docs/ROADMAP.md` and `docs/COMPATIBILITY.md`.
+3. Read `AGENTS.md`, `docs/ARCHITECTURE.md`, `docs/ROADMAP.md` and `docs/COMPATIBILITY.md`.
 4. List labels, milestones, open PRs, and open **and** closed issues:
    `gh issue list --state all --limit 1000 --json number,title,state,labels`.
    Findings of earlier reviews are the first source of duplicates. Note what open PRs already fix.
