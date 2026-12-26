@@ -267,6 +267,36 @@ jobs:
           status=0
           $as_runner BYDLO_E2E_LEVEL=2 BYDLO_DATA_DIR=$RUNNER_TEMP/bydlo-device "$E2E_BIN" || status=\$?
           snapshot > /run/bydlo-e2e/after
+          diff -u /run/bydlo-e2e/before /run/bydlo-e2e/after || status=1
+          # Another program removes the rules and rewrites resolv.conf during a session, as
+          # systemd-networkd and NetworkManager do (#939). The helper puts both back.
+          signal=$RUNNER_TEMP/bydlo-interfere
+          interfere() {
+            for _ in \$(seq 300); do [ -e \$signal ] && break; sleep 0.1; done
+            for family in -4 -6; do
+              ip \$family rule del priority 30990
+              ip \$family rule del priority 30991
+            done
+            printf 'nameserver 203.0.113.54\n' > /etc/resolv.new
+            mv /etc/resolv.new /etc/resolv.conf
+            for _ in \$(seq 100); do
+              if ip -6 rule | grep -q ^30991: && ip -4 rule | grep -q ^30991: \
+                && ! grep -q 203.0.113.54 /etc/resolv.conf; then
+                rm -f \$signal
+                return
+              fi
+              sleep 0.1
+            done
+            echo "::error::the helper did not put its rules and DNS back"
+          }
+          interfere &
+          $as_runner BYDLO_E2E_LEVEL=2 BYDLO_E2E_INTERFERE=\$signal \
+            BYDLO_DATA_DIR=$RUNNER_TEMP/bydlo-device "$E2E_BIN" || status=\$?
+          wait \$!
+          # Disconnecting returned the latest file of the other program.
+          grep -qx 'nameserver 203.0.113.54' /etc/resolv.conf || status=1
+          printf 'nameserver 203.0.113.53\n' > /etc/resolv.conf
+          snapshot > /run/bydlo-e2e/after
           # The same with IPv6 turned off, as many guides advise (#938).
           sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1
           snapshot > /run/bydlo-e2e/before-ipv4

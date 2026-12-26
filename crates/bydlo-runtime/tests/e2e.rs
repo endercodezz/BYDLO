@@ -445,6 +445,22 @@ async fn device_case(
         }
         sleep(Duration::from_millis(300)).await;
     }
+    // The workflow now breaks the settings of the session, and removes the file when the
+    // helper has put them back (#939).
+    if let Some(signal) = std::env::var_os("BYDLO_E2E_INTERFERE") {
+        std::fs::write(&signal, "").map_err(|e| format!("signal: {e}"))?;
+        for _ in 0..150 {
+            if !Path::new(&signal).exists() {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        if Path::new(&signal).exists() {
+            let _ = engine.stop().await;
+            return Err("the settings were not put back".into());
+        }
+        seen = seen_as().await;
+    }
     let stopped = engine.stop().await;
     sleep(Duration::from_millis(500)).await;
     let after = seen_as().await;
@@ -512,7 +528,13 @@ async fn run_device(policy: SafetyPolicy) -> Result<(), String> {
     }
     let profile = parse_link(&device_link()).map_err(|e| e.to_string())?;
     let mut failed = 0;
-    for client in [Kind::SingBox, Kind::Xray] {
+    let interfere = std::env::var_os("BYDLO_E2E_INTERFERE").is_some();
+    let clients: &[Kind] = if interfere {
+        &[Kind::SingBox]
+    } else {
+        &[Kind::SingBox, Kind::Xray]
+    };
+    for &client in clients {
         let label = format!("shadowsocks device mode via {}", engine_name(client));
         match device_case(policy, &data, &profile, Some(client)).await {
             Ok(()) => println!("ok    {label}"),
@@ -525,7 +547,7 @@ async fn run_device(policy: SafetyPolicy) -> Result<(), String> {
             }
         }
     }
-    if std::env::var_os("BYDLO_E2E_STRICT").is_none() {
+    if std::env::var_os("BYDLO_E2E_STRICT").is_none() && !interfere {
         let ca = std::env::var_os("BYDLO_E2E_OPENVPN_CA").ok_or("BYDLO_E2E_OPENVPN_CA")?;
         if let Err(error) = openvpn_cases(policy, &data, Path::new(&ca)).await {
             failed += 1;
