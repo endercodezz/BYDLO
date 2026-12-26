@@ -117,14 +117,14 @@
       "linux-x86_64": {
         "build": "components/openvpn/build-linux.sh",
         "url": "https://github.com/endercodezz/BYDLO/releases/download/openvpn-v2.7.10/openvpn-linux-x86_64.tar.gz",
-        "size": 1,
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        "size": 2697281,
+        "sha256": "c23e1258d5b0337d068d48039bfff21bdf74ef838ed94d0baa528866c74d327b"
       },
       "linux-aarch64": {
         "build": "components/openvpn/build-linux.sh",
         "url": "https://github.com/endercodezz/BYDLO/releases/download/openvpn-v2.7.10/openvpn-linux-aarch64.tar.gz",
-        "size": 1,
-        "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        "size": 3044867,
+        "sha256": "590c2ba157bf6ecaf0bc6b5dd8f775958ef73f9120bf1bd6bdd408dc98faa09c"
       },
       "macos-aarch64": {
         "build": "components/openvpn/build.sh",
