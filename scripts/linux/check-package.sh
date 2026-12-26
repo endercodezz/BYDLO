@@ -15,7 +15,7 @@ case "$ID" in
         remove="apt-get purge -y -qq bydlo"
         ;;
     fedora)
-        dnf install -y -q --nogpgcheck --setopt=install_weak_deps=False openvpn "$1"/*.rpm
+        dnf install -y -q --nogpgcheck --setopt=install_weak_deps=False "$1"/*.rpm
         remove="dnf remove -y -q bydlo"
         ;;
     opensuse*)
@@ -23,28 +23,13 @@ case "$ID" in
         remove="zypper --non-interactive --quiet remove bydlo"
         ;;
     arch)
-        pacman -Syu --noconfirm --quiet namcap openvpn
+        pacman -Syu --noconfirm --quiet namcap
         # namcap exits with 0 and prints errors as "E:".
         if namcap "$1/aur/PKGBUILD" | grep ' E: '; then exit 1; fi
         pacman -U --noconfirm "$1"/*.pkg.tar.zst
         remove="pacman -R --noconfirm bydlo-bin"
         ;;
     *) echo "unknown distribution: $ID" >&2; exit 1 ;;
-esac
-
-case "$ID" in
-    arch | fedora)
-        binary="$(readlink -e /usr/sbin)/openvpn"
-        test -f "$binary"
-        test -x "$binary"
-        test "$binary" = "$(readlink -e "$(command -v openvpn)")"
-        while :; do
-            test "$(stat -c %u "$binary")" = 0
-            test "$((0$(stat -c %a "$binary") & 022))" = 0
-            [ "$binary" != / ] || break
-            binary=$(dirname "$binary")
-        done
-        ;;
 esac
 
 for program in bydlo bydlo-helper; do
@@ -55,6 +40,7 @@ for program in bydlo bydlo-helper; do
 done
 test "$(stat -c '%u:%a' /usr/lib/bydlo)" = 0:755
 test -s /usr/lib/bydlo/components/components.lock.json
+test -s "/usr/lib/bydlo/components/openvpn-linux-$(uname -m).tar.gz"
 test -s /usr/share/applications/bydlo.desktop
 # The helper starts, and the safety lock refuses the operation with code 2.
 code=0

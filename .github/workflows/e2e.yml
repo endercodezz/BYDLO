@@ -164,6 +164,19 @@ jobs:
           bin=$(cargo test --locked -p bydlo-runtime --test e2e --no-run --message-format=json \
             | jq -r 'select(.executable != null) | .executable')
           echo "E2E_BIN=$bin" >> "$GITHUB_ENV"
+      # The client side runs the bundled OpenVPN; the server below is the runner's package.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: openvpn
+        with:
+          path: .tmp/inputs/openvpn-linux-x86_64.tar.gz
+          key: openvpn-linux-x86_64-${{ hashFiles('components/openvpn/build-linux.sh', 'components/components.lock.json') }}
+      - name: Build the bundled OpenVPN
+        if: steps.openvpn.outputs.cache-hit != 'true'
+        run: |
+          source scripts/env.sh
+          bash components/openvpn/build-linux.sh
+      - name: Add the bundled OpenVPN to the engine archives
+        run: cp .tmp/inputs/openvpn-linux-x86_64.tar.gz "$RUNNER_TEMP/e2e-inputs/"
       - name: OpenVPN server files
         run: |
           set -euo pipefail

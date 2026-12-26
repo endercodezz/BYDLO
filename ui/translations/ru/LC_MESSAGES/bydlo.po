@@ -180,10 +180,6 @@ msgctxt "Desktop"
 msgid "The AmneziaWG component is missing from the helper installation."
 msgstr "В установке helper нет компонента AmneziaWG."
 
-msgctxt "Desktop"
-msgid "Install the openvpn package from your Linux distribution."
-msgstr "Установите пакет openvpn из репозитория вашего дистрибутива Linux."
-
 msgid "The OpenVPN component is missing from the helper installation."
 msgstr "В установке helper нет компонента OpenVPN."
 

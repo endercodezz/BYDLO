@@ -1,6 +1,6 @@
 //! Settings → Components: versions and licenses of the engines in the release archive (ADR-0013).
 use super::{ComponentRow, Desktop};
-use bydlo_runtime::components::{Id, Package};
+use bydlo_runtime::components::{Id, Package, external_openvpn};
 use slint::{ModelRc, VecModel};
 
 /// Every catalog entry of this platform, in the order shown in Settings.
@@ -16,6 +16,7 @@ const SHOWN: [(Id, &str); 6] = [
 pub(super) fn rows() -> Vec<ComponentRow> {
     SHOWN
         .iter()
+        .filter(|(id, _)| *id != Id::OpenVpn || !external_openvpn())
         .filter_map(|&(id, name)| {
             let package = Package::current(id).ok()?;
             Some(ComponentRow {

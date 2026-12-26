@@ -154,20 +154,28 @@ fn components<W: io::Write>(out: &mut Builder<W>, inputs: &Path) -> Result<()> {
             &fs::read(folder.join(license))?,
             0o644,
         )?;
-        if id == Id::OpenVpn && target == "macos-aarch64" {
-            let hash = entry["openssl"]["source_sha256"]
+        // The libraries linked into our own OpenVPN builds.
+        for (library, license) in [
+            ("openssl", "LICENSE-OpenSSL"),
+            ("libcap-ng", "LICENSE-libcap-ng"),
+        ] {
+            if id != Id::OpenVpn || !folder.join(license).is_file() {
+                continue;
+            }
+            let hash = entry[library]["source_sha256"]
                 .as_str()
-                .ok_or("missing OpenSSL digest")?;
+                .ok_or("missing library digest")?;
+            let source = format!("{library}-source.tar.gz");
             append(
                 out,
-                "sources/openssl-source.tar.gz",
-                &verified(&inputs.join("openssl-source.tar.gz"), hash)?,
+                &format!("sources/{source}"),
+                &verified(&inputs.join(&source), hash)?,
                 0o644,
             )?;
             append(
                 out,
-                "licenses/openssl.txt",
-                &fs::read(folder.join("LICENSE-OpenSSL"))?,
+                &format!("licenses/{library}.txt"),
+                &fs::read(folder.join(license))?,
                 0o644,
             )?;
         }

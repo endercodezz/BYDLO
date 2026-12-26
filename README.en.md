@@ -36,8 +36,7 @@ Version 0.9 is written from scratch and deliberately does less:
 - **Privacy:** no telemetry, no background requests by default, a log of every external request, and encrypted keys
   and passwords.
 - **Engines included:** BYDLO downloads nothing extra and checks each engine’s SHA-256 before its first launch
-  ([ADR-0013](docs/ARCHITECTURE.md#adr-0013-движки-в-комплекте), in Russian). The exception is OpenVPN on Linux, which needs
-  the `openvpn` package, version 2.6 or later.
+  ([ADR-0013](docs/ARCHITECTURE.md#adr-0013-движки-в-комплекте), in Russian).
 - **Windows, Linux, macOS and Android** ([what works where](docs/COMPATIBILITY.md), in Russian).
 
 The main features are in place. What remains is filling the gaps on individual platforms and manual testing. A public `0.9.0-beta` comes next, then `0.9.0` after a week

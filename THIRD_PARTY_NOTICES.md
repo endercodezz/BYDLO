@@ -43,9 +43,10 @@ BYDLO распространяется по лицензии GPL-3.0-or-later.
 - **OpenVPN на Windows.** Файлы взяты без изменений из подписанного MSI OpenVPN Inc., установщик не запускается.
   Исходники `openvpn-2.7.10.tar.gz` лежат в `sources/`, исходники остальных частей MSI перечислены
   в [openvpn-build](https://github.com/OpenVPN/openvpn-build).
-- **OpenVPN на macOS Apple Silicon.** OpenVPN 2.7.10 с [OpenSSL 3.5.10](https://github.com/openssl/openssl/tree/openssl-3.5.10)
-  (Apache-2.0) собран BYDLO [из закреплённых исходников](components/openvpn/build.sh). Исходники обоих проектов лежат
-  в `sources/`.
+- **OpenVPN на Linux и macOS Apple Silicon.** OpenVPN 2.7.10 с [OpenSSL 3.5.10](https://github.com/openssl/openssl/tree/openssl-3.5.10)
+  (Apache-2.0) собран BYDLO из закреплённых исходников ([Linux](components/openvpn/build-linux.sh),
+  [macOS](components/openvpn/build.sh)). В Linux в него входит и [libcap-ng 0.8.5](https://people.redhat.com/sgrubb/libcap-ng/)
+  (LGPL-2.1-or-later). Исходники лежат в `sources/`. В NixOS используется OpenVPN из nixpkgs.
 - **Xray на Windows** содержит [Wintun](https://www.wintun.net/) с его лицензией.
 
 ### Движки на Android

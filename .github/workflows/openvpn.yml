@@ -1,4 +1,6 @@
-name: OpenVPN macOS
+name: OpenVPN
+
+# Reproducible builds of OpenVPN for macOS and Linux (ADR-0013). Builds only; nothing is executed.
 on:
   pull_request:
     paths:
@@ -13,15 +15,31 @@ env:
   BYDLO_MOCK: "1"
 jobs:
   reproducible:
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            script: build.sh
+            archive: openvpn-macos-aarch64.tar.gz
+          - os: ubuntu-24.04
+            script: build-linux.sh
+            archive: openvpn-linux-x86_64.tar.gz
+          - os: ubuntu-24.04-arm
+            script: build-linux.sh
+            archive: openvpn-linux-aarch64.tar.gz
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Compare builds from two clean directories
+        env:
+          SCRIPT: ${{ matrix.script }}
+          ARCHIVE: ${{ matrix.archive }}
         run: |
           source scripts/env.sh
-          bash components/openvpn/build.sh
-          mv .tmp/inputs/openvpn-macos-aarch64.tar.gz .tmp/first.tar.gz
-          bash components/openvpn/build.sh
-          cmp .tmp/first.tar.gz .tmp/inputs/openvpn-macos-aarch64.tar.gz
+          bash "components/openvpn/$SCRIPT"
+          mv ".tmp/inputs/$ARCHIVE" .tmp/first.tar.gz
+          bash "components/openvpn/$SCRIPT"
+          cmp .tmp/first.tar.gz ".tmp/inputs/$ARCHIVE"

@@ -80,7 +80,6 @@ Maintainer: BYDLO contributors <https://github.com/endercodezz/BYDLO/issues>
 Installed-Size: $(du -sk "$root" | cut -f1)
 Depends: $linked, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libx11-6, libxcb1, libxcursor1, libxi6, libxrandr2
 Recommends: nftables
-Suggests: openvpn
 Section: net
 Priority: optional
 Homepage: https://github.com/endercodezz/BYDLO
@@ -111,7 +110,6 @@ Summary: One app, every protocol: VPN and proxy client
 License: GPL-3.0-or-later
 URL: https://github.com/endercodezz/BYDLO
 Recommends: nftables
-Suggests: openvpn
 EOF
         # Library names instead of package names: Fedora and openSUSE name the packages differently.
         for library in libxkbcommon.so.0 libxkbcommon-x11.so.0 libwayland-client.so.0 libX11.so.6 \

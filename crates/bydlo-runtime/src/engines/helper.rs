@@ -765,7 +765,7 @@ mod tests {
             selection: None,
             own: Own::default(),
         };
-        if Package::current(Id::OpenVpn).is_err() && !cfg!(target_os = "linux") {
+        if Package::current(Id::OpenVpn).is_err() {
             return;
         }
         let mut engine = Supervisor::new(SafetyPolicy::default(), Slow);

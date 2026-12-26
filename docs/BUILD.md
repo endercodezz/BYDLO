@@ -168,7 +168,7 @@ Ruleset ветки `main` требует `Rust (ubuntu-latest)`, `Rust (windows-
 [Desktop archives](../.github/workflows/offline.yml):
 
 1. проверяет тег и доступность архивов движков;
-2. собирает AmneziaWG, а на Apple Silicon ещё OpenVPN с OpenSSL и сверяет SHA-256 с
+2. собирает AmneziaWG, OpenVPN с OpenSSL (Linux и Apple Silicon) и сверяет SHA-256 с
    [lock-файлом](../components/components.lock.json);
 3. собирает архив для каждой платформы, из него — установщики и пакеты, а отдельно — APK;
 4. ставит пакеты Linux в контейнеры Debian, Ubuntu, Fedora, openSUSE и Arch, проверяет файлы и удаляет их; собирает

@@ -22,7 +22,7 @@
 | Режим «Всё устройство» (TUN) с sing-box | 🧩 | ✅ | 🧩 ² | 🧩 `VpnService` ¹³ |
 | Режим «Всё устройство» (TUN) с Xray | 🧩 ³ | ✅ | 🧩 ² | 🧩 `VpnService` ¹³ |
 | AmneziaWG | 🧩 UAPI через helper ⁴ | 🧩 UAPI через helper ⁴ | 🧩 UAPI через helper, Apple Silicon ² | 🧩 через `VpnService` ¹³ |
-| OpenVPN | 🧩 DCO через helper | 🧩 системный OpenVPN через helper ⁵ | 🧩 через helper, Apple Silicon ² | 🧩 через sing-box ⁶ |
+| OpenVPN | 🧩 DCO через helper | 🧩 через helper ⁵ | 🧩 через helper, Apple Silicon ² | 🧩 через sing-box ⁶ |
 | Автопереподключение | ✅ | ✅ | ✅ | 🧩 |
 | «Исключить .ru, .su и .рф», кроме WireGuard, AmneziaWG и OpenVPN на десктопе | ✅ | ✅ | ✅ | 🧩 в том числе для OpenVPN ¹³ |
 | Исключения доменов ¹⁴ | ✅ | ✅ | ✅ | 🧩 |
@@ -51,7 +51,7 @@
 | Уменьшить анимацию | ✅ | ✅ | ✅ | ✅ |
 | Автозапуск | 🧩 HKCU Run | 🧩 XDG autostart | 🧩 LaunchAgent | 🧩 системная «Постоянная VPN» ¹³ |
 | Ключ хранилища секретов | 🧩 Credential Manager | 🧩 Secret Service или файл ключа по явному согласию для нового хранилища | 🧩 Keychain | 🧩 Android Keystore |
-| Все движки платформы в архиве релиза, проверка SHA-256 перед первым запуском ([ADR-0013](ARCHITECTURE.md#adr-0013-движки-в-комплекте)) | ✅ | ✅ кроме OpenVPN ⁵ | ✅ | ✅ движки внутри APK |
+| Все движки платформы в архиве релиза, проверка SHA-256 перед первым запуском ([ADR-0013](ARCHITECTURE.md#adr-0013-движки-в-комплекте)) | ✅ | ✅ ⁵ | ✅ | ✅ движки внутри APK |
 | Загрузка движков из сети | ❌ | ❌ | ❌ | ❌ |
 | Установщик | 🧩 Inno Setup, со службой helper | 🧩 .deb, .rpm, Arch, Nix, AppImage ¹² | 🧩 .pkg для Apple Silicon, со службой helper и [инструкцией](VERIFY.md#macos-не-удаётся-проверить-разработчика) | 🧩 APK с подписью BYDLO |
 | Привилегированный helper | 🧩 служба Windows | 🧩 только systemd ¹⁰ | 🧩 launchd ² | ❌ не нужен: `VpnService` |
@@ -93,8 +93,7 @@
    - `0.0.0.0/0, ::/0` — весь трафик. Если у профиля нет адреса IPv6, на Windows и Linux соединения по IPv6 не работают,
      но и не идут мимо VPN. На macOS это нужно проверить вручную.
    - только `0.0.0.0/0` — **на Windows, Linux и macOS IPv6 идёт мимо VPN**, Android его блокирует.
-5. В Linux нужен пакет `openvpn` 2.6 или новее, в NixOS он берётся из `pkgs.openvpn`. Helper проверяет права на
-   файл `openvpn` и родительские каталоги после разрешения ссылки `/usr/sbin` (Arch, Fedora).
+5. В NixOS OpenVPN берётся из `pkgs.openvpn`, helper проверяет права на этот файл и родительские каталоги.
    На десктопе без `route-nopull` OpenVPN направляет IPv4 и IPv6 в туннель. Если сервер обслуживает только
    IPv4, доступ к IPv6 может пропасть до отключения. С `route-nopull` действуют явные маршруты,
    приложение показывает «Частичный VPN».

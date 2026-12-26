@@ -158,6 +158,14 @@ pub fn bundle_dir() -> Option<PathBuf> {
     Some(bundle_for(exe.parent()?, cfg!(target_os = "macos")))
 }
 
+/// A package that brings its own OpenVPN (NixOS) names it in this file beside the helper.
+pub const OPENVPN_PATH: &str = "openvpn-path";
+
+/// The package replaces the bundled OpenVPN.
+pub fn external_openvpn() -> bool {
+    cfg!(target_os = "linux") && bundle_dir().is_some_and(|dir| dir.join(OPENVPN_PATH).exists())
+}
+
 fn bundle_for(program_dir: &Path, macos: bool) -> PathBuf {
     if macos && program_dir.ends_with("Contents/MacOS") {
         MACOS_BUNDLE.into()
@@ -316,10 +324,16 @@ impl Package {
                 ],
                 cabinet: None,
             },
-            Id::OpenVpn if self.platform == "macos-aarch64" => Layout {
+            // Reproducible BYDLO builds with a static OpenSSL, on Linux with libcap-ng as well.
+            Id::OpenVpn if !windows => Layout {
                 prefix: String::new(),
                 executable: "openvpn".into(),
-                files: same(&["openvpn", "LICENSE.txt", "LICENSE-OpenSSL"]),
+                files: same(&[
+                    "openvpn",
+                    "LICENSE.txt",
+                    "LICENSE-OpenSSL",
+                    "LICENSE-libcap-ng",
+                ]),
                 dirs: Vec::new(),
                 cabinet: None,
             },
