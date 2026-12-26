@@ -231,11 +231,14 @@ mod tests {
         assert!(turns.next().await && start.elapsed() >= PERIOD);
 
         show.send_replace(false);
-        let hidden = tokio::time::timeout(PERIOD * 100, turns.next()).await;
-        assert!(hidden.is_err());
-        let start = tokio::time::Instant::now();
-        show.send_replace(true);
-        assert!(turns.next().await && start.elapsed() < PERIOD);
+        {
+            let mut next = std::pin::pin!(turns.next());
+            let hidden = tokio::time::timeout(PERIOD * 100, next.as_mut()).await;
+            assert!(hidden.is_err());
+            let start = tokio::time::Instant::now();
+            show.send_replace(true);
+            assert!(next.await && start.elapsed() < PERIOD);
+        }
 
         // Without the window the period stays and does not become a busy loop.
         drop(show);
