@@ -412,10 +412,12 @@ component SessionSummary inherits HorizontalLayout {
     in property <string> elapsed;
     in property <string> received;
     in property <string> sent;
+    /// Android has no counters yet.
+    in property <bool> counted;
     in property <color> ink;
     in property <color> muted;
     height: 54px;
-    for title[i] in [@tr("Duration"), @tr("Received"), @tr("Sent")] : VerticalLayout {
+    for title[i] in root.counted ? [@tr("Duration"), @tr("Received"), @tr("Sent")] : [@tr("Duration")] : VerticalLayout {
         alignment: center; spacing: 5px;
         Text { text: title; color: root.muted; font-size: 13px; horizontal-alignment: center; }
         Text {
@@ -1020,7 +1022,7 @@ export component Desktop inherits Window {
                         opacity: root.phase == Phase.connected ? 1 : 0;
                         animate opacity { duration: 180ms * Metrics.motion-scale; }
                         SessionSummary {
-                            elapsed: root.elapsed; received: root.received; sent: root.sent;
+                            elapsed: root.elapsed; received: root.received; sent: root.sent; counted: !root.android;
                             ink: root.ink; muted: root.muted;
                         }
                     }
@@ -1221,7 +1223,7 @@ export component Desktop inherits Window {
                             Rectangle {
                                 opacity: root.phase == Phase.connected ? 1 : 0;
                                 SessionSummary {
-                                    elapsed: root.elapsed; received: root.received; sent: root.sent;
+                                    elapsed: root.elapsed; received: root.received; sent: root.sent; counted: !root.android;
                                     ink: root.ink; muted: root.muted;
                                 }
                             }

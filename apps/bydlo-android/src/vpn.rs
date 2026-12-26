@@ -33,8 +33,6 @@ pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> Pol
     if let Some(index) = vpn::active().and_then(|index| i32::try_from(index).ok()) {
         ui.set_selected(index);
     }
-    ui.set_received("—".into());
-    ui.set_sent("—".into());
     let weak = ui.as_weak();
     ui.on_vpn_settings(move || {
         if !vpn::open_settings()

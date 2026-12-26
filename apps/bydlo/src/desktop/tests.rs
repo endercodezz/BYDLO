@@ -461,6 +461,17 @@ fn fields_and_lists_are_named(ui: &Desktop) {
     press(ui, "Скрыть дополнительные");
     ui.set_page(0);
     collect("VPN", 0);
+    // #932: Android has no counters, so it shows no empty ones.
+    ui.set_phase(Phase::Connected);
+    for android in [true, false] {
+        ui.set_android(android);
+        slint::platform::update_timers_and_animations();
+        for title in ["Получено", "Отправлено"] {
+            assert_eq!(shows(ui, title), !android, "{title}");
+        }
+        assert!(shows(ui, "Длительность"));
+    }
+    ui.set_phase(Phase::Idle);
     let names = vec![slint::SharedString::from("A")];
     ui.set_subscription_names(Rc::new(slint::VecModel::from(names)).into());
     ui.set_subscriptions_open(true);
