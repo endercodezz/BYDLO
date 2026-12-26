@@ -32,7 +32,7 @@ BYDLO распространяется по лицензии GPL-3.0-or-later.
 | [zapret2 1.0.7](https://github.com/bol-van/zapret2/tree/v1.0.7) | [MIT](https://github.com/bol-van/zapret2/blob/v1.0.7/docs/LICENSE.txt) |
 | [WinDivert](https://github.com/basil00/WinDivert) в составе zapret2 для Windows | [LGPL-3.0 или GPL-2.0](https://github.com/basil00/WinDivert/blob/master/LICENSE) на выбор |
 | [OpenVPN 2.7.10](https://github.com/OpenVPN/openvpn/tree/v2.7.10), официальный MSI `OpenVPN-2.7.10-I001` для Windows: `openvpn.exe`, `tapctl.exe`, OpenSSL 3, pkcs11-helper, драйвер [ovpn-dco-win](https://github.com/OpenVPN/ovpn-dco-win) | [GPL-2.0](https://github.com/OpenVPN/openvpn/blob/v2.7.10/COPYING) с исключением для OpenSSL; OpenSSL — Apache-2.0; лицензии из MSI (`LICENSE.txt`) |
-| [amneziawg-go 3.1.20261116](https://github.com/amnezia-vpn/amneziawg-go/tree/v3.1.20261116), воспроизводимо собран BYDLO для Windows, Linux и macOS Apple Silicon ([ADR-0011](docs/adr/0011-amneziawg.md)) | [MIT](https://github.com/amnezia-vpn/amneziawg-go/blob/v3.1.20261116/LICENSE) |
+| [amneziawg-go 3.1.20261116](https://github.com/amnezia-vpn/amneziawg-go/tree/v3.1.20261116), воспроизводимо собран BYDLO для Windows, Linux и macOS Apple Silicon ([ADR-0011](docs/ARCHITECTURE.md#adr-0011-amneziawg-и-wireguard)) | [MIT](https://github.com/amnezia-vpn/amneziawg-go/blob/v3.1.20261116/LICENSE) |
 | [Wintun 0.14.1](https://www.wintun.net/) в составе amneziawg-go для Windows, `wintun.dll` без изменений | [Prebuilt Binaries License](https://git.zx2c4.com/wintun/tree/prebuilt-binaries-license.txt), текст в архиве как `LICENSE-Wintun` |
 | [AppImage type2-runtime 20251108](https://github.com/AppImage/type2-runtime/tree/20251108), только в файле `.AppImage`, без изменений; статически содержит libfuse, squashfuse, musl, zstd и zlib | [MIT](https://github.com/AppImage/type2-runtime/blob/20251108/LICENSE); libfuse — LGPL-2.1; тексты и ссылки — в `licenses/AppImage-runtime.txt` внутри образа |
 | [Стратегии Flowseal 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/tree/2.0.0) | [MIT](https://github.com/Flowseal/zapret-discord-youtube/blob/2.0.0/LICENSE.txt) |
@@ -50,7 +50,7 @@ BYDLO распространяется по лицензии GPL-3.0-or-later.
 
 ### Движки на Android
 
-APK содержит `libbydlo-engines.so` ([ADR-0016](docs/adr/0016-android-go-engines.md)): sing-box, Xray-core и amneziawg-go
+APK содержит `libbydlo-engines.so` ([ADR-0016](docs/ARCHITECTURE.md#adr-0016-одна-библиотека-движков-на-android)): sing-box, Xray-core и amneziawg-go
 тех же версий и с теми же лицензиями, собранные в одну библиотеку. OpenVPN работает через
 [sing-openvpn](https://github.com/SagerNet/sing-openvpn) (GPL-3.0-or-later) из состава sing-box. Все Go-зависимости перечислены
 в [go.mod](components/android-engines/go.mod). Порядок запуска AmneziaWG повторяет `libwg-go` из

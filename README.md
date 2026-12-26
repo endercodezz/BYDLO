@@ -37,7 +37,7 @@ BYDLO — бесплатный клиент с открытым исходным
 - **Приватность:** нет телеметрии и фоновых запросов по умолчанию, все внешние запросы видны в журнале, а ключи
   и пароли зашифрованы.
 - **Движки в комплекте:** BYDLO ничего не докачивает и сверяет SHA-256 каждого движка перед первым запуском
-  ([ADR-0013](docs/adr/0013-bundled-engines.md)). Исключение — OpenVPN в Linux: нужен пакет `openvpn` 2.6 или новее.
+  ([ADR-0013](docs/ARCHITECTURE.md#adr-0013-движки-в-комплекте)). Исключение — OpenVPN в Linux: нужен пакет `openvpn` 2.6 или новее.
 - **Windows, Linux, macOS и Android** ([что где работает](docs/COMPATIBILITY.md)).
 
 Основные функции готовы. Осталось доделать недостающее на отдельных платформах и проверить всё вручную. Затем
@@ -89,7 +89,7 @@ source scripts/env.sh   # PowerShell: . ./scripts/env.ps1
 - [Интерфейс и настройки](docs/DESKTOP.md) · [Импорт и хранение данных](docs/IMPORT-AND-DATA.md)
 - [Совместимость](docs/COMPATIBILITY.md) · [Проверка файлов](docs/VERIFY.md) · [NixOS](docs/NIXOS.md)
 - [Сборка](docs/BUILD.md) · [Тестирование](docs/TESTING.md) · [Движки](docs/COMPONENTS.md)
-- [Дорожная карта](docs/ROADMAP.md) · [Состав 0.9](docs/adr/0006-scope-0.9.md) · [Архитектурные решения](docs/adr/README.md)
+- [Дорожная карта](docs/ROADMAP.md) · [Состав 0.9](docs/ARCHITECTURE.md#adr-0006-состав-090) · [Архитектура и решения](docs/ARCHITECTURE.md)
 - [Как помочь проекту](CONTRIBUTING.md) · [Ветки и ревью](docs/GIT-WORKFLOW.md) · [Правила для ИИ-агентов](AGENTS.md) (на английском)
 - [История выпусков](https://github.com/endercodezz/BYDLO/releases) · [Сторонние компоненты и лицензии](THIRD_PARTY_NOTICES.md)
 

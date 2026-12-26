@@ -83,7 +83,7 @@ APK появится в `apps/bydlo-android/build/outputs/apk/debug/`. Вари�
 
 ### Движки
 
-Библиотека движков собирается отдельно, в Linux и с тем же NDK ([ADR-0016](adr/0016-android-go-engines.md)):
+Библиотека движков собирается отдельно, в Linux и с тем же NDK ([ADR-0016](ARCHITECTURE.md#adr-0016-одна-библиотека-движков-на-android)):
 
 ```bash
 python3 components/android-engines/build.py .tmp/android-engines
@@ -210,7 +210,7 @@ Ruleset ветки `main` требует `Rust (ubuntu-latest)`, `Rust (windows-
 - Пакет Arch делает [`PKGBUILD`](../scripts/linux/PKGBUILD) из `.deb` того же релиза. Готовый `PKGBUILD` для AUR лежит
   в артефакте `aur`, публикуют его вручную.
 - AppImage ставит службу [по кнопке](DESKTOP.md#служба-helper-из-appimage) в `/opt/bydlo-helper`
-  ([ADR-0004](adr/0004-privileges.md#дополнение-appimage-690)).
+  ([ADR-0004](ARCHITECTURE.md#linux)).
 
 Репозитория apt для 0.9 нет.
 

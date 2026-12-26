@@ -1,6 +1,6 @@
 # Движки и компоненты
 
-Движки входят в релиз BYDLO, отдельно скачивать их не нужно ([ADR-0013](adr/0013-bundled-engines.md)). Исключение —
+Движки входят в релиз BYDLO, отдельно скачивать их не нужно ([ADR-0013](ARCHITECTURE.md#adr-0013-движки-в-комплекте)). Исключение —
 OpenVPN в Linux: он ставится из дистрибутива.
 
 | Платформа | Компоненты |
@@ -8,7 +8,7 @@ OpenVPN в Linux: он ставится из дистрибутива.
 | Windows | sing-box, Xray, AmneziaWG, OpenVPN; на x64 также zapret2 и стратегии Flowseal |
 | Linux | sing-box, Xray, AmneziaWG, zapret2 |
 | macOS | sing-box, Xray; на Apple Silicon также AmneziaWG и OpenVPN с OpenSSL |
-| Android | sing-box (в том числе для OpenVPN), Xray и AmneziaWG одной библиотекой ([ADR-0016](adr/0016-android-go-engines.md)) |
+| Android | sing-box (в том числе для OpenVPN), Xray и AmneziaWG одной библиотекой ([ADR-0016](ARCHITECTURE.md#adr-0016-одна-библиотека-движков-на-android)) |
 
 Версии и лицензии видны в «Настройки → Компоненты», из командной строки — `bydlo component sing-box`
 или `bydlo component xray`. Обновляются движки только вместе с BYDLO.
