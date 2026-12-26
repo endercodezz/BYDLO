@@ -64,14 +64,18 @@ fn finish_delete<K: bydlo_platform::KeyStore>(
     state: &crate::storage::State,
 ) -> Result<(), ProfileError> {
     let path = store.directory().join(PENDING_DELETE);
-    let id = match std::fs::read_to_string(&path) {
-        Ok(id) => id,
+    // One ID per line: a subscription is deleted with all its servers.
+    let ids = match std::fs::read_to_string(&path) {
+        Ok(ids) => ids,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(StoreError::Io(e).into()),
     };
-    if !state.profiles.iter().any(|p| p.id == id) {
+    let live: std::collections::HashSet<_> = state.profiles.iter().map(|p| p.id.clone()).collect();
+    if !ids.lines().any(|id| live.contains(id)) {
         store.refresh_backup_locked()?;
-        vault.remove_locked(&id)?;
+        vault.remove_locked(&ids.lines().collect())?;
+        // Only the old backup needed earlier revisions of the subscriptions.
+        vault.compact_feeds(&live)?;
     }
     std::fs::remove_file(path).map_err(StoreError::Io)?;
     Ok(())
