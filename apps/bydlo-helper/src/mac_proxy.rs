@@ -67,14 +67,19 @@ pub(crate) fn open(
     if !meta.is_dir() || meta.uid() != 0 || meta.mode() & 0o077 != 0 {
         anyhow::bail!("unsafe helper state directory");
     }
-    Ok(bydlo_helper::network::Network::open(
+    let network = bydlo_helper::network::Network::open(
         dir,
         Mac(
             bydlo_runtime::recovery::mac_proxy::System,
             crate::mac_tun::Darwin::default(),
         ),
         policy,
-    )?)
+    )?;
+    // Only under the lock of `network`: this finishes a session that a crash left behind.
+    let exe = std::env::current_exe()?;
+    let bundle = exe.parent().ok_or(io::ErrorKind::NotFound)?;
+    let tpws = crate::unix_zapret_host::open(policy, bundle.to_owned(), dir.to_owned());
+    Ok(bydlo_helper::zapret::WithZapret::new(network, tpws))
 }
 
 #[cfg(test)]

@@ -118,6 +118,7 @@ fn components<W: io::Write>(out: &mut Builder<W>, inputs: &Path) -> Result<()> {
         Id::OpenVpn,
         Id::AmneziaWg,
         Id::Zapret2,
+        Id::Tpws,
         Id::FlowsealZapret,
     ] {
         let key = id.as_str();
@@ -132,8 +133,8 @@ fn components<W: io::Write>(out: &mut Builder<W>, inputs: &Path) -> Result<()> {
         let digest = entry["source_sha256"]
             .as_str()
             .ok_or("missing source digest")?;
-        // These upstream ZIPs already contain the sources and notices. Keep them intact.
-        if matches!(id, Id::Zapret2 | Id::FlowsealZapret) {
+        // These upstream archives already contain the sources and notices. Keep them intact.
+        if matches!(id, Id::Zapret2 | Id::Tpws | Id::FlowsealZapret) {
             if digest != package.sha256() {
                 return Err("separate source archive required".into());
             }

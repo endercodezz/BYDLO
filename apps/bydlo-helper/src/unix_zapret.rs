@@ -1,13 +1,13 @@
-//! Linux Zapret backend: `nfqws2` from the verified zapret2 package and the private
-//! nftables table `bydlo_zapret` that queues outgoing web traffic to it.
+//! DPI bypass on Linux and macOS: `nfqws2` with the private nftables table `bydlo_zapret`,
+//! or `tpws` with a private PF anchor (ADR-0019). Both programs come from verified packages.
 //!
 //! Every session stages its files in a fresh directory under the root-only helper state.
-//! A durable marker records that directory and whether this helper may own the table, so
+//! A durable marker records that directory and whether this helper may own the rules, so
 //! a restarted helper removes only what it created. The system calls sit behind [`Os`]:
-//! this module is compiled on Windows too, so its fake-backed tests run on every CI host.
+//! this module is compiled everywhere, so its fake-backed tests run on every CI host.
 use bydlo_runtime::{
     safety::{GuardedAction, SafetyPolicy},
-    zapret::{Backend, Driver, NFT_REMOVE, Nft, Plan, Platform},
+    zapret::{Backend, Driver, Firewall, Plan, Platform},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,18 +17,22 @@ use std::{
 
 const MARKER: &str = "zapret.json";
 
-/// Real system calls, implemented by the Linux helper binary.
+/// Real system calls, implemented by the helper binary.
 pub trait Os {
-    /// Install the verified zapret2 package into `dir`, write the plan's lists next to
-    /// its `lua/` directory and return that working directory.
+    const PLATFORM: Platform;
+    /// Install the verified package into `dir`, write the plan's lists next to the program
+    /// and return that working directory.
     fn stage(&mut self, dir: &Path, plan: &Plan) -> io::Result<PathBuf>;
-    /// Start `nfqws2` from `cwd` with the reviewed arguments and wait for readiness.
+    /// Start the program from `cwd` with the reviewed arguments and wait for readiness.
     fn spawn(&mut self, cwd: &Path, executable: &str, args: &[String]) -> io::Result<()>;
     fn alive(&self) -> bool;
     /// Terminate and reap our own child. Succeeds when none is running.
     fn stop(&mut self) -> io::Result<()>;
-    /// Apply one nftables script as a single transaction.
-    fn nft(&mut self, script: &str) -> io::Result<()>;
+    /// Apply the rules as one transaction. An error leaves none of them. `dir` is the session
+    /// directory, for what the removal has to know.
+    fn install_rules(&mut self, dir: &Path, rules: &str) -> io::Result<()>;
+    /// Remove the rules of the session in `dir`, whether or not they still exist.
+    fn remove_rules(&mut self, dir: &Path) -> io::Result<()>;
 }
 
 #[derive(Serialize, Deserialize)]
@@ -36,12 +40,12 @@ pub trait Os {
 struct Marker {
     version: u8,
     dir: String,
-    /// Set before the table is created and cleared only after it is gone.
+    /// Set before the rules are created and cleared only after they are gone.
     table: bool,
 }
 
 #[allow(missing_debug_implementations)]
-pub struct LinuxZapret<O> {
+pub struct UnixZapret<O> {
     os: O,
     /// Checked before every change. The real [`Os`] also checks the process policy.
     policy: SafetyPolicy,
@@ -65,7 +69,7 @@ fn remove_tree(dir: &Path) -> io::Result<()> {
     }
 }
 
-impl<O: Os> LinuxZapret<O> {
+impl<O: Os> UnixZapret<O> {
     /// `state` is the root-only helper state directory.
     pub fn new(os: O, state: PathBuf, policy: SafetyPolicy) -> Self {
         Self {
@@ -96,11 +100,11 @@ impl<O: Os> LinuxZapret<O> {
     }
 }
 
-impl<O: Os> Backend for LinuxZapret<O> {
+impl<O: Os> Backend for UnixZapret<O> {
     type Failure = io::Error;
 
-    /// Finish a session that a crashed helper left behind. Its `nfqws2` died with the
-    /// helper (the service stops the whole control group), but the table persists.
+    /// Finish a session that a crashed helper left behind. Its program died with the helper
+    /// (systemd stops the control group, launchd the process group), but the rules persist.
     fn recover(&mut self) -> io::Result<()> {
         let bytes = match fs::read(self.marker()) {
             Ok(bytes) => bytes,
@@ -113,14 +117,14 @@ impl<O: Os> Backend for LinuxZapret<O> {
         }
         if marker.table {
             self.allow(GuardedAction::PrivilegedOperation)?;
-            self.os.nft(NFT_REMOVE)?;
+            self.os.remove_rules(&self.state.join(&marker.dir))?;
         }
         remove_tree(&self.state.join(&marker.dir))?;
         fs::remove_file(self.marker())
     }
 
     fn platform(&self) -> Platform {
-        Platform::Linux
+        O::PLATFORM
     }
 
     fn alive(&self) -> bool {
@@ -161,7 +165,7 @@ impl<O: Os> Backend for LinuxZapret<O> {
         self.os.spawn(cwd, plan.executable(), &plan.args)
     }
 
-    fn install_table(&mut self, table: &Nft) -> io::Result<()> {
+    fn install_table(&mut self, table: &Firewall) -> io::Result<()> {
         self.allow(GuardedAction::PrivilegedOperation)?;
         let (name, _) = self.staged.as_ref().ok_or(io::ErrorKind::NotFound)?;
         let name = name.clone();
@@ -169,9 +173,12 @@ impl<O: Os> Backend for LinuxZapret<O> {
         // leaves a record that lets the next helper remove it.
         self.record(&name, true)?;
         self.table = true;
-        if let Err(e) = self.os.nft(&table.create) {
-            // The script is one transaction that starts with `create table`, so a
-            // failure created nothing, and a pre-existing table is never adopted.
+        if let Err(e) = self
+            .os
+            .install_rules(&self.state.join(&name), &table.create)
+        {
+            // One transaction: a failure created nothing. On Linux it starts with
+            // `create table`, so a pre-existing table is never adopted.
             self.table = false;
             self.record(&name, false)?;
             return Err(e);
@@ -184,12 +191,10 @@ impl<O: Os> Backend for LinuxZapret<O> {
             return Ok(());
         }
         self.allow(GuardedAction::PrivilegedOperation)?;
-        self.os.nft(NFT_REMOVE)?;
+        let (name, _) = self.staged.as_ref().ok_or(io::ErrorKind::NotFound)?;
+        self.os.remove_rules(&self.state.join(name))?;
         self.table = false;
-        if let Some((name, _)) = &self.staged {
-            self.record(name, false)?;
-        }
-        Ok(())
+        self.record(name, false)
     }
 
     fn stop_child(&mut self) -> io::Result<()> {

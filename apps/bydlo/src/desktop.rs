@@ -182,7 +182,9 @@ pub(super) fn run(
             }
         });
     }
-    ui.set_zap_supported(Package::current(Id::Zapret2).is_ok());
+    let tpws = Package::current(Id::Tpws).is_ok();
+    ui.set_zap_tpws(tpws);
+    ui.set_zap_supported(tpws || Package::current(Id::Zapret2).is_ok());
     let prefs = ui.read_settings(&store);
     ui.configure(prefs.as_ref().unwrap_or(&Settings::default()))?;
     if prefs.is_none() {

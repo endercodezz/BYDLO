@@ -196,6 +196,14 @@ msgid "OpenVPN login is missing or contains unsupported characters."
 msgstr "Логин OpenVPN не указан или содержит недопустимые символы."
 
 msgctxt "Desktop"
+msgid "tpws did not start. Install the helper, turn off device mode and the system proxy."
+msgstr "tpws не запустился. Установите helper, выключите режим устройства и системный прокси."
+
+msgctxt "Desktop"
+msgid "tpws stopped with an error. Check that the helper is running and turn tpws on again."
+msgstr "tpws остановился с ошибкой. Проверьте, что helper работает, и включите tpws снова."
+
+msgctxt "Desktop"
 msgid "Zapret did not start. Install the helper and turn off device mode."
 msgstr "Zapret не запустился. Установите helper и выключите режим устройства."
 
@@ -366,6 +374,14 @@ msgstr "На этой платформе недоступен."
 msgctxt "Desktop"
 msgid "DPI bypass with Flowseal strategies"
 msgstr "Обход DPI со стратегиями Flowseal"
+
+msgctxt "Desktop"
+msgid "DPI bypass for TCP connections. QUIC and other UDP are not changed."
+msgstr "Обход DPI для TCP-соединений. QUIC и другой UDP не изменяются."
+
+msgctxt "Desktop"
+msgid "If a site still does not open, stop tpws and try another strategy. Programs that run as root are not covered."
+msgstr "Если сайт не открывается, остановите tpws и попробуйте другую стратегию. На программы, запущенные от root, обход не действует."
 
 msgctxt "Desktop"
 msgid "DPI bypass with zapret2"
