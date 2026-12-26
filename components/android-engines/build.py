@@ -115,6 +115,8 @@ def byedpi(source: pathlib.Path, build: pathlib.Path, cc: str, ar: str) -> pathl
         subprocess.run(
             [
                 cc, "-std=c99", "-O2", "-fPIC", "-fvisibility=hidden", "-D_DEFAULT_SOURCE",
+                # assert() stores __FILE__, and the directory differs from one build to another.
+                f"-ffile-prefix-map={file.parent}=byedpi",
                 "-isystem", str(source), *extra, "-c", str(file), "-o", objects[-1],
             ],
             check=True,
