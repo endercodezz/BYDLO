@@ -1002,7 +1002,7 @@ mod tests {
             assert_eq!(world.net.dns.len(), 1);
             assert!(world.spawned[0].contains("\"mark\":25209"));
         }
-        assert!(Services::alive(&net));
+        assert!(Services::alive(&mut net));
         let journal = std::fs::read_to_string(dir.path().join("rollback.json")).unwrap();
         assert!(!journal.contains("fake-secret"));
         net.stop_tun().unwrap();
