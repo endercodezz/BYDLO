@@ -108,20 +108,46 @@ struct State {
     idle: HashMap<Route, Vec<(Instant, Socket)>>,
     retry: HashMap<Route, (u8, Instant)>,
     preferred: HashMap<(i16, bool), Route>,
+    /// No route is tried ahead of its pause before this time.
+    next_probe: Option<Instant>,
+    /// Since the last connection.
+    probes: u32,
 }
 
+/// Without a network every route collects a pause of up to two minutes. Afterwards one of them
+/// is tried early, so that Telegram does not wait, but no more often than this.
+const PROBE: Duration = Duration::from_secs(5);
+
 impl State {
+    /// A Worker that used up its daily requests.
+    fn exhausted(&self, route: &Route, now: Instant) -> bool {
+        matches!(route, Route::Web { path, host, .. } if path.contains('?')
+            && self.worker_reset.get(host).is_some_and(|until| *until > now))
+    }
+
     fn blocked(&self, route: &Route, now: Instant) -> bool {
-        if let Route::Web { path, host, .. } = route
-            && path.contains('?')
-            && self
-                .worker_reset
-                .get(host)
-                .is_some_and(|until| *until > now)
-        {
-            return true;
+        self.exhausted(route, now) || self.retry.get(route).is_some_and(|(_, until)| *until > now)
+    }
+
+    /// One paused route to try early: the last one that worked in turn with the one whose
+    /// pause ends first, in case the network has changed.
+    fn probe(
+        &mut self,
+        paused: &[Route],
+        preferred: Option<&Route>,
+        now: Instant,
+    ) -> Option<Route> {
+        if self.next_probe.is_some_and(|next| next > now) {
+            return None;
         }
-        self.retry.get(route).is_some_and(|(_, until)| *until > now)
+        let until = |route: &&Route| self.retry.get(*route).map(|(_, until)| *until);
+        let paused = || paused.iter().filter(|route| !self.exhausted(route, now));
+        let last =
+            paused().find(|route| self.probes.is_multiple_of(2) && Some(*route) == preferred);
+        let route = last.or_else(|| paused().min_by_key(until))?.clone();
+        self.next_probe = Some(now + PROBE);
+        self.probes = self.probes.wrapping_add(1);
+        Some(route)
     }
 }
 
@@ -345,16 +371,17 @@ impl Router {
         }
         let mut routes = plan(s, &cfg)?;
         let key = (s.dc, s.test);
-        if let Some(preferred) = self.state.lock().await.preferred.get(&key).cloned() {
+        let preferred = self.state.lock().await.preferred.get(&key).cloned();
+        if let Some(preferred) = &preferred {
             // Prefer a working CF domain within its transport tier.
-            if let Some(i) = routes.iter().position(|r| r == &preferred) {
+            if let Some(i) = routes.iter().position(|r| r == preferred) {
                 let tier = |r: &Route| match r {
                     Route::Web { cf: true, path, .. } if path.contains('?') => 1,
                     Route::Web { cf: true, .. } | Route::Http(_) => 2,
                     _ => 0,
                 };
-                if tier(&preferred) > 0
-                    && let Some(first) = routes.iter().position(|r| tier(r) == tier(&preferred))
+                if tier(preferred) > 0
+                    && let Some(first) = routes.iter().position(|r| tier(r) == tier(preferred))
                 {
                     routes[first..=i].rotate_right(1);
                 }
@@ -362,10 +389,24 @@ impl Router {
         }
         let deadline = Instant::now() + Duration::from_secs(45);
         let mut last = Error::Backoff(s.dc);
-        for route in routes {
-            if self.state.lock().await.blocked(&route, Instant::now()) {
-                continue;
-            }
+        let mut paused = Vec::new();
+        // The last step tries one of the paused routes.
+        for route in routes.into_iter().map(Some).chain([None]) {
+            let route = {
+                let mut state = self.state.lock().await;
+                let now = Instant::now();
+                match route {
+                    Some(route) if state.blocked(&route, now) => {
+                        paused.push(route);
+                        continue;
+                    }
+                    Some(route) => route,
+                    None => match state.probe(&paused, preferred.as_ref(), now) {
+                        Some(route) => route,
+                        None => break,
+                    },
+                }
+            };
             // Reserve the last attempt for TCP even if multiple WebSocket hosts timed out.
             let end = if self.cfg.tcp_fallback && !matches!(route, Route::Tcp(_)) {
                 deadline - DEADLINE
@@ -382,6 +423,7 @@ impl Router {
                 Ok(Ok(connected)) => {
                     let mut state = self.state.lock().await;
                     state.retry.remove(&route);
+                    state.probes = 0;
                     match &route {
                         Route::Web { cf, .. } => {
                             self.stats.ws.fetch_add(1, Relaxed);
@@ -431,5 +473,44 @@ mod tests {
         assert!(state.blocked(&route, now));
         assert!(!state.blocked(&route, later));
         assert!(!state.blocked(&Route::Tcp(Ipv4Addr::LOCALHOST), now));
+        // Nor is it tried ahead of the reset.
+        state.retry.insert(route.clone(), (1, now));
+        assert_eq!(state.probe(std::slice::from_ref(&route), None, now), None);
+        assert_eq!(
+            state.probe(std::slice::from_ref(&route), None, later),
+            Some(route.clone())
+        );
+    }
+
+    #[test]
+    fn a_long_loss_of_the_network_does_not_delay_the_next_connection() {
+        let mut state = State::default();
+        let now = Instant::now();
+        let seconds = |n| now + Duration::from_secs(n);
+        let tcp = |n| Route::Tcp(Ipv4Addr::new(192, 0, 2, n));
+        let routes = [tcp(1), tcp(2), tcp(3)];
+        for (route, pause) in routes.iter().zip([128, 90, 120]) {
+            state.retry.insert(route.clone(), (7, seconds(pause)));
+            assert!(state.blocked(route, now));
+        }
+        // The route that worked before, then the one whose pause ends first.
+        let last = Some(&routes[2]);
+        assert_eq!(state.probe(&routes, last, now), Some(tcp(3)));
+        assert_eq!(state.probe(&routes, last, seconds(4)), None);
+        assert_eq!(state.probe(&routes, last, seconds(5)), Some(tcp(2)));
+        // A failed attempt lengthens the pause, so the next one takes another route.
+        state.retry.insert(tcp(2), (7, seconds(133)));
+        state.retry.insert(tcp(3), (7, seconds(128)));
+        assert_eq!(state.probe(&routes, None, seconds(10)), Some(tcp(1)));
+        // At most one early attempt in five seconds.
+        let early = (15..75).filter(|n| state.probe(&routes, last, seconds(*n)).is_some());
+        assert_eq!(early.count(), 12);
+        assert_eq!(state.probe(&[], last, seconds(200)), None);
+        // An early attempt does not lift the pauses.
+        assert!(
+            routes
+                .iter()
+                .all(|route| state.blocked(route, seconds(100)))
+        );
     }
 }

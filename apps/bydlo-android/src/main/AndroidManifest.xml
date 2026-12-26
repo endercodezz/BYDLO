@@ -14,11 +14,14 @@
         </intent>
     </queries>
     <application android:label="${label}" android:icon="@mipmap/ic_launcher" android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
-        <!-- singleTask: a .bydlo file opened from another app reaches the running window. -->
+        <!-- singleTask: a .bydlo file opened from another app reaches the running window.
+             configChanges: Slint resizes and scales the window itself. A new window would lose the
+             typed text and open dialogs (#924). -->
         <activity android:name=".MainActivity" android:exported="true"
             android:launchMode="singleTask"
-            android:configChanges="orientation|screenSize|keyboardHidden|uiMode">
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|fontScale|uiMode">
             <meta-data android:name="android.app.lib_name" android:value="bydlo_android" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

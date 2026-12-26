@@ -10,6 +10,9 @@ export enum Notice {
     none,
     invalid-subscription,
     subscription-failed,
+    subscription-offline,
+    subscription-status,
+    subscription-empty,
     subscription-saved,
     invalid-file,
     transfer-disabled,
@@ -47,6 +50,7 @@ export enum Notice {
     offer-key-file,
     key-file-enabled,
     vault-locked,
+    vault-key-missing,
     profile-recovery-required,
     profile-storage-failed,
     duplicate-profiles,
@@ -607,6 +611,9 @@ export component Desktop inherits Window {
     /// Profiles in the file, those of subscriptions included.
     in property <int> transfer-count;
     in property <int> transfer-desktop-skipped;
+    // What content shared by another app has besides the profiles above.
+    in property <int> transfer-invalid;
+    in property <int> transfer-options;
     in property <bool> transfer-has-exclusions;
     out property <string> transfer-exclusion: @tr("outside the VPN");
     private property <bool> transfer-blocked: transfer-step == 3 && transfer-has-exclusions && phase != Phase.idle;
@@ -667,9 +674,17 @@ export component Desktop inherits Window {
     /// Servers of each subscription, for the question before its removal.
     in property <[int]> subscription-sizes;
     in-out property <bool> subscriptions-open;
+    in property <int> subscription-status;
+    // The dialog shows only messages about its own request.
+    private property <bool> feed-sent;
+    private property <bool> subscription-problem: notice == Notice.subscription-failed || notice == Notice.subscription-offline
+        || notice == Notice.subscription-status || notice == Notice.subscription-empty;
     private property <int> feed;
     private property <bool> confirm-feed;
-    changed subscriptions-open => { root.feed = 0; root.confirm-feed = false; }
+    changed subscriptions-open => {
+        root.feed = 0; root.confirm-feed = false; root.feed-sent = false;
+        if root.subscription-problem { root.notice = Notice.none; }
+    }
     out property <bool> can-manage-subscriptions: !mock && !safe && !loading
         && !transfer-busy && phase == Phase.idle && storage-state == StorageState.ready;
     callback quit();
@@ -696,7 +711,14 @@ export component Desktop inherits Window {
     background: canvas;
     animate background { duration: 160ms * Metrics.motion-scale; }
     private property <string> notice-text: {
-        if notice == Notice.subscription-failed { return @tr("Check the subscription name, HTTPS URL and server list. No changes were saved."); }
+        if notice == Notice.subscription-failed { return @tr("Check the subscription: the address starts with https://, and no other subscription has this name."); }
+        if notice == Notice.subscription-offline { return @tr("Could not reach the subscription server. Check the connection and the address, then try again."); }
+        if notice == Notice.subscription-status {
+            return subscription-status >= 300 && subscription-status < 400
+                ? @tr("The subscription address redirects (HTTP {}). Get the final address from your provider.", subscription-status)
+                : @tr("The subscription server refused the request (HTTP {}). Try again later or ask your provider.", subscription-status);
+        }
+        if notice == Notice.subscription-empty { return @tr("The subscription has no servers that BYDLO supports."); }
         if notice == Notice.subscription-saved { return @tr("Subscriptions updated."); }
         if notice == Notice.invalid-subscription { return @tr("Check the link or subscription."); }
         if notice == Notice.invalid-file { return @tr("Unsupported or damaged import file."); }
@@ -737,7 +759,10 @@ export component Desktop inherits Window {
         if notice == Notice.profile-limit { return @tr("Profile limit reached."); }
         if notice == Notice.offer-key-file { return @tr("Secret Service is unavailable. A key file is less secure: anyone who can read your data directory can decrypt your profiles."); }
         if notice == Notice.key-file-enabled { return @tr("Key file enabled. Import your profiles again."); }
-        if notice == Notice.vault-locked { return @tr("Cannot unlock profiles. Check the system keyring."); }
+        if notice == Notice.vault-key-missing && android {
+            return @tr("The key of the saved profiles is not on this device. To move profiles, export a .bydlo file on the old device, then clear the data of BYDLO in Android settings here and import the file.");
+        }
+        if notice == Notice.vault-locked || notice == Notice.vault-key-missing { return @tr("Cannot unlock profiles. Check the system keyring."); }
         if notice == Notice.profile-recovery-required { return @tr("Profile recovery required. The original files are unchanged."); }
         if notice == Notice.profile-storage-failed { return @tr("Cannot read or save profiles. Check the data directory."); }
         if notice == Notice.duplicate-profiles { return @tr("These profiles already exist."); }
@@ -2027,10 +2052,12 @@ export component Desktop inherits Window {
                             spacing: 8px;
                             Action {
                                 label: @tr("Refresh"); ink: root.highlight; outlined: true;
+                                enabled: root.can-manage-subscriptions;
                                 activate => { root.subscription(root.feed, false, "", ""); root.subscriptions-open = false; }
                             }
                             Action {
                                 label: @tr("Remove with servers…"); ink: root.danger;
+                                enabled: !root.loading;
                                 activate => { root.confirm-feed = true; }
                             }
                         }
@@ -2043,6 +2070,12 @@ export component Desktop inherits Window {
                         placeholder-text: @tr("HTTPS URL"); input-type: InputType.password;
                         accessible-label: self.placeholder-text;
                     }
+                    if root.loading : Text {
+                        text: @tr("Working…"); color: root.highlight; font-size: 13px;
+                    }
+                    if root.feed-sent && !root.loading && root.notice != Notice.none : Text {
+                        text: root.notice-text; color: root.danger; wrap: word-wrap; font-size: 13px;
+                    }
                     HorizontalLayout {
                         spacing: 8px;
                         Action {
@@ -2051,8 +2084,8 @@ export component Desktop inherits Window {
                         }
                         Action {
                             label: @tr("Add"); ink: root.highlight; outlined: true;
-                            enabled: feed-name.text != "" && address.text != "";
-                            activate => { root.subscription(-1, false, feed-name.text, address.text); root.subscriptions-open = false; }
+                            enabled: root.can-manage-subscriptions && feed-name.text != "" && address.text != "";
+                            activate => { root.feed-sent = true; root.subscription(-1, false, feed-name.text, address.text); }
                         }
                     }
                 }
@@ -2237,6 +2270,14 @@ export component Desktop inherits Window {
                         : root.transfer-preview.length == 0 ? @tr("The file has no profiles.")
                         : @tr("Profiles in the file: {}. Existing profiles, subscriptions and exclusions are kept; identical ones are skipped.", root.transfer-count);
                     color: root.muted; wrap: word-wrap; font-size: 13px;
+                }
+                if root.transfer-step == 3 && root.transfer-invalid > 0 : Text {
+                    text: @tr("Invalid or unsupported entries that will be skipped: {}.", root.transfer-invalid);
+                    color: root.danger; wrap: word-wrap; font-size: 13px;
+                }
+                if root.transfer-step == 3 && root.transfer-options > 0 : Text {
+                    text: @tr("Profiles with ignored options: {}.", root.transfer-options);
+                    color: root.danger; wrap: word-wrap; font-size: 13px;
                 }
                 if root.transfer-blocked : Text {
                     text: @tr("The file changes what goes outside the VPN. Disconnect to import it.");

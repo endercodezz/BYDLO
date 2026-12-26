@@ -47,9 +47,10 @@ internal object VaultKeystore {
         return cipher.iv + cipher.doFinal(key)
     }
 
+    /** An empty result: the data came from another device, and the key could not. */
     fun unwrap(wrapped: ByteArray): ByteArray {
         require(wrapped.size > IV_BYTES) { "wrapped key is too short" }
-        val key = checkNotNull(existingKey()) { "Keystore key is missing" }
+        val key = existingKey() ?: return ByteArray(0)
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, wrapped, 0, IV_BYTES))
         return cipher.doFinal(wrapped, IV_BYTES, wrapped.size - IV_BYTES)

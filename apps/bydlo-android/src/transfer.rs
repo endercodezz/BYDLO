@@ -8,6 +8,7 @@ use super::{
 };
 use bydlo_runtime::{
     IMPORT_BYTES,
+    import::ImportReport,
     profiles::Profiles,
     storage::Store,
     transfer::{
@@ -59,6 +60,8 @@ pub(crate) struct Pending {
     /// Bytes of the file being imported; encrypted, but cleared anyway.
     file: Option<Zeroizing<Vec<u8>>>,
     pub(crate) contents: Option<Contents>,
+    /// What the shared content had besides `contents`.
+    pub(crate) report: ImportReport,
     /// An export waits for the save dialog; the share sheet needs no answer.
     exporting: Option<Notice>,
 }
@@ -71,7 +74,12 @@ pub(crate) fn active(ui: &Desktop) -> Option<usize> {
 }
 
 /// Show what an import contains and wait for the user's answer.
-pub(crate) fn preview(ui: &Desktop, pending: &RefCell<Pending>, mut contents: Contents) {
+pub(crate) fn preview(
+    ui: &Desktop,
+    pending: &RefCell<Pending>,
+    mut contents: Contents,
+    report: ImportReport,
+) {
     let skipped = contents.remove_desktop_profiles();
     ui.set_transfer_desktop_skipped(skipped as i32);
     if skipped > 0
@@ -85,8 +93,22 @@ pub(crate) fn preview(ui: &Desktop, pending: &RefCell<Pending>, mut contents: Co
         return;
     }
     ui.show_transfer(&contents);
-    pending.borrow_mut().contents = Some(contents);
+    ui.set_transfer_invalid(report.invalid as i32);
+    ui.set_transfer_options(report.ignored_options as i32);
+    let mut pending = pending.borrow_mut();
+    pending.contents = Some(contents);
+    pending.report = report;
+    drop(pending);
     ui.set_transfer_step(3);
+}
+
+/// Repeat after the import what the sheet has said.
+pub(crate) fn finish_report(ui: &Desktop, mut report: ImportReport, duplicates: usize) {
+    if report != ImportReport::default() {
+        report.duplicates = duplicates;
+        ui.show_import_report(&report);
+        ui.set_notice(Notice::ImportReport);
+    }
 }
 
 /// Run `work` on a worker thread and hand its result to `done` on the UI thread.
@@ -254,7 +276,7 @@ pub(crate) fn bind(
                 ui.set_transfer_busy(false);
                 match result {
                     Ok(contents) => {
-                        preview(ui, &state, contents);
+                        preview(ui, &state, contents, ImportReport::default());
                     }
                     Err(Error::Format(FormatError::Password)) => {
                         // Keep the file for another attempt.
@@ -287,6 +309,7 @@ pub(crate) fn bind(
             ui.set_transfer_step(0);
             return;
         };
+        let report = std::mem::take(&mut state.borrow_mut().report);
         ui.set_transfer_preview(ModelRc::default());
         let appearance = contents.appearance.take().filter(|_| with_appearance);
         let count = contents.count();
@@ -306,6 +329,7 @@ pub(crate) fn bind(
                     Ok(applied) => {
                         let look = appearance.as_ref();
                         ui.finish_transfer(&applied, count, &exclusions, look, active);
+                        finish_report(ui, report, count.saturating_sub(applied.added));
                         *saved.borrow_mut() = applied.profiles;
                         if active.is_none() && applied.added > 0 {
                             ui.invoke_profile_selected(ui.get_selected());

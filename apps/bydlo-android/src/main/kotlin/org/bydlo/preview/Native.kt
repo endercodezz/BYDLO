@@ -24,6 +24,9 @@ object Native {
     external fun managed(enabled: Boolean)
     external fun windowVisible(visible: Boolean)
 
+    /** Android closes this window only to open it again with another configuration. */
+    external fun windowReplaced()
+
     /** Starts the engine on the interface. Rust duplicates the descriptor. */
     external fun run(session: Long, tun: Int): Boolean
 

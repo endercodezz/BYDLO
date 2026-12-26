@@ -123,7 +123,7 @@ pub struct ImportReport {
 
 impl ImportReport {
     /// Without duplicates: only the saved list tells how many there were.
-    pub(crate) fn of(data: &Subscription) -> Self {
+    pub fn of(data: &Subscription) -> Self {
         let mut report = Self {
             invalid: data.skipped.len(),
             ..Self::default()

@@ -165,6 +165,75 @@ fn removing_a_subscription_needs_consent(ui: &Desktop) {
     slint::platform::update_timers_and_animations();
 }
 
+/// #929: an error is named in the dialog, and the typed name and address stay.
+fn a_failed_subscription_can_be_corrected(ui: &Desktop) {
+    use bydlo_runtime::profiles::subscriptions::Error;
+    use i_slint_backend_testing::ElementHandle;
+    let calls = Rc::new(RefCell::new(Vec::new()));
+    let log = calls.clone();
+    ui.on_subscription(move |index, _, name, url| {
+        log.borrow_mut()
+            .push((index, name.to_string(), url.to_string()))
+    });
+    let (mock, safe) = (ui.get_mock(), ui.get_safe());
+    ui.set_mock(false);
+    ui.set_safe(false);
+    ui.invoke_select_language(Language::Ru);
+    ui.set_subscriptions_open(true);
+    slint::platform::update_timers_and_animations();
+    let field = |label: &str| {
+        ElementHandle::find_by_accessible_label(ui, label)
+            .find(|e| e.accessible_value().is_some())
+            .unwrap_or_else(|| panic!("no field “{label}”"))
+    };
+    field("Название новой подписки").set_accessible_value("Дом");
+    field("Ссылка HTTPS").set_accessible_value("https://example.org/token");
+    slint::platform::update_timers_and_animations();
+    for (error, text) in [
+        (
+            Error::Invalid,
+            "Проверьте подписку: адрес начинается с https://, а название не занято другой подпиской.",
+        ),
+        (
+            Error::Offline,
+            "Не удалось связаться с сервером подписки. Проверьте сеть и адрес и повторите попытку.",
+        ),
+        (
+            Error::Status(302),
+            "Адрес подписки перенаправляет на другой (HTTP 302). Запросите у владельца подписки конечный адрес.",
+        ),
+        (
+            Error::Status(503),
+            "Сервер подписки отклонил запрос (HTTP 503). Повторите позже или обратитесь к владельцу подписки.",
+        ),
+        (
+            Error::NoServers,
+            "В подписке нет серверов, которые поддерживает BYDLO.",
+        ),
+    ] {
+        press(ui, "Добавить");
+        let sent = (-1, "Дом".into(), "https://example.org/token".into());
+        assert_eq!(calls.take(), [sent]);
+        assert!(ui.get_subscriptions_open());
+        let notice = ui.subscription_error(error);
+        ui.set_notice(notice);
+        assert!(shows(ui, text), "{text}");
+    }
+    // Cancelling clears the message and the fields.
+    press(ui, "Отмена");
+    assert_eq!(ui.get_notice(), Notice::None);
+    slint::platform::update_timers_and_animations();
+    let closed = ElementHandle::find_by_accessible_label(ui, "Ссылка HTTPS").next();
+    assert!(closed.is_none());
+    ui.set_subscriptions_open(true);
+    slint::platform::update_timers_and_animations();
+    assert_eq!(field("Ссылка HTTPS").accessible_value().unwrap(), "");
+    ui.set_subscriptions_open(false);
+    ui.set_mock(mock);
+    ui.set_safe(safe);
+    slint::platform::update_timers_and_animations();
+}
+
 /// #942: a missing excluded app is named in Settings and next to an active connection.
 fn missing_excluded_apps_are_shown(ui: &Desktop) {
     let text = "Не найдены на устройстве: org.example.typo. Приложение с опечаткой в имени \
@@ -803,6 +872,7 @@ fn mock_desktop_session() {
     snapshot(&ui, 11, 380., 580.);
     ui.show_profiles(&vpn.profiles, 0);
     removing_a_subscription_needs_consent(&ui);
+    a_failed_subscription_can_be_corrected(&ui);
     ui.show_profiles(&vpn.profiles, 0);
     fields_and_lists_are_named(&ui);
     missing_excluded_apps_are_shown(&ui);
