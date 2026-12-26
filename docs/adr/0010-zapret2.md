@@ -1,6 +1,6 @@
 # ADR-0010. Zapret на ядре zapret2
 
-**Статус:** Принято · **Дата:** 2026-12-14
+**Статус:** Принято · **Дата:** 2026-12-14 · Обход DPI на macOS и Android — в [ADR-0018](0018-platform-gaps.md)
 
 [#563](https://github.com/endercodezz/BYDLO/issues/563) · Реализация Zapret по [ADR-0006](0006-scope-0.9.md)
 

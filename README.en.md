@@ -40,7 +40,7 @@ Version 0.9 is written from scratch and deliberately does less:
   the `openvpn` package, version 2.6 or later.
 - **Windows, Linux, macOS and Android** ([what works where](docs/COMPATIBILITY.md), in Russian).
 
-The planned features are in place and manual testing remains. A public `0.9.0-beta` comes next, then `0.9.0` after a week
+The main features are in place. What remains is filling the gaps on individual platforms and manual testing. A public `0.9.0-beta` comes next, then `0.9.0` after a week
 without critical issues. See the [roadmap](docs/ROADMAP.md) (in Russian).
 
 ### For 0.4 users
