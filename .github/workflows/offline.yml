@@ -123,7 +123,7 @@ jobs:
             artifacts/*.rpm
             artifacts/*.pkg.tar.zst
             artifacts/*.AppImage
-            artifacts/*.pkg
+            artifacts/*-macos-*.zip
           if-no-files-found: error
       # The filled-in PKGBUILD for the AUR. Not a release file.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -291,8 +291,8 @@ jobs:
           setup=(bydlo-*-windows-*-setup.exe)
           [[ ${#setup[@]} == 1 && -f "${setup[0]}" ]]
           files+=("${setup[@]}")
-          # Linux and macOS packages, one of each.
-          for kind in linux-*.deb linux-*.rpm linux-*.pkg.tar.zst linux-*.AppImage macos-*.pkg; do
+          # Linux packages and the macOS installer with its guide, one of each.
+          for kind in linux-*.deb linux-*.rpm linux-*.pkg.tar.zst linux-*.AppImage macos-*.zip; do
             # shellcheck disable=SC2206 # the pattern has to expand
             package=(bydlo-*-$kind)
             [[ ${#package[@]} == 1 && -f "${package[0]}" ]]
@@ -313,7 +313,7 @@ jobs:
             dist/*.rpm
             dist/*.pkg.tar.zst
             dist/*.AppImage
-            dist/*.pkg
+            dist/*-macos-*.zip
             dist/*.apk
             dist/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -333,6 +333,8 @@ jobs:
           Сборки для Windows, Linux и macOS не подписаны сертификатами разработчика, APK подписан ключом BYDLO. Как открыть их в Windows и macOS и что делать с антивирусом —
           в [docs/VERIFY.md](https://github.com/endercodezz/BYDLO/blob/main/docs/VERIFY.md).
 
+          **macOS:** распакуйте `.zip` и откройте `START-HERE.html`. / Unpack the `.zip` and open `START-HERE.html`.
+
           ```bash
           gh attestation verify bydlo-<версия>-linux-x86_64.tar.gz --repo endercodezz/BYDLO
           sha256sum --check --ignore-missing SHA256SUMS
@@ -341,4 +343,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --draft "${flags[@]}" --notes-file "$RUNNER_TEMP/verify.md" --generate-notes \
             dist/*.tar.gz dist/*-setup.exe dist/*.deb dist/*.rpm dist/*.pkg.tar.zst \
-            dist/*.AppImage dist/*.pkg dist/*.apk dist/SHA256SUMS
+            dist/*.AppImage dist/*-macos-*.zip dist/*.apk dist/SHA256SUMS

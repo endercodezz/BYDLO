@@ -9,7 +9,7 @@
 |---|---|
 | ✅ | Есть в приложении, проверено автотестами, [e2e в CI](TESTING.md#проверки-подключений-в-ci-581-adr-0008) или вручную |
 | 🧩 | Есть в приложении, но ещё не проверено вручную |
-| ⏳ | Возможно после 0.9.0 |
+| ⏳ | Ещё не готово: войдёт в 0.9.0 по [ADR-0018](adr/0018-platform-gaps.md) или, если так указано, позже |
 | ❌ | Нет и не планируется |
 
 ### Подключение
@@ -30,7 +30,7 @@
 | Порт локального прокси | ✅ по умолчанию 10808 | ✅ по умолчанию 10808 | ✅ по умолчанию 10808 | 🧩 по умолчанию 1080 |
 | Свой DNS в режиме «Всё устройство» ¹⁵ | 🧩 | 🧩 | 🧩 | 🧩 |
 | Подключение при запуске | 🧩 | 🧩 | 🧩 | 🧩 системная «Постоянная VPN» ¹³ |
-| Свои JSON-конфигурации sing-box и Xray, только «Прокси» ([ADR-0017](adr/0017-custom-json.md)) | 🧩 | 🧩 | 🧩 | ❌ |
+| Свои JSON-конфигурации sing-box и Xray, только «Прокси» ([ADR-0017](adr/0017-custom-json.md)) | 🧩 | 🧩 | 🧩 | ⏳ [#983](https://github.com/endercodezz/BYDLO/issues/983) |
 | Свой файл sing-box или Xray, только «Прокси» ([ADR-0013](adr/0013-bundled-engines.md)) | 🧩 | 🧩 | 🧩 | ❌ движки внутри APK |
 
 ### Инструменты
@@ -39,7 +39,7 @@
 |---|---|---|---|---|
 | TgWsProxy: локальный порт, ключ, резервный TCP | ✅ | 🧩 | 🧩 | 🧩 работает и при закрытом окне ¹⁶ |
 | TgWsProxy: доступ из LAN, PROXY v1, Fake TLS, Worker и CF-домены | 🧩 | 🧩 | 🧩 | 🧩 |
-| Zapret | 🧩 x64: zapret2 + стратегии Flowseal; ARM64 ❌ — в zapret2 нет WinDivert для ARM64 | 🧩 `nfqws2` + nftables ⁷ | ⏳ ⁸ | ⏳ ⁸ |
+| Zapret | 🧩 x64: zapret2 + стратегии Flowseal; ARM64 ⏳ после 0.9.0 — нет подписанного WinDivert ([#980](https://github.com/endercodezz/BYDLO/issues/980)) | 🧩 `nfqws2` + nftables ⁷ | ⏳ ⁸ | ⏳ ⁸ |
 
 ### Приложение и система
 
@@ -53,7 +53,7 @@
 | Ключ хранилища секретов | 🧩 Credential Manager | 🧩 Secret Service или файл ключа по явному согласию для нового хранилища | 🧩 Keychain | 🧩 Android Keystore |
 | Все движки платформы в архиве релиза, проверка SHA-256 перед первым запуском ([ADR-0013](adr/0013-bundled-engines.md)) | ✅ | ✅ кроме OpenVPN ⁵ | ✅ | ✅ движки внутри APK |
 | Загрузка движков из сети | ❌ | ❌ | ❌ | ❌ |
-| Установщик | 🧩 Inno Setup, со службой helper | 🧩 .deb, .rpm, Arch, Nix, AppImage ¹² | 🧩 .pkg для Apple Silicon, со службой helper | 🧩 APK с подписью BYDLO |
+| Установщик | 🧩 Inno Setup, со службой helper | 🧩 .deb, .rpm, Arch, Nix, AppImage ¹² | 🧩 .pkg для Apple Silicon, со службой helper и [инструкцией](VERIFY.md#macos-не-удаётся-проверить-разработчика) | 🧩 APK с подписью BYDLO |
 | Привилегированный helper | 🧩 служба Windows | 🧩 только systemd ¹⁰ | 🧩 launchd ² | ❌ не нужен: `VpnService` |
 | Подписка по HTTPS-ссылке, обновление и удаление по кнопке | ✅ | ✅ | ✅ | 🧩 |
 | Автообновление подписок, по умолчанию выключено | ✅ | ✅ | ✅ | 🧩 пока открыто окно |
@@ -102,8 +102,9 @@
    Через туннель идёт весь трафик. Профили с `route-nopull`, `net_gateway`, `block-local` или `tls-ciphersuites`
    не подключаются.
 7. Нужен `nft`. В 0.9.0 для Linux Zapret войдёт только после ручной проверки.
-8. Ядро zapret2 не поддерживает macOS, а `nfqws2` на Android требует root. Другие реализации, например `tpws`
-   или ByeDPI, рассмотрим после 0.9.0.
+8. Ядро zapret2 не поддерживает macOS, а `nfqws2` на Android требует root. В 0.9.0 войдут `tpws`
+   на macOS ([#977](https://github.com/endercodezz/BYDLO/issues/977)) и ByeDPI на Android
+   ([#978](https://github.com/endercodezz/BYDLO/issues/978)).
 9. Без трея закрытие окна завершает приложение.
 10. Подробнее — в [требованиях Linux](#требования-linux).
 11. Xray 26 не подключается к публичному серверу VLESS без TLS, REALITY или шифрования VLESS. Такие профили BYDLO

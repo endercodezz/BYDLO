@@ -1,6 +1,6 @@
 # ADR-0015. Все движки на всех платформах в 0.9.0
 
-**Статус:** Принято · **Дата:** 2026-12
+**Статус:** Принято, дополнено [ADR-0018](0018-platform-gaps.md) · **Дата:** 2026-12
 
 [#724](https://github.com/endercodezz/BYDLO/issues/724) · [#729](https://github.com/endercodezz/BYDLO/issues/729)
 
@@ -23,7 +23,8 @@
 - **Zapret на Android.** `nfqws2` требует root.
 - **Системный прокси на Android.** Приложения не меняют его, вместо него — `VpnService`.
 
-Другие реализации обхода DPI (`tpws` на macOS, ByeDPI на Android без root) по-прежнему решаются после 0.9.0.
+Другие реализации обхода DPI (`tpws` на macOS, ByeDPI на Android без root) входят в 0.9.0 по
+[ADR-0018](0018-platform-gaps.md).
 
 ### OpenVPN на macOS
 
@@ -32,7 +33,8 @@
 Поэтому OpenVPN 2.7 и OpenSSL собираются в CI из закреплённых исходников и сверяются с SHA-256, как
 `amneziawg-go` ([ADR-0011](0011-amneziawg.md), [ADR-0013](0013-bundled-engines.md)). Исходники GPL входят в архив.
 Цена решения: выпуск исправлений OpenSSL и OpenVPN для macOS — наша работа, она идёт вместе с обновлением
-остальных компонентов. Для Linux и NixOS действуют [правила системного пакета](0013-bundled-engines.md#openvpn-на-десктопе).
+остальных компонентов. Для Linux такая же сборка появится по [ADR-0018](0018-platform-gaps.md), NixOS использует
+[пакет из nixpkgs](0013-bundled-engines.md#openvpn-на-десктопе).
 
 ### OpenVPN на Android
 

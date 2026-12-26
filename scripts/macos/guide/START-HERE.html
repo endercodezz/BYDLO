@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Как открыть BYDLO на Mac · How to open BYDLO on a Mac</title>
+<style>
+:root { color-scheme: light dark; }
+body { max-width: 42rem; margin: 2rem auto; padding: 0 1rem; font: 16px/1.5 -apple-system, sans-serif; }
+code { padding: .1em .3em; border-radius: 4px; background: rgba(128, 128, 128, .2); overflow-wrap: anywhere; }
+li { margin: .4em 0; }
+hr { margin: 3rem 0; }
+</style>
+</head>
+<body>
+<p><a href="#ru">Русский</a> · <a href="#en">English</a></p>
+
+<main id="ru">
+<h1>Как открыть BYDLO на Mac</h1>
+<p>У BYDLO нет платной подписи разработчика Apple и нотаризации, поэтому macOS блокирует скачанный файл.
+Разрешить его нужно один раз. Подойдёт любой из двух способов. Нужен Mac с Apple Silicon.</p>
+<p><b>Сначала убедитесь, что файл скачан со страницы
+<a href="https://github.com/endercodezz/BYDLO/releases">релизов BYDLO</a>.</b> Как сверить контрольную сумму —
+в <a href="https://github.com/endercodezz/BYDLO/blob/main/docs/VERIFY.md">инструкции</a>.</p>
+
+<h2>Способ 1. Через настройки</h2>
+<ol>
+<li>Дважды щёлкните файл <code>.pkg</code>. Появится предупреждение. Нажмите <b>«Готово»</b>, а не «Переместить в Корзину».</li>
+<li>Откройте <b>«Системные настройки» → «Конфиденциальность и безопасность»</b> и прокрутите вниз.</li>
+<li>Рядом с сообщением о BYDLO нажмите <b>«Всё равно открыть»</b> и подтвердите паролем или Touch ID.</li>
+</ol>
+<p>Если кнопки нет, снова дважды щёлкните <code>.pkg</code> и вернитесь в настройки: кнопка видна только около часа.</p>
+
+<h2>Способ 2. Скриптом</h2>
+<ol>
+<li>Откройте <b>Терминал</b>: нажмите ⌘ и пробел, введите «Терминал».</li>
+<li>Введите <code>bash</code> и пробел, перетащите в окно файл <code>open-bydlo.sh</code> и нажмите Return.</li>
+<li>Если macOS спросит о доступе Терминала к папке «Загрузки», разрешите.</li>
+</ol>
+<p>Скрипт снимает с файлов BYDLO пометку «скачано из интернета» и открывает установщик. Пароль ему не нужен, настройки
+системы он не меняет. Двойным щелчком его не открыть: macOS заблокирует и его.</p>
+
+<h2>После установки</h2>
+<p>Установщик попросит пароль администратора: он ставит BYDLO в «Программы» и службу BYDLO Helper. Потом приложение
+открывается как обычно. Полностью отключать защиту macOS не нужно.</p>
+<p>Если вы скачали архив <code>.tar.gz</code>, подходит только способ 2. После него запустите в Терминале
+<code>./bydlo</code> из распакованного каталога.</p>
+</main>
+
+<hr>
+
+<section id="en" lang="en">
+<h1>How to open BYDLO on a Mac</h1>
+<p>BYDLO has no paid Apple developer signature and is not notarized, so macOS blocks the downloaded file. You need
+to allow it once. Use either of the two ways below. A Mac with Apple Silicon is required.</p>
+<p><b>First make sure the file came from the <a href="https://github.com/endercodezz/BYDLO/releases">BYDLO releases
+page</a>.</b> The <a href="https://github.com/endercodezz/BYDLO/blob/main/docs/VERIFY.md">guide</a> (in Russian) shows
+how to check its checksum.</p>
+
+<h2>Option 1. In System Settings</h2>
+<ol>
+<li>Double-click the <code>.pkg</code> file. A warning appears. Click <b>Done</b>, not Move to Trash.</li>
+<li>Open <b>System Settings → Privacy &amp; Security</b> and scroll down.</li>
+<li>Click <b>Open Anyway</b> next to the message about BYDLO and confirm with your password or Touch ID.</li>
+</ol>
+<p>If the button is missing, double-click the <code>.pkg</code> again and return to Settings. The button stays for about
+an hour.</p>
+
+<h2>Option 2. With the script</h2>
+<ol>
+<li>Open <b>Terminal</b>: press ⌘ and Space, then type “Terminal”.</li>
+<li>Type <code>bash</code> and a space, drag <code>open-bydlo.sh</code> into the window and press Return.</li>
+<li>If macOS asks whether Terminal may access your Downloads folder, allow it.</li>
+</ol>
+<p>The script removes the “downloaded from the internet” mark from the BYDLO files and opens the installer. It needs no
+password and changes no system settings. Double-clicking it does not work, because macOS blocks it too.</p>
+
+<h2>After installation</h2>
+<p>The installer asks for an administrator password to put BYDLO in Applications and set up the BYDLO Helper service.
+After that the app opens normally. You do not need to turn off macOS protection.</p>
+<p>If you downloaded the <code>.tar.gz</code> archive, only option 2 applies. Then run <code>./bydlo</code> in Terminal
+from the unpacked folder.</p>
+</section>
+</body>
+</html>

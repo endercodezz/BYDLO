@@ -1,6 +1,6 @@
 # ADR-0017. Границы для своих JSON-конфигураций
 
-**Статус:** Принято · **Дата:** 2026-12-23
+**Статус:** Принято, Android и системный прокси с Xray изменены [ADR-0018](0018-platform-gaps.md) · **Дата:** 2026-12-23
 
 [#783](https://github.com/endercodezz/BYDLO/issues/783) · Дополняет [ADR-0004](0004-privileges.md), [ADR-0005](0005-privacy-network-secrets.md) и [ADR-0006](0006-scope-0.9.md)
 

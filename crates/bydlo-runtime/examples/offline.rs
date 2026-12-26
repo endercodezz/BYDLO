@@ -53,6 +53,8 @@ fn main() -> Result<()> {
     let mut tmp = tempfile::NamedTempFile::new_in(&output)?;
     let mut out = Builder::new(GzEncoder::new(tmp.as_file_mut(), Compression::fast()));
     common(&mut out, &app)?;
+    #[cfg(target_os = "macos")]
+    guide(&mut out)?;
     components(&mut out, &inputs)?;
     out.into_inner()?.finish()?.sync_all()?;
     tmp.persist_noclobber(&destination)?;
@@ -73,6 +75,23 @@ fn common<W: io::Write>(out: &mut Builder<W>, app: &Path) -> Result<()> {
         0o644,
     )?;
     Ok(())
+}
+
+/// How to open the unsigned download, for the user (#984).
+#[cfg(target_os = "macos")]
+fn guide<W: io::Write>(out: &mut Builder<W>) -> io::Result<()> {
+    append(
+        out,
+        "START-HERE.html",
+        include_bytes!("../../../scripts/macos/guide/START-HERE.html"),
+        0o644,
+    )?;
+    append(
+        out,
+        "open-bydlo.sh",
+        include_bytes!("../../../scripts/macos/guide/open-bydlo.sh"),
+        0o755,
+    )
 }
 
 fn verified(path: &Path, digest: &str) -> Result<Vec<u8>> {
