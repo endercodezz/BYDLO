@@ -148,10 +148,10 @@ fn plan(
             }
             match generate::generate(engine, profile, mode, routing) {
                 Ok(input) => {
-                    let config = if kind == LibraryKind::SingBox && !proxy {
-                        generate::android_tun(input.expose())?
-                    } else {
-                        input
+                    let config = match engine {
+                        _ if proxy => input,
+                        Engine::SingBox => generate::android_tun(input.expose())?,
+                        Engine::Xray => generate::android_xray(input.expose())?,
                     };
                     result = Ok((kind, config));
                     break;

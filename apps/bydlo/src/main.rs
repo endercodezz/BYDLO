@@ -7,6 +7,7 @@ mod desktop;
 mod tray;
 
 use bydlo_runtime::{
+    desktop::Claim,
     recovery::{self, Error, Resource},
     safety::SafetyPolicy,
 };
@@ -29,10 +30,22 @@ fn main() -> std::process::ExitCode {
     }
     // Check before automatic recovery, user storage and display initialization.
     start_desktop(bydlo_runtime::desktop::is_linux_root(), || {
+        let instance = match bydlo_runtime::desktop::claim() {
+            Ok(Claim::First(instance)) => Some(instance),
+            Ok(Claim::Shown) => return ExitCode::SUCCESS,
+            Ok(Claim::Silent) => {
+                let message = "BYDLO уже запущен / BYDLO is already running";
+                eprintln!("{message}");
+                bydlo_runtime::desktop::notify_running(policy, message);
+                return ExitCode::FAILURE;
+            }
+            // A file system without locks must not keep the application from starting.
+            Err(_) => None,
+        };
         if action.is_none() {
             recover(policy, false);
         }
-        match desktop::run(policy) {
+        match desktop::run(policy, instance) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => {
                 eprintln!("Не удалось открыть интерфейс / Cannot open desktop UI");

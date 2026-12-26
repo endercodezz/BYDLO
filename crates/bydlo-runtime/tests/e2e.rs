@@ -56,6 +56,9 @@ const DEVICE_SERVER: &str = "198.51.100.1";
 const DEVICE_TARGET: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 10);
 const DEVICE_SERVER_PORT: u16 = 8443;
 const DEVICE_ECHO_PORT: u16 = 7007;
+/// The HTTP proxy of Level 2 carries no UDP. The DNS server of the target speaks only TCP.
+const HTTP_PORT: u16 = 8444;
+const DNS_PORT: u16 = 53;
 /// The workflow starts this server and writes its certificate.
 const OPENVPN_PORT: u16 = 1194;
 const OPENVPN_USER: &str = "e2e";
@@ -333,6 +336,113 @@ async fn peer_echo() -> std::io::Result<()> {
     }
 }
 
+fn http_link() -> String {
+    format!("http://e2e:{PASSWORD}@{DEVICE_SERVER}:{HTTP_PORT}#e2e")
+}
+
+fn http_server() -> Case {
+    Case {
+        name: "http",
+        client: Kind::SingBox,
+        tls: false,
+        inbound: json!({"type":"http","users":[{"username":"e2e","password":PASSWORD}]}),
+        link: |_| http_link(),
+        handshake: false,
+    }
+}
+
+/// Answers every query with one A record: the address it sees the caller from.
+async fn tcp_dns() -> std::io::Result<()> {
+    let listener = TcpListener::bind((DEVICE_TARGET, DNS_PORT)).await?;
+    loop {
+        let (mut stream, peer) = listener.accept().await?;
+        let std::net::IpAddr::V4(peer) = peer.ip() else {
+            continue;
+        };
+        tokio::spawn(async move {
+            while let Ok(len) = stream.read_u16().await {
+                let mut query = vec![0; len.into()];
+                if stream.read_exact(&mut query).await.is_err() || query.len() < 17 {
+                    return;
+                }
+                // The question ends with a zero label, the type and the class.
+                let Some(name) = query[12..].iter().position(|b| *b == 0) else {
+                    return;
+                };
+                let mut answer = query[..2].to_vec();
+                answer.extend([0x81, 0x80, 0, 1, 0, 1, 0, 0, 0, 0]);
+                answer.extend(query[12..].iter().take(name + 5));
+                answer.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+                answer.extend(peer.octets());
+                let mut message = (answer.len() as u16).to_be_bytes().to_vec();
+                message.extend(answer);
+                if stream.write_all(&message).await.is_err() {
+                    return;
+                }
+            }
+        });
+    }
+}
+
+/// The usual UDP query of a program to the DNS server of the target.
+async fn dns_seen_as(attempt: u8) -> Result<Ipv4Addr, String> {
+    let exchange = async {
+        let socket = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+        socket.connect((DEVICE_TARGET, DNS_PORT)).await?;
+        let mut query = vec![0x62, attempt, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        query.extend(b"\x04name\x03e2e\x04test\0\0\x01\0\x01");
+        socket.send(&query).await?;
+        let mut answer = vec![0; 512];
+        let len = socket.recv(&mut answer).await?;
+        answer.truncate(len);
+        std::io::Result::Ok(answer)
+    };
+    let answer = timeout(Duration::from_secs(2), exchange)
+        .await
+        .map_err(|_| "timeout".to_string())?
+        .map_err(|e| e.to_string())?;
+    // Type A, class IN, any TTL, four bytes of the address.
+    answer
+        .windows(14)
+        .find(|w| w[..4] == [0, 1, 0, 1] && w[8..10] == [0, 4])
+        .map(|w| Ipv4Addr::new(w[10], w[11], w[12], w[13]))
+        .ok_or_else(|| format!("no address in {answer:?}"))
+}
+
+/// #900: names resolve through a proxy that carries only TCP, and not past it.
+async fn proxy_dns_case(policy: SafetyPolicy, data: &Path, client: Kind) -> Result<(), String> {
+    let profile = parse_link(&http_link()).map_err(|e| e.to_string())?;
+    let rules = generate::Rules {
+        dns: Some(DEVICE_TARGET),
+        ..Default::default()
+    };
+    let mut engine = engines::session(policy);
+    engine
+        .start(&Connection {
+            data,
+            profile: &profile,
+            mode: Mode::Tun,
+            routing: Routing::Custom(&rules),
+            selection: Some(client),
+            own: engines::Own::default(),
+        })
+        .await
+        .map_err(|e| format!("client start: {e}"))?;
+    let mut seen = Err("no attempt".to_string());
+    for attempt in 0..15 {
+        seen = dns_seen_as(attempt).await;
+        if seen.is_ok() {
+            break;
+        }
+        sleep(Duration::from_millis(300)).await;
+    }
+    engine.stop().await.map_err(|e| format!("stop: {e}"))?;
+    match seen.map_err(|e| format!("DNS: {e}"))? {
+        ip if ip.to_string() == DEVICE_CLIENT => Err("the query bypassed the tunnel".into()),
+        _ => Ok(()),
+    }
+}
+
 async fn seen_as() -> Result<String, String> {
     let exchange = async {
         let mut s = TcpStream::connect((DEVICE_TARGET, DEVICE_ECHO_PORT))
@@ -362,8 +472,11 @@ async fn run_target() -> Result<(), String> {
         "0.0.0.0",
         DEVICE_SERVER_PORT,
     )?;
-    println!("target: server and echo ready");
-    peer_echo().await.map_err(|e| format!("echo: {e}"))
+    let _http = start_server(&singbox, &data, &http_server(), "0.0.0.0", HTTP_PORT)?;
+    println!("target: servers, DNS and echo ready");
+    tokio::try_join!(peer_echo(), tcp_dns())
+        .map(|_| ())
+        .map_err(|e| format!("echo or DNS: {e}"))
 }
 
 fn openvpn_profile(
@@ -548,6 +661,16 @@ async fn run_device(policy: SafetyPolicy) -> Result<(), String> {
         }
     }
     if std::env::var_os("BYDLO_E2E_STRICT").is_none() && !interfere {
+        for &client in clients {
+            let label = format!("DNS through an HTTP proxy via {}", engine_name(client));
+            match proxy_dns_case(policy, &data, client).await {
+                Ok(()) => println!("ok    {label}"),
+                Err(error) => {
+                    failed += 1;
+                    println!("FAIL  {label}: {error}");
+                }
+            }
+        }
         let ca = std::env::var_os("BYDLO_E2E_OPENVPN_CA").ok_or("BYDLO_E2E_OPENVPN_CA")?;
         if let Err(error) = openvpn_cases(policy, &data, Path::new(&ca)).await {
             failed += 1;
