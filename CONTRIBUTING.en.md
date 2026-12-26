@@ -5,10 +5,15 @@
 Thank you for helping! Fixes, translations, real-world network testing and documentation edits are all useful.
 Issues and PRs in English are welcome. The linked documents are in Russian unless noted.
 
-If you’re new here, look for small tasks labeled
-[`good first issue`](https://github.com/endercodezz/BYDLO/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
-[`help wanted`](https://github.com/endercodezz/BYDLO/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
-marks where we need help most.
+**What we need most is testing on real devices.** The 0.9 features are in place, but many have not been checked by hand.
+Once the first beta is out, pick an item from the [checklist](docs/TESTING.md#ручной-чек-лист-релиза) and report the
+result in an issue. Read the network safety section below first.
+
+Small tasks for newcomers are labeled
+[`good first issue`](https://github.com/endercodezz/BYDLO/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22),
+and tasks where we need help are labeled
+[`help wanted`](https://github.com/endercodezz/BYDLO/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
+If both lists are empty, suggest a fix of your own in a new issue.
 
 ## Network safety first
 
@@ -52,6 +57,8 @@ apps/bydlo-helper      Service with administrator rights.
 apps/bydlo-android     Android app (Kotlin, Rust and Slint).
 components/            Engine versions, checksums and builds.
 ui/                    Icons and translations.
+nix/                   NixOS package and module.
+scripts/               Development environment, checks, installer and package builds.
 docs/                  Documentation and architecture decisions.
 ```
 

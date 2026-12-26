@@ -5,10 +5,15 @@
 Спасибо, что хотите помочь! Пригодится всё: исправления, переводы, проверка в реальной сети, правки документации.
 Issues и PR можно писать и на английском.
 
-Новичкам подойдут небольшие задачи с меткой
-[`good first issue`](https://github.com/endercodezz/BYDLO/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
-Меткой [`help wanted`](https://github.com/endercodezz/BYDLO/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22)
-отмечено то, где помощь нужнее всего.
+**Нужнее всего — проверка на настоящих устройствах:** функции 0.9 готовы, но многие ещё не проверены вручную. Когда
+выйдет первая beta, выберите пункт из [чек-листа](docs/TESTING.md#ручной-чек-лист-релиза) и сообщите в issue, что
+получилось. Сначала прочитайте раздел о безопасности сети ниже.
+
+Небольшие задачи для новичков отмечаются меткой
+[`good first issue`](https://github.com/endercodezz/BYDLO/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22),
+а те, где нужна помощь, —
+[`help wanted`](https://github.com/endercodezz/BYDLO/issues?q=is%3Aissue+is%3Aopen+label%3A%22help+wanted%22).
+Если списки пусты, предложите своё исправление в новом issue.
 
 ## Сначала — безопасность сети
 
@@ -53,6 +58,8 @@ apps/bydlo-helper      Служба с правами администратор
 apps/bydlo-android     Приложение для Android (Kotlin, Rust и Slint).
 components/            Версии, контрольные суммы и сборка движков.
 ui/                    Иконки и переводы.
+nix/                   Пакет и модуль NixOS.
+scripts/               Окружение разработки, проверки, сборка установщиков и пакетов.
 docs/                  Документация и архитектурные решения.
 ```
 
