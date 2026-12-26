@@ -159,6 +159,7 @@ PYTHONPATH=.tmp/brand-deps python scripts/icons.py
 ### Слияние и обязательные проверки
 
 Ruleset ветки `main` требует `Rust (ubuntu-latest)`, `Rust (windows-latest)`, `Rust (macOS cross-check)` и `cargo deny`.
+Те же проверки на ARM64 (`ubuntu-24.04-arm`, `windows-11-arm`) идут в каждом PR, но слияние не блокируют.
 Если переименовать задачи в `rust.yml`, обновите и этот список в настройках репозитория. Правила слияния —
 в [GIT-WORKFLOW.md](GIT-WORKFLOW.md).
 
@@ -179,8 +180,8 @@ Ruleset ветки `main` требует `Rust (ubuntu-latest)`, `Rust (windows-
 
 | Платформа | Файлы |
 |---|---|
-| Windows x64 | `bydlo-<версия>-windows-x86_64.tar.gz`, `…-setup.exe` |
-| Linux x86_64 | `bydlo-<версия>-linux-x86_64.tar.gz`, `.deb`, `.rpm`, `.pkg.tar.zst`, `.AppImage` |
+| Windows x64 и ARM64 | `bydlo-<версия>-windows-{x86_64,aarch64}.tar.gz`, `…-setup.exe` |
+| Linux x86_64 и ARM64 | `bydlo-<версия>-linux-{x86_64,aarch64}.tar.gz`, `.deb`, `.rpm`, `.AppImage`, только для x86_64 — `.pkg.tar.zst` |
 | macOS Apple Silicon | `bydlo-<версия>-macos-aarch64.tar.gz`, `.zip` с установщиком `.pkg` |
 | Android | `bydlo-<версия>-android-arm64-v8a.apk` |
 

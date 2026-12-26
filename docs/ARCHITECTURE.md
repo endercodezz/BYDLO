@@ -389,7 +389,6 @@ Helper принимает только безопасное подмножест
 |---|---|
 | [#977](https://github.com/endercodezz/BYDLO/issues/977) | Обход DPI на macOS: zapret2 её не поддерживает, предпочтителен `tpws` через helper. Только TCP |
 | [#978](https://github.com/endercodezz/BYDLO/issues/978) | Обход DPI на Android: `nfqws2` требует root, поэтому ByeDPI библиотекой через `VpnService` |
-| [#979](https://github.com/endercodezz/BYDLO/issues/979) | Сборки для Windows ARM64 и Linux ARM64 |
 | [#982](https://github.com/endercodezz/BYDLO/issues/982) | TalkBack после обновления Slint. Если релиз Slint задержится, мейнтейнер решит, ждать ли его |
 | [#983](https://github.com/endercodezz/BYDLO/issues/983) | Свои JSON на Android в режиме «Прокси» |
 

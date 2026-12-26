@@ -555,6 +555,8 @@ cargo test --locked -p bydlo-platform --test windows_read_only -- --ignored
 
 На отдельной системе или в виртуальной машине:
 
+- [ ] На ARM64 установщик для x64 отказывается работать, а `bydlo-<версия>-windows-aarch64-setup.exe` ставится.
+      Повторите пункты ниже, драйвер OpenVPN и AmneziaWG проверьте отдельно. В «Инструментах» Zapret недоступен.
 - [ ] `bydlo-<версия>-windows-x86_64-setup.exe` совпадает с `SHA256SUMS`; SmartScreen предупреждает о
       неизвестном издателе, «Выполнить в любом случае» открывает мастер на русском.
 - [ ] BYDLO установлен в `C:\Program Files\BYDLO`, в `components\` есть архивы всех движков, `licenses\` и

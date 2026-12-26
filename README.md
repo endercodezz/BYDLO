@@ -57,14 +57,16 @@ BYDLO — бесплатный клиент с открытым исходным
 
 | Система | Файл |
 |---|---|
-| Windows x64 | `bydlo-<версия>-windows-x86_64-setup.exe` |
-| Debian 13, Ubuntu 24.04 и новее | `bydlo-<версия>-linux-x86_64.deb` |
-| Fedora, openSUSE | `bydlo-<версия>-linux-x86_64.rpm` |
+| Windows | `bydlo-<версия>-windows-<архитектура>-setup.exe` |
+| Debian 13, Ubuntu 24.04 и новее | `bydlo-<версия>-linux-<архитектура>.deb` |
+| Fedora, openSUSE | `bydlo-<версия>-linux-<архитектура>.rpm` |
 | Arch Linux | `bydlo-<версия>-linux-x86_64.pkg.tar.zst` |
-| Другие дистрибутивы Linux | `bydlo-<версия>-linux-x86_64.AppImage` |
+| Другие дистрибутивы Linux | `bydlo-<версия>-linux-<архитектура>.AppImage` |
 | NixOS | `nix run github:endercodezz/BYDLO` · [модуль](docs/NIXOS.md) |
 | macOS, Apple Silicon | `bydlo-<версия>-macos-aarch64.zip`, внутри `.pkg` и инструкция |
 | Android 8.0 и новее, arm64 | `bydlo-<версия>-android-arm64-v8a.apk` |
+
+Архитектура — `x86_64` для процессоров Intel и AMD, `aarch64` для ARM64. На Windows ARM64 нет Zapret.
 
 На компьютере для режима «Всё устройство», WireGuard, AmneziaWG, OpenVPN и Zapret нужна служба BYDLO Helper,
 а в macOS — ещё и для системного прокси. В Windows и macOS её ставит установщик, в Linux —

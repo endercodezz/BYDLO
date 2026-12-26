@@ -44,7 +44,7 @@ jobs:
       fail-fast: false
       matrix:
         # The Linux image sets the oldest supported glibc (2.39: Ubuntu 24.04, Debian 13).
-        os: [windows-latest, ubuntu-24.04, macos-15]
+        os: [windows-latest, windows-11-arm, ubuntu-24.04, ubuntu-24.04-arm, macos-15]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -131,7 +131,7 @@ jobs:
           if-no-files-found: error
       # The filled-in PKGBUILD for the AUR. Not a release file.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: runner.os == 'Linux'
+        if: matrix.os == 'ubuntu-24.04'
         with:
           name: aur
           path: artifacts/aur/
@@ -206,22 +206,28 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
         image:
           - debian:13
           - ubuntu:24.04
           - fedora:latest
           - opensuse/tumbleweed:latest
           - archlinux:latest
-    runs-on: ubuntu-latest
+        # Arch Linux itself exists only for x86_64.
+        exclude:
+          - runner: ubuntu-24.04-arm
+            image: archlinux:latest
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: desktop-Linux-X64
+          name: desktop-Linux-${{ runner.arch }}
           path: packages
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.image == 'archlinux:latest'
         with:
           name: aur
           path: packages/aur
@@ -284,21 +290,18 @@ jobs:
         run: |
           # One archive per platform with every component of that platform (ADR-0013).
           files=(bydlo-*.tar.gz)
-          [[ ${#files[@]} == 3 ]]
-          for os in windows linux macos; do
-            archive=(bydlo-*-"$os"-*.tar.gz)
+          [[ ${#files[@]} == 5 ]]
+          for platform in {windows,linux}-{x86_64,aarch64} macos-aarch64; do
+            archive=(bydlo-*-"$platform".tar.gz)
             [[ ${#archive[@]} == 1 ]]
             # grep -q would stop reading early; with pipefail tar then fails on a closed pipe.
             tar -tzf "${archive[0]}" | grep -x 'components/components.lock.json' > /dev/null
           done
-          # The Windows installer is built from the Windows archive above.
-          setup=(bydlo-*-windows-*-setup.exe)
-          [[ ${#setup[@]} == 1 && -f "${setup[0]}" ]]
-          files+=("${setup[@]}")
-          # Linux packages and the macOS installer with its guide, one of each.
-          for kind in linux-*.deb linux-*.rpm linux-*.pkg.tar.zst linux-*.AppImage macos-*.zip; do
-            # shellcheck disable=SC2206 # the pattern has to expand
-            package=(bydlo-*-$kind)
+          # Installers and packages built from the archives above, one of each. The macOS
+          # installer comes with its guide, and Arch Linux exists only for x86_64.
+          for kind in windows-{x86_64,aarch64}-setup.exe linux-{x86_64,aarch64}.{deb,rpm,AppImage} \
+            linux-x86_64.pkg.tar.zst macos-aarch64.zip; do
+            package=(bydlo-*-"$kind")
             [[ ${#package[@]} == 1 && -f "${package[0]}" ]]
             files+=("${package[@]}")
           done

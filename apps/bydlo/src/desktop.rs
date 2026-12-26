@@ -182,7 +182,7 @@ pub(super) fn run(
             }
         });
     }
-    ui.set_zap_supported(cfg!(any(windows, target_os = "linux")));
+    ui.set_zap_supported(Package::current(Id::Zapret2).is_ok());
     let prefs = ui.read_settings(&store);
     ui.configure(prefs.as_ref().unwrap_or(&Settings::default()))?;
     if prefs.is_none() {
