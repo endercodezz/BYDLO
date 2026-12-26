@@ -1594,3 +1594,19 @@ msgstr "Прокси продолжит работать после закрыт
 msgctxt "Desktop"
 msgid "Android will skip {} desktop JSON profiles. Import the remaining items?"
 msgstr "Android пропустит профили JSON для ПК ({}). Импортировать остальные данные?"
+
+msgctxt "Desktop"
+msgid "The server refused the user name or password."
+msgstr "Сервер не принял имя пользователя или пароль."
+
+msgctxt "Desktop"
+msgid "The server does not answer. Check the internet connection or choose another profile."
+msgstr "Сервер не отвечает. Проверьте интернет или выберите другой профиль."
+
+msgctxt "Desktop"
+msgid "No secure connection to the server. Check the device clock, then get a new profile: its certificate or keys may have expired."
+msgstr "Не удалось установить защищённое соединение с сервером. Проверьте часы устройства, затем получите новый профиль: сертификат или ключи могли устареть."
+
+msgctxt "Desktop"
+msgid "The VPN network interface could not be created. Close other VPN apps and try again."
+msgstr "Не удалось создать сетевой интерфейс VPN. Закройте другие VPN-приложения и попробуйте снова."

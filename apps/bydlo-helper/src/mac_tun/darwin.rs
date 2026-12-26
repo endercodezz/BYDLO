@@ -2,7 +2,7 @@ mod awg;
 mod openvpn;
 use super::*;
 use bydlo_core::{engine::Engine, generate};
-use bydlo_helper::cancel;
+use bydlo_helper::{cancel, failure};
 use bydlo_ipc::limits;
 use bydlo_runtime::{
     components::Package,
@@ -94,8 +94,8 @@ impl Session {
         if self.child.is_some() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        self.child = Some(cmd.spawn()?);
-        Ok(())
+        let child = self.child.insert(cmd.spawn()?);
+        failure::watch(child.stdout.take(), child.stderr.take())
     }
     fn running(&mut self) -> bool {
         self.control
@@ -308,8 +308,8 @@ impl Driver for Darwin {
         cmd.env_clear()
             .current_dir(&s.dir)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         if device.engine == TunEngine::OpenVpn {
             let net = openvpn::start(s, &mut cmd, config)?;
             return s.configure(net);

@@ -20,6 +20,15 @@ let
   start = pkgs.writeShellScript "bydlo-helper-start" ''
     exec ${helper} serve --owner "${owner}"
   '';
+  # The limits of the service, shared with `bydlo-helper install`.
+  limits = lib.pipe ../apps/bydlo-helper/src/service.conf [
+    builtins.readFile
+    (lib.splitString "\n")
+    (map (builtins.match "([A-Za-z]+)=(.+)"))
+    (lib.filter (match: match != null))
+    (map (match: lib.nameValuePair (lib.head match) (lib.last match)))
+    lib.listToAttrs
+  ];
 in
 {
   options.programs.bydlo = {
@@ -70,13 +79,8 @@ in
           description = "BYDLO privileged helper";
           wantedBy = [ "multi-user.target" ];
           after = [ "network.target" ];
-          serviceConfig = {
+          serviceConfig = limits // {
             ExecStart = start;
-            Restart = "on-failure";
-            UMask = "0077";
-            StateDirectory = "bydlo-helper";
-            StateDirectoryMode = "0700";
-            KillMode = "control-group";
           };
         };
       })

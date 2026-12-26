@@ -2,6 +2,7 @@
 pub mod awg;
 pub mod cancel;
 pub mod dispatch;
+pub mod failure;
 // Linux device mode. Compiled on Windows too, so its fake-backed tests run on every
 // CI host; only the Linux binary wires it to the real system.
 #[cfg(any(windows, target_os = "linux"))]

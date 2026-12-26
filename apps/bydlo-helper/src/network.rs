@@ -1,5 +1,5 @@
 //! Privileged journal. The platform supplies typed targets, never paths or commands.
-use crate::dispatch::Services;
+use crate::{dispatch::Services, failure::Output};
 use bydlo_ipc::{Activity, Config, Refusal, TunEngine};
 use bydlo_runtime::{
     recovery::{Backend, Lease},
@@ -71,11 +71,13 @@ impl<B: Platform> Network<B> {
             return Err(Refusal::InvalidConfig);
         }
         self.activity = Activity::Recovering;
-        if let Err(error) = self.lease.apply(targets) {
+        let output = Output::default();
+        if let Err(error) = output.scope(|| self.lease.apply(targets)) {
+            // A failed rollback is reported before the reason of the failed start.
             self.recover()?;
             return Err(match error {
                 bydlo_runtime::recovery::Error::Unsupported => Refusal::Unsupported,
-                _ => Refusal::Failed,
+                _ => output.cause().map_or(Refusal::Failed, Refusal::from),
             });
         }
         self.activity = activity;

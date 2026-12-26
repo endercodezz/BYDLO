@@ -11,7 +11,7 @@ use bydlo_core::{
 };
 use bydlo_helper::{
     awg::{Bypass, Os, families, read_set_reply, set_request},
-    cancel,
+    cancel, failure,
 };
 use bydlo_ipc::limits;
 use bydlo_runtime::{
@@ -466,16 +466,18 @@ impl Os for WindowsAwg {
             c.arg(name)
                 .current_dir(cwd)
                 .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
         });
         crate::windows_process::hide(&mut cmd);
-        let child = cmd.spawn()?;
+        let mut child = cmd.spawn()?;
+        let output = (child.stdout().take(), child.stderr().take());
         self.running = Some(Running {
             name: name.to_owned(),
             child,
             _files: files,
         });
+        failure::watch(output.0, output.1)?;
         let deadline = Instant::now() + limits::LINK_UP;
         loop {
             cancel::check()?;

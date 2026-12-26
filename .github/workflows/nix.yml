@@ -10,6 +10,7 @@ on:
       - flake.nix
       - flake.lock
       - nix/**
+      - apps/bydlo-helper/src/service.conf
       - Cargo.lock
       - Cargo.toml
       - rust-toolchain.toml
@@ -20,6 +21,7 @@ on:
       - flake.nix
       - flake.lock
       - nix/**
+      - apps/bydlo-helper/src/service.conf
       - Cargo.lock
       - Cargo.toml
       - rust-toolchain.toml

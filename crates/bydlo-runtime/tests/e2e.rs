@@ -56,6 +56,11 @@ const DEVICE_SERVER: &str = "198.51.100.1";
 const DEVICE_TARGET: Ipv4Addr = Ipv4Addr::new(203, 0, 113, 10);
 const DEVICE_SERVER_PORT: u16 = 8443;
 const DEVICE_ECHO_PORT: u16 = 7007;
+/// The workflow starts this server and writes its certificate.
+const OPENVPN_PORT: u16 = 1194;
+const OPENVPN_USER: &str = "e2e";
+/// Nothing listens here.
+const SILENT_PORT: u16 = 1195;
 
 struct Case {
     name: &'static str,
@@ -361,11 +366,58 @@ async fn run_target() -> Result<(), String> {
     peer_echo().await.map_err(|e| format!("echo: {e}"))
 }
 
+fn openvpn_profile(
+    ca: &str,
+    port: u16,
+    password: &str,
+) -> Result<bydlo_core::profile::ImportedProfile, String> {
+    let text = format!(
+        "client\ndev tun\nproto udp\nremote {DEVICE_SERVER} {port}\nnobind\n\
+         remote-cert-tls server\n<ca>\n{}\n</ca>\n\
+         <auth-user-pass>\n{OPENVPN_USER}\n{password}\n</auth-user-pass>\n",
+        ca.trim()
+    );
+    bydlo_core::openvpn::parse(&text)
+        .and_then(|config| config.into_profile(Some("e2e".into())))
+        .map_err(|e| format!("OpenVPN profile: {e}"))
+}
+
+/// OpenVPN through the helper, and the reasons of its failures (#909).
+async fn openvpn_cases(policy: SafetyPolicy, data: &Path, ca: &Path) -> Result<(), String> {
+    let ca = std::fs::read_to_string(ca).map_err(|e| format!("OpenVPN CA: {e}"))?;
+    let profile = openvpn_profile(&ca, OPENVPN_PORT, PASSWORD)?;
+    device_case(policy, data, &profile, None).await?;
+    println!("ok    OpenVPN device mode");
+    for (port, password, expected) in [
+        (OPENVPN_PORT, "wrong", engines::Error::Authentication),
+        (SILENT_PORT, PASSWORD, engines::Error::Unreachable),
+    ] {
+        let profile = openvpn_profile(&ca, port, password)?;
+        let mut engine = engines::session(policy);
+        let started = engine
+            .start(&Connection {
+                data,
+                profile: &profile,
+                mode: Mode::Tun,
+                routing: Routing::All,
+                selection: None,
+                own: engines::Own::default(),
+            })
+            .await;
+        if started != Err(expected) {
+            let _ = engine.stop().await;
+            return Err(format!("expected {expected:?}, got {started:?}"));
+        }
+        println!("ok    OpenVPN failure: {expected}");
+    }
+    Ok(())
+}
+
 async fn device_case(
     policy: SafetyPolicy,
     data: &Path,
     profile: &bydlo_core::profile::ImportedProfile,
-    client: Kind,
+    client: Option<Kind>,
 ) -> Result<(), String> {
     let mut engine = engines::session(policy);
     let started = engine
@@ -374,7 +426,7 @@ async fn device_case(
             profile,
             mode: Mode::Tun,
             routing: Routing::All,
-            selection: Some(client),
+            selection: client,
             own: engines::Own::default(),
         })
         .await;
@@ -462,7 +514,7 @@ async fn run_device(policy: SafetyPolicy) -> Result<(), String> {
     let mut failed = 0;
     for client in [Kind::SingBox, Kind::Xray] {
         let label = format!("shadowsocks device mode via {}", engine_name(client));
-        match device_case(policy, &data, &profile, client).await {
+        match device_case(policy, &data, &profile, Some(client)).await {
             Ok(()) => println!("ok    {label}"),
             Err(error) => {
                 failed += 1;
@@ -471,6 +523,13 @@ async fn run_device(policy: SafetyPolicy) -> Result<(), String> {
                     xray_tun_check(&xray, &data, &profile);
                 }
             }
+        }
+    }
+    if std::env::var_os("BYDLO_E2E_STRICT").is_none() {
+        let ca = std::env::var_os("BYDLO_E2E_OPENVPN_CA").ok_or("BYDLO_E2E_OPENVPN_CA")?;
+        if let Err(error) = openvpn_cases(policy, &data, Path::new(&ca)).await {
+            failed += 1;
+            println!("FAIL  OpenVPN: {error}");
         }
     }
     if failed == 0 {

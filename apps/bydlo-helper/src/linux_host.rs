@@ -4,7 +4,7 @@
 //! `BYDLO_SAFE_DEV=1` cannot change anything even through a misconfigured caller.
 use bydlo_core::profile::Secret;
 use bydlo_helper::{
-    cancel,
+    cancel, failure,
     linux_net::{Cidr, DnsMode, Family, LinkDns, MAX_RESOLV_CONF, Net, Route, Rule, System},
     linux_tun::{Environment, Launcher, Linux, POLICY, vpn},
     network::Network,
@@ -324,11 +324,12 @@ impl Host {
             } else {
                 Stdio::null()
             })
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn()?;
         let pid = rustix::process::Pid::from_child(&child);
         let input = child.stdin.take();
+        let output = (child.stdout.take(), child.stderr.take());
         // Publish the child before any fallible handshake so rollback can always reap it.
         self.running = Some(Running {
             link: link.to_owned(),
@@ -336,6 +337,7 @@ impl Host {
             _files: files,
             control: None,
         });
+        failure::watch(output.0, output.1)?;
         if let Some(config) = config {
             let mut input = input.ok_or(io::ErrorKind::BrokenPipe)?;
             std::thread::Builder::new()
@@ -443,7 +445,7 @@ impl Host {
             .as_mut()
             .ok_or(io::ErrorKind::BrokenPipe)?
             .control = Some(reader);
-        cancel::receive(&rx, limits::OPENVPN_CONNECT)?
+        failure::connected(cancel::receive(&rx, limits::OPENVPN_CONNECT).flatten())
     }
 }
 
