@@ -55,6 +55,7 @@ pub(super) fn open(policy: SafetyPolicy) -> io::Result<Network<Windows>> {
             _ => (),
         }
     }
+    crate::windows_state::protect(&state)?;
     let awg = Awg {
         os: WindowsAwg::new(dir.clone()),
     };
@@ -121,6 +122,8 @@ struct Running {
     kind: Kind,
     child: Box<dyn ChildWrapper>,
     control: Option<std::net::TcpStream>,
+    /// Ends when OpenVPN starts to reconnect (#901).
+    monitor: Option<std::thread::JoinHandle<()>>,
     _files: tempfile::TempDir,
 }
 pub(super) struct Windows {
@@ -244,7 +247,9 @@ impl Platform for Windows {
         // SAFETY: the live child owns this handle, and a zero timeout never blocks.
         #[allow(unsafe_code)]
         let running = unsafe { WaitForSingleObject(child.as_raw_handle(), 0) } == WAIT_TIMEOUT;
+        let connected = job.monitor.as_ref().is_none_or(|m| !m.is_finished());
         running
+            && connected
             && match job.kind {
                 Kind::OpenVpn if job.full_openvpn => {
                     crate::windows_awg::check_openvpn_routes(windows_openvpn::ADAPTER).is_ok()
@@ -405,6 +410,7 @@ impl Windows {
                 child,
                 files,
                 control,
+                monitor,
             } = windows_openvpn::start(&self.dir, config)?;
             self.running = Some(Running {
                 full_openvpn,
@@ -412,6 +418,7 @@ impl Windows {
                 kind: Kind::OpenVpn,
                 child,
                 control: Some(control),
+                monitor: Some(monitor),
                 _files: files,
             });
             if full_openvpn {
@@ -514,6 +521,7 @@ impl Device for Windows {
             kind,
             child,
             control: None,
+            monitor: None,
             _files: files,
         });
         failure::watch(output.0, output.1)?;

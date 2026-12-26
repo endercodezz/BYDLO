@@ -219,7 +219,7 @@ impl Launcher for Host {
         if self.running.is_some() {
             return Err(io::ErrorKind::AlreadyExists.into());
         }
-        let files = tempfile::tempdir_in(&self.state)?;
+        let files = bydlo_helper::files::session_dir(&self.state)?;
         if engine == TunEngine::OpenVpn {
             return self.openvpn(link, config, files);
         }

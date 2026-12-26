@@ -464,6 +464,19 @@ pub(super) mod tests {
         }
     }
     #[test]
+    fn the_next_start_removes_files_of_an_interrupted_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Network::open(dir.path(), Mac(NoProxy, FakeDriver::default()), policy());
+        let running = open().unwrap();
+        let files = bydlo_helper::files::session_dir(dir.path()).unwrap().keep();
+        // A second service gets no lease and touches nothing.
+        assert_eq!(open().err(), Some(Refusal::Busy));
+        assert!(files.exists());
+        drop(running);
+        open().unwrap();
+        assert!(!files.exists());
+    }
+    #[test]
     fn restart_replays_only_resource_identity() {
         let dir = tempfile::tempdir().unwrap();
         let d = FakeDriver::default();

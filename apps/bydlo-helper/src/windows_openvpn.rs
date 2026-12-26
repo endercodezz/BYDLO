@@ -5,7 +5,7 @@
 //! Driver setup is a separate, explicit request: it stages the driver with the system `pnputil`
 //! and creates one dedicated adapter. Sessions only use that adapter and never install anything.
 use bydlo_core::{openvpn, profile::Secret};
-use bydlo_helper::failure;
+use bydlo_helper::{failure, files};
 use bydlo_ipc::{Config, Refusal, limits};
 use bydlo_runtime::{
     components::{Id, Package},
@@ -53,7 +53,7 @@ struct Extracted {
 }
 fn extract(dir: &Path) -> io::Result<Extracted> {
     let package = Package::current(Id::OpenVpn).map_err(io::Error::other)?;
-    let files = tempfile::tempdir_in(dir.join("helper-state"))?;
+    let files = files::session_dir(&dir.join("helper-state"))?;
     let binary = package
         .install_offline(files.path(), dir)
         .map_err(io::Error::other)?;
@@ -74,6 +74,8 @@ pub(super) struct Session {
     pub child: Box<dyn ChildWrapper>,
     pub files: tempfile::TempDir,
     pub control: TcpStream,
+    /// Ends when the tunnel is no longer the one that was set up.
+    pub monitor: std::thread::JoinHandle<()>,
 }
 
 /// Start the engine and wait for an established tunnel.
@@ -109,7 +111,7 @@ pub(super) fn start(dir: &Path, config: Secret<String>) -> io::Result<Session> {
     let control = management::accept(listener, &mut *child, deadline)?;
     // The engine has parsed the inline credentials before opening management.
     std::fs::remove_file(profile)?;
-    failure::connected(management::connect(&control, deadline))?;
+    let monitor = failure::connected(management::connect(&control, deadline))?;
     if child.try_wait()?.is_some() {
         return Err(io::ErrorKind::BrokenPipe.into());
     }
@@ -117,6 +119,7 @@ pub(super) fn start(dir: &Path, config: Secret<String>) -> io::Result<Session> {
         child,
         files: files.files,
         control,
+        monitor,
     })
 }
 

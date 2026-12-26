@@ -266,27 +266,120 @@ pub(crate) fn install(exe: &Path, owner: &Owner) -> io::Result<()> {
     service.start::<&str>(&[]).map_err(io::Error::other)
 }
 
+/// Ask `stopped` until it is true. A stop that takes longer is an error, never a success.
+#[cfg(any(windows, test))]
+fn wait_stopped(
+    limit: std::time::Duration,
+    pause: std::time::Duration,
+    mut stopped: impl FnMut() -> io::Result<bool>,
+) -> io::Result<()> {
+    let deadline = std::time::Instant::now() + limit;
+    while !stopped()? {
+        if std::time::Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the service did not stop in time",
+            ));
+        }
+        std::thread::sleep(pause);
+    }
+    Ok(())
+}
+
+/// Remove the state directory of a removed service. It stays while a journal still names
+/// changes to undo: the next installation needs it. Returns whether nothing is left.
+#[cfg(any(windows, test))]
+fn remove_state(state: &Path) -> io::Result<bool> {
+    match state.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => (),
+        Ok(_) => return Err(io::ErrorKind::PermissionDenied.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error),
+    }
+    if state.join("zapret.json").try_exists()? || !bydlo_runtime::recovery::rolled_back(state)? {
+        return Ok(false);
+    }
+    std::fs::remove_dir_all(state).map(|()| true)
+}
+
+/// The process of the service. It lives a little longer than the state "stopped", and until
+/// then its file cannot be replaced.
 #[cfg(windows)]
-pub(crate) fn uninstall() -> io::Result<()> {
+#[allow(unsafe_code)]
+fn process(id: u32) -> Option<std::os::windows::io::OwnedHandle> {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+    // SAFETY: opens a process only for waiting.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, id) };
+    // SAFETY: a non-null handle that nothing else owns.
+    (!handle.is_null()).then(|| unsafe { OwnedHandle::from_raw_handle(handle) })
+}
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
+fn exited(process: &std::os::windows::io::OwnedHandle) -> bool {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::{Foundation::WAIT_TIMEOUT, System::Threading::WaitForSingleObject};
+    // SAFETY: a live handle. A zero timeout never blocks.
+    unsafe { WaitForSingleObject(process.as_raw_handle(), 0) != WAIT_TIMEOUT }
+}
+
+#[cfg(windows)]
+pub(crate) fn uninstall(purge: bool) -> io::Result<()> {
+    use bydlo_ipc::limits;
+    use std::time::Duration;
     use windows_service::{
+        Error,
         service::{ServiceAccess, ServiceState},
         service_manager::{ServiceManager, ServiceManagerAccess},
     };
+    const PAUSE: Duration = Duration::from_millis(100);
+    const SERVICE_DOES_NOT_EXIST: i32 = 1060;
     let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
         .map_err(io::Error::other)?;
-    let Ok(service) = manager.open_service(
+    let service = match manager.open_service(
         bydlo_ipc::WINDOWS_SERVICE,
         ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE,
-    ) else {
-        return Ok(());
+    ) {
+        Ok(service) => Some(service),
+        Err(Error::Winapi(error)) if error.raw_os_error() == Some(SERVICE_DOES_NOT_EXIST) => None,
+        Err(error) => return Err(io::Error::other(error)),
     };
-    if service
-        .query_status()
-        .is_ok_and(|status| status.current_state != ServiceState::Stopped)
-    {
-        let _ = service.stop();
+    if let Some(service) = service {
+        let status = || service.query_status().map_err(io::Error::other);
+        let running = status()?.process_id.filter(|id| *id != 0).and_then(process);
+        // The service rolls its sessions back before it reports the stop. A service that is
+        // still starting refuses the request, so it is repeated.
+        wait_stopped(limits::SERVICE_STOP, PAUSE, || {
+            Ok(match status()?.current_state {
+                ServiceState::Stopped => true,
+                ServiceState::StopPending => false,
+                _ => {
+                    let _ = service.stop();
+                    false
+                }
+            })
+        })?;
+        if let Some(process) = running {
+            wait_stopped(limits::KILLED_EXIT, PAUSE, || Ok(exited(&process)))?;
+        }
+        service.delete().map_err(io::Error::other)?;
     }
-    service.delete().map_err(io::Error::other)
+    if purge {
+        let exe = std::env::current_exe()?;
+        let program_files = std::env::var_os("ProgramFiles").ok_or(io::ErrorKind::NotFound)?;
+        ensure_protected_location(&exe, Path::new(&program_files))?;
+        let dir = exe.parent().ok_or(io::ErrorKind::InvalidInput)?;
+        // The service is gone either way. An error here would only block the removal of BYDLO.
+        match remove_state(&dir.join("helper-state")) {
+            Ok(true) => (),
+            Ok(false) => {
+                eprintln!("bydlo-helper: helper-state is kept: some changes are not undone")
+            }
+            Err(error) => eprintln!("bydlo-helper: cannot remove helper-state: {error}"),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -295,6 +388,53 @@ mod tests {
 
     fn owner() -> Owner {
         Owner::uid("1000").unwrap()
+    }
+
+    #[test]
+    fn removal_waits_for_the_service_and_reports_a_timeout() {
+        use std::time::Duration;
+        let mut answers = [false, false, true].into_iter();
+        wait_stopped(Duration::from_secs(60), Duration::ZERO, || {
+            Ok(answers.next().unwrap())
+        })
+        .unwrap();
+        assert!(answers.next().is_none());
+        let error = wait_stopped(Duration::ZERO, Duration::ZERO, || Ok(false)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+        assert!(
+            wait_stopped(Duration::from_secs(60), Duration::ZERO, || Err(
+                io::ErrorKind::PermissionDenied.into()
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_state_is_removed_only_after_a_complete_rollback() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = dir.path().join("helper-state");
+        assert!(remove_state(&state).unwrap());
+        std::fs::create_dir(&state).unwrap();
+        let journal = state.join("rollback.json");
+        for pending in [
+            r#"{"version":1,"changes":[{"before":1,"applied":2}]}"#,
+            r#"{"version":2,"changes":[]}"#,
+            "damaged",
+        ] {
+            std::fs::write(&journal, pending).unwrap();
+            assert!(
+                !remove_state(&state).unwrap() && journal.exists(),
+                "{pending}"
+            );
+        }
+        std::fs::write(&journal, r#"{"version":1,"changes":[]}"#).unwrap();
+        std::fs::write(state.join("zapret.json"), "{}").unwrap();
+        assert!(!remove_state(&state).unwrap());
+        std::fs::remove_file(state.join("zapret.json")).unwrap();
+        std::fs::write(state.join("session.lock"), "").unwrap();
+        assert!(remove_state(&state).unwrap() && !state.exists());
+        std::fs::write(&state, "a file").unwrap();
+        assert!(remove_state(&state).is_err());
     }
 
     #[test]

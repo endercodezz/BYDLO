@@ -93,6 +93,18 @@ impl<T> Journal<T> {
     }
 }
 
+/// Nothing in this directory is left to undo. Only while no process uses the journal.
+pub fn rolled_back(dir: &Path) -> io::Result<bool> {
+    match fs::read(dir.join("rollback.json")) {
+        Ok(bytes) => Ok(
+            serde_json::from_slice::<Journal<serde::de::IgnoredAny>>(&bytes)
+                .is_ok_and(|journal| journal.version == 1 && journal.changes.is_empty()),
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 #[allow(missing_debug_implementations)]
 pub struct Lease<B: Backend> {
     _lock: fs::File,

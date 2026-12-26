@@ -34,6 +34,8 @@ pub const PROXY: Duration = Duration::from_secs(3);
 pub const ZAPRET_START: Duration = Duration::from_secs(30);
 /// Helper: Zapret and its firewall table are removed.
 pub const ZAPRET_STOP: Duration = Duration::from_secs(20);
+/// The service stops: it cancels a start and rolls every session back.
+pub const SERVICE_STOP: Duration = app(TUN_STOP.saturating_add(ZAPRET_STOP));
 /// Helper: driver packages are unpacked, staged and turned into an adapter.
 pub const DRIVER: Duration = Duration::from_secs(255);
 
