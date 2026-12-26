@@ -70,8 +70,9 @@ pub(crate) fn decode(s: &str) -> Result<String> {
     Ok(value.into_owned())
 }
 
-/// The name has no effect on the connection, so a stray `%` stays as written.
-fn label(s: &str) -> String {
+/// The name after `#` in a link. It has no effect on the connection, so a stray `%` stays as
+/// written.
+pub fn label(s: &str) -> String {
     percent_decode_str(s)
         .decode_utf8()
         .unwrap_or(s.into())

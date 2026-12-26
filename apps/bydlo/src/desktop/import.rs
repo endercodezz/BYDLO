@@ -440,8 +440,9 @@ mod tests {
 rules: []
 "#;
         let key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
-        let link =
-            format!("wireguard://{key}@example.org:51820?address=10.0.0.2%2F32&publickey={key}");
+        let link = format!(
+            "wireguard://{key}@example.org:51820?address=10.0.0.2%2F32&publickey={key}#My%20office"
+        );
         for (name, text) in [("list.yaml", yaml), ("tunnel.txt", link.as_str())] {
             let path = dir.join(name);
             std::fs::write(&path, text).unwrap();
@@ -455,7 +456,8 @@ rules: []
                     assert_eq!(update.report.ignored_options, 1);
                     assert!(update.report.extra_sections);
                 } else {
-                    assert_eq!(update.profiles.labels().next().unwrap().1, "AmneziaWG");
+                    let label = update.profiles.labels().next().unwrap();
+                    assert_eq!(label, ("My office".into(), "AmneziaWG"));
                 }
             }
         }
