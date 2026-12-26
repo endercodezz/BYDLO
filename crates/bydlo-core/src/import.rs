@@ -130,6 +130,13 @@ fn vmess(body: &str) -> Result<ImportedProfile> {
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
     };
+    // A value of another type is an error: without `tls` or `net` the profile would silently
+    // describe another connection.
+    let option = |key: &str| match fields.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone()).filter(|t| !t.is_empty())),
+        Some(_) => Err(E::Json),
+    };
     let number = |key: &str| {
         fields
             .get(key)
@@ -152,11 +159,11 @@ fn vmess(body: &str) -> Result<ImportedProfile> {
         port,
         protocol: Protocol::Vmess {
             alter_id,
-            cipher: string("scy").map(str::to_owned),
+            cipher: option("scy")?,
         },
-        transport: string("net").map(str::to_owned),
-        security: string("tls").map(str::to_owned),
-        server_name: string("sni").map(str::to_owned),
+        transport: option("net")?,
+        security: option("tls")?,
+        server_name: option("sni")?,
     };
     let credentials = Credentials::Uuid(uuid(string("id").ok_or(E::Credentials)?)?);
     let options = fields

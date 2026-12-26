@@ -53,7 +53,16 @@ fn script_hooks_plugins_and_control_interfaces_are_forbidden() {
         "daemon",
         "chroot /",
         "user nobody",
-        "setenv FORWARD_COMPATIBLE 1",
+        "setenv FORWARD_COMPATIBLE 1 up",
+        "setenv FORWARD_COMPATIBLE x",
+        "setenv PATH /tmp",
+        "setenv opt",
+        "setenv opt up x",
+        "setenv opt plugin x",
+        "setenv opt script-security 2",
+        "setenv opt setenv opt up x",
+        "setenv opt setenv PATH /tmp",
+        "setenv-safe NAME value",
         "log /var/log/x",
         "writepid /run/x",
         "dev-node MyTap",
@@ -82,6 +91,7 @@ fn file_references_are_refused_and_inline_material_is_required() {
         "auth-user-pass creds.txt",
         "askpass pass.txt",
         "crl-verify crl.pem",
+        "setenv opt ca ca.crt",
         "secret static.key",
         "dh dh.pem",
     ] {
@@ -159,6 +169,14 @@ fn quoting_controls_and_unknown_directives_are_refused() {
         "verb 3\u{0}",
         "remote vpn.example.org 1194\rup x",
         "remote вход.example 1194",
+        "remote вход.example 1194 # comment",
+        "nobind# Сервер",
+        "nobind\u{a0}# Сервер",
+        "# comment\u{0}",
+        "ignore-unknown-option",
+        "setenv opt --up x",
+        "setenv opt <ca>",
+        "setenv opt unknown",
     ] {
         assert!(parse(&format!("{}{line}\n", base())).is_err(), "{line:?}");
     }
@@ -348,4 +366,51 @@ fn sing_box_endpoint_follows_the_directives_and_refuses_the_rest() {
     let out = plain.sing_box_endpoint("proxy").unwrap();
     assert_eq!(out["tls"]["remote_certificate_tls"], "none");
     assert!(out["tls"].get("control_wrap").is_none());
+}
+
+#[test]
+fn files_of_popular_installers_are_accepted() {
+    // The directives that Nyr/openvpn-install and angristan/openvpn-install write.
+    let nyr = format!(
+        "client\ndev tun\nproto udp\nremote 192.0.2.10 1194\nresolv-retry infinite\nnobind\npersist-key\n\
+         persist-tun\nremote-cert-tls server\nauth SHA512\nignore-unknown-option block-outside-dns\n\
+         block-outside-dns\nverb 3\n{CA}{CERT}{KEY}{TLS_CRYPT}"
+    );
+    let angristan = format!(
+        "client\nproto udp\nexplicit-exit-notify\nremote 192.0.2.10 1194\ndev tun\nresolv-retry infinite\n\
+         nobind\npersist-key\npersist-tun\nremote-cert-tls server\n\
+         verify-x509-name server_0a1b2c3d4e5f6071 name\nauth SHA256\nauth-nocache\ncipher AES-128-GCM\n\
+         tls-client\ntls-version-min 1.2\ntls-cipher TLS-ECDHE-ECDSA-WITH-AES-128-GCM-SHA256\n\
+         ignore-unknown-option block-outside-dns\nsetenv opt block-outside-dns # Prevent DNS leak\nverb 3\n\
+         {CA}{CERT}{KEY}{TLS_CRYPT}"
+    );
+    for text in [nyr, angristan] {
+        let config = parse(&text).unwrap();
+        let out = config.render();
+        assert!(out.expose().contains("\nblock-outside-dns\n"));
+        assert!(!out.expose().contains("ignore-unknown-option"));
+        assert!(!out.expose().contains("setenv"));
+        assert!(config.sing_box_endpoint("proxy").is_ok());
+        assert_eq!(parse(out.expose()).unwrap().render().expose(), out.expose());
+    }
+}
+
+#[test]
+fn service_lines_and_comments_change_nothing() {
+    let plain = parse(&base()).unwrap().render();
+    for line in [
+        "# Сервер",
+        "\t; Сервер # ещё",
+        "verb 3 # Сервер",
+        "verb 3 ;Сервер",
+        "setenv FORWARD_COMPATIBLE 1",
+        "setenv opt verb 3",
+        "setenv opt remote-random # Сервер",
+    ] {
+        let config = parse(&format!("{}{line}\n", base())).unwrap();
+        let random = config.remote_random;
+        assert_eq!(random, line.contains("remote-random"));
+        let out = config.render().expose().replace("remote-random\n", "");
+        assert_eq!(&out, plain.expose(), "{line}");
+    }
 }

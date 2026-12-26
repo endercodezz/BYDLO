@@ -254,6 +254,8 @@ fn directive(args: &[&str], line: usize) -> Result<Option<String>, Error> {
     let ok = match (name, rest) {
         // Logging is fixed by BYDLO and passes through the redactor.
         ("verb" | "mute", [n]) if number(n, 11) => return Ok(None),
+        // Installers add it for older clients. An unknown directive is still refused here.
+        ("ignore-unknown-option", [_, ..]) => return Ok(None),
         (
             "persist-key"
             | "persist-tun"
@@ -409,6 +411,18 @@ fn armored(block: Block, lines: &[&str], line: usize) -> Result<Secret<String>, 
     Ok(Secret::new(std::mem::take(&mut *out)))
 }
 
+/// The line without its comment, which starts with `#` or `;` at the beginning of a word.
+fn without_comment(line: &str) -> &str {
+    let mut start = true;
+    for (i, byte) in line.bytes().enumerate() {
+        if start && matches!(byte, b'#' | b';') {
+            return &line[..i];
+        }
+        start = byte.is_ascii_whitespace();
+    }
+    line
+}
+
 fn login_value(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= MAX_LOGIN
@@ -442,14 +456,12 @@ pub fn parse(input: &str) -> Result<Config, Error> {
         let line = i + 1;
         let raw = lines[i];
         i += 1;
-        if raw.chars().any(|c| c.is_control() && c != '\t') || !raw.is_ascii() {
+        let text = without_comment(raw);
+        if raw.chars().any(|c| c.is_control() && c != '\t') || !text.is_ascii() {
             return Err(Error::Unsupported(line));
         }
         let mut args = Vec::new();
-        for token in raw.split_ascii_whitespace() {
-            if token.starts_with(['#', ';']) {
-                break;
-            }
+        for token in text.split_ascii_whitespace() {
             if token.contains(['"', '\'', '\\']) {
                 return Err(Error::Unsupported(line));
             }
@@ -502,10 +514,17 @@ pub fn parse(input: &str) -> Result<Config, Error> {
             config.blocks.push((block, armored(block, body, line)?));
             continue;
         }
-        if first.starts_with('<') || first.starts_with("--") {
+        // `setenv opt X` is the directive X that older clients may skip: the same rules apply.
+        // Every other variable is refused, except one that only OpenVPN itself reads.
+        let args = match args.as_slice() {
+            ["setenv", "FORWARD_COMPATIBLE", "0" | "1"] => continue,
+            ["setenv", "opt", args @ ..] if !args.is_empty() => args,
+            args => args,
+        };
+        if args.iter().take(1).any(|a| a.starts_with(['<', '-'])) {
             return Err(Error::Unsupported(line));
         }
-        match args.as_slice() {
+        match args {
             ["client"] => client = true,
             ["tls-client"] => tls_client = true,
             ["pull"] => pull = true,
@@ -536,7 +555,7 @@ pub fn parse(input: &str) -> Result<Config, Error> {
                 remotes.push((host, port, proto));
             }
             _ => {
-                if let Some(option) = directive(&args, line)? {
+                if let Some(option) = directive(args, line)? {
                     if config.options.len() == MAX_OPTIONS {
                         return Err(Error::Unsupported(line));
                     }

@@ -3,6 +3,8 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use bydlo_core::{
+    engine::Engine as Core,
+    generate::{Mode, Routing, generate},
     import::{ImportError as E, parse_link, parse_subscription},
     profile::{Credentials, Protocol},
 };
@@ -308,4 +310,37 @@ fn wrapped_subscription_preserves_order() -> Result<(), E> {
     };
     assert_eq!(profiles(&wrapped)?, profiles(&body)?);
     Ok(())
+}
+
+#[test]
+fn vmess_options_of_a_wrong_type_are_refused_instead_of_lost() {
+    let link = |fields: &str| {
+        let json = format!(r#"{{"id":"{ID}","add":"example.org","port":443{fields}}}"#);
+        format!("vmess://{}", STANDARD.encode(json))
+    };
+    for field in ["tls", "net", "scy", "sni"] {
+        for value in ["true", "false", "1", "{}", "[]"] {
+            let bad = link(&format!(r#","{field}":{value}"#));
+            assert!(matches!(parse_link(&bad), Err(E::Json)), "{field}: {value}");
+            // The neighbour in a subscription is still imported.
+            let list = parse_subscription(&format!("{bad}\n{}", link(""))).unwrap();
+            assert_eq!((list.profiles.len(), list.skipped.len()), (1, 1));
+        }
+    }
+    for (fields, security) in [
+        ("", None),
+        (r#","tls":"""#, None),
+        (r#","tls":null"#, None),
+        (r#","tls":"tls""#, Some("tls")),
+    ] {
+        let profile = parse_link(&link(fields)).unwrap();
+        assert_eq!(profile.profile.security.as_deref(), security);
+        for engine in [Core::SingBox, Core::Xray] {
+            let mode = Mode::Proxy(1080.try_into().unwrap());
+            let config = generate(engine, &profile, mode, Routing::All).unwrap();
+            let tls = ["\"tls\":{", "\"tlsSettings\":{"];
+            let secured = tls.iter().any(|t| config.expose().contains(t));
+            assert_eq!(secured, security.is_some());
+        }
+    }
 }

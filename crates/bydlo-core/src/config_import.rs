@@ -6,6 +6,8 @@ use crate::{
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+mod yaml;
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ConfigError {
     #[error("invalid or oversized proxy list")]
@@ -32,7 +34,7 @@ pub fn clash(input: &str) -> Result<Clash, ConfigError> {
     if input.len() > crate::limits::CONFIG_BYTES {
         return Err(ConfigError::List);
     }
-    let doc: Value = serde_saphyr::from_str(input).map_err(|_| ConfigError::List)?;
+    let doc = yaml::parse(input).ok_or(ConfigError::List)?;
     let proxies = doc["proxies"].as_array().ok_or(ConfigError::List)?;
     let mut list = Clash {
         profiles: vec![],
@@ -96,6 +98,13 @@ fn websocket_options(ws: &mut Value) -> Option<Options> {
 
 type Options = Vec<(String, String)>;
 
+/// A whole number in its usual form: no sign and no leading zero.
+fn number(value: Value) -> Option<u32> {
+    let text = value.as_str()?;
+    let number = text.parse::<u32>().ok()?;
+    (number.to_string() == text).then_some(number)
+}
+
 /// Take an optional text field. `None` means a value of another type.
 fn take(fields: &mut Map<String, Value>, key: &str) -> Option<Option<String>> {
     match fields.remove(key) {
@@ -112,9 +121,7 @@ fn reality_options(fields: &mut Map<String, Value>) -> Option<Options> {
         return None;
     };
     let mut options = vec![("pbk".into(), take(&mut reality, "public-key")??)];
-    // Unquoted digits are a YAML number. An odd length means that it lost a leading zero.
     let short_id = match reality.remove("short-id") {
-        Some(Value::Number(n)) => Some(n.to_string()).filter(|s| s.len() % 2 == 0)?,
         Some(Value::String(text)) => text,
         None | Some(Value::Null) => String::new(),
         Some(_) => return None,
@@ -209,12 +216,14 @@ fn proxy(p: &Value) -> Option<(ImportedProfile, bool)> {
                 let cipher = text("cipher");
                 let alter_id = match fields.remove("alterId") {
                     None => 0,
-                    Some(n) => n.as_u64()?.try_into().ok()?,
+                    Some(n) => number(n)?,
                 };
                 Protocol::Vmess { alter_id, cipher }
             };
             (protocol, Credentials::Uuid(Secret::new(id)))
         }
+        // Without its plugin (obfs, v2ray-plugin) the server would never answer.
+        "ss" if text("plugin").is_some() => return None,
         "ss" | "trojan" | "hysteria2" | "hy2" => {
             let protocol = match ty.as_str() {
                 "ss" => Protocol::Shadowsocks {
@@ -237,9 +246,15 @@ fn proxy(p: &Value) -> Option<(ImportedProfile, bool)> {
         ),
         _ => return None,
     };
-    let port = fields
-        .remove("port")?
-        .as_u64()?
+    if ty == "ss" {
+        match fields.remove("plugin") {
+            None => (),
+            // Options of a plugin that is switched off.
+            Some(Value::Null | Value::String(_)) => drop(fields.remove("plugin-opts")),
+            Some(_) => return None,
+        }
+    }
+    let port = number(fields.remove("port")?)?
         .try_into()
         .ok()
         .and_then(std::num::NonZeroU16::new)?;
