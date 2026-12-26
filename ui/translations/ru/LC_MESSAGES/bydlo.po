@@ -976,6 +976,10 @@ msgid "Connected, but the system DNS is unchanged: another program manages /etc/
 msgstr "Подключено, но системный DNS не изменён: файлом /etc/resolv.conf управляет другая программа. DNS-запросы могут идти мимо VPN."
 
 msgctxt "Desktop"
+msgid "Connected, but Windows did not accept the rules that keep DNS inside the VPN. DNS queries may bypass it."
+msgstr "Подключено, но Windows не приняла правила, которые удерживают DNS внутри VPN. DNS-запросы могут идти мимо него."
+
+msgctxt "Desktop"
 msgid "Connected · whole device"
 msgstr "Подключено · всё устройство"
 

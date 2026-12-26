@@ -2,6 +2,7 @@
 //! Never change the configuration of an existing interface or kill a stored PID.
 //! OpenVPN sessions use the dedicated adapter created by the explicit driver setup.
 use crate::windows_awg::{Uplink, WindowsAwg};
+use crate::windows_dns::{self, Protection};
 use crate::windows_openvpn;
 use bydlo_core::{
     generate::{self, Prefix},
@@ -121,6 +122,9 @@ struct Running {
     session: u64,
     kind: Kind,
     child: Box<dyn ChildWrapper>,
+    /// The program of `child`, only for sing-box and Xray.
+    engine: PathBuf,
+    dns: Protection,
     /// The interface Xray is bound to. sing-box and OpenVPN follow the system themselves.
     uplink: Option<Uplink>,
     control: Option<std::net::TcpStream>,
@@ -260,6 +264,9 @@ impl Platform for Windows {
                 Kind::OpenVpn => matches!(exists(windows_openvpn::ADAPTER), Ok(true)),
                 _ => matches!(present(job.session), Ok(true)),
             }
+    }
+    fn dns_unchanged(&self) -> bool {
+        self.awg.os.dns_unprotected() || self.running.as_ref().is_some_and(|job| job.dns.missing)
     }
     fn plan_driver(engine: TunEngine) -> Result<Vec<Change>, Refusal> {
         if engine != TunEngine::OpenVpn {
@@ -420,6 +427,8 @@ impl Windows {
                 session: desired.session,
                 kind: Kind::OpenVpn,
                 child,
+                engine: PathBuf::new(),
+                dns: Protection::default(),
                 uplink: None,
                 control: Some(control),
                 monitor: Some(monitor),
@@ -449,7 +458,9 @@ impl Device for Windows {
         // Only Xray sessions come here. Its sockets name the interface and not the gateway.
         let job = self.running.as_mut().ok_or(io::ErrorKind::NotFound)?;
         job.uplink = Uplink::current(true, false);
-        WindowsAwg::configure_adapter(name, addresses, routes, dns, None)
+        WindowsAwg::configure_adapter(name, addresses, routes, dns, None)?;
+        job.dns = windows_dns::protect(name, &job.engine, routes, dns);
+        Ok(())
     }
     fn stop(&mut self, expected: &Adapter) -> io::Result<()> {
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;
@@ -527,6 +538,8 @@ impl Device for Windows {
             session,
             kind,
             child,
+            engine: binary.path().to_owned(),
+            dns: Protection::default(),
             uplink: None,
             control: None,
             monitor: None,

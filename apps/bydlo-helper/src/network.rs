@@ -22,7 +22,7 @@ pub trait Platform: Backend {
     fn disturbed(&self) -> bool {
         false
     }
-    /// The platform cannot point the system DNS at the tunnel.
+    /// The platform cannot point the system DNS at the tunnel or keep it there.
     fn dns_unchanged(&self) -> bool {
         false
     }

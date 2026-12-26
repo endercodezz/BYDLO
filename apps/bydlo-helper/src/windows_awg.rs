@@ -5,6 +5,7 @@
 //! and SYSTEM can create. Addresses, routes and DNS go only to that adapter. The only change
 //! outside it is a bypass host route that the journal records first (see `awg`).
 #![allow(unsafe_code)]
+use crate::windows_dns::{self, Protection};
 use bydlo_core::{
     generate::{AmneziaWg, Prefix},
     profile::Secret,
@@ -133,6 +134,8 @@ struct Running {
     /// Ways to the peers that the tunnel must not carry itself.
     uplinks: Vec<Uplink>,
     child: Box<dyn ChildWrapper>,
+    engine: PathBuf,
+    dns: Protection,
     _files: tempfile::TempDir,
 }
 pub(super) struct WindowsAwg {
@@ -145,7 +148,7 @@ impl WindowsAwg {
     }
 }
 
-fn check(code: WIN32_ERROR) -> io::Result<()> {
+pub(super) fn check(code: WIN32_ERROR) -> io::Result<()> {
     if code == NO_ERROR {
         Ok(())
     } else {
@@ -219,7 +222,7 @@ fn bypass_row(route: &Bypass) -> MIB_IPFORWARD_ROW2 {
     )
 }
 /// Read only: the route Windows uses for `destination` right now.
-fn system_route(destination: IpAddr) -> io::Result<Option<Bypass>> {
+pub(super) fn system_route(destination: IpAddr) -> io::Result<Option<Bypass>> {
     route_on(None, destination)
 }
 /// The same, optionally as if only this interface existed.
@@ -254,7 +257,7 @@ fn route_on(interface: Option<u64>, destination: IpAddr) -> io::Result<Option<By
         interface: unsafe { row.InterfaceLuid.Value },
     }))
 }
-fn luid(name: &str) -> io::Result<Option<u64>> {
+pub(super) fn luid(name: &str) -> io::Result<Option<u64>> {
     let alias: Vec<u16> = name.encode_utf16().chain([0]).collect();
     let mut luid = NET_LUID_LH::default();
     // SAFETY: alias is NUL terminated, luid is a valid out parameter. No mutation.
@@ -354,6 +357,10 @@ impl WindowsAwg {
         self.running
             .as_ref()
             .is_some_and(|job| job.uplinks.iter().any(Uplink::changed))
+    }
+    /// DNS queries may leave past the tunnel.
+    pub(super) fn dns_unprotected(&self) -> bool {
+        self.running.as_ref().is_some_and(|job| job.dns.missing)
     }
     /// Open the UAPI pipe of the daemon this helper started, never a squatter's.
     fn pipe(&self, name: &str) -> io::Result<std::fs::File> {
@@ -574,6 +581,8 @@ impl Os for WindowsAwg {
             name: name.to_owned(),
             uplinks: Vec::new(),
             child,
+            engine: binary.path().to_owned(),
+            dns: Protection::default(),
             _files: files,
         });
         failure::watch(output.0, output.1)?;
@@ -625,7 +634,9 @@ impl Os for WindowsAwg {
             &device.routes,
             &device.dns,
             device.mtu,
-        )
+        )?;
+        job.dns = windows_dns::protect(name, &job.engine, &device.routes, &device.dns);
+        Ok(())
     }
     fn stop(&mut self, name: &str) -> io::Result<()> {
         ensure_process_allows(GuardedAction::PrivilegedOperation)?;

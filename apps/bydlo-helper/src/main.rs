@@ -15,6 +15,8 @@ mod linux_host;
 #[cfg(windows)]
 mod windows_awg;
 #[cfg(windows)]
+mod windows_dns;
+#[cfg(windows)]
 mod windows_openvpn;
 #[cfg(windows)]
 mod windows_process;

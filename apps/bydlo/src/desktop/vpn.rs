@@ -191,7 +191,10 @@ impl Vpn {
             ui.set_split_openvpn(false);
             self.previous = None;
             ui.set_phase(Phase::Idle);
-            if ui.get_notice() == Notice::DnsUnchanged {
+            if matches!(
+                ui.get_notice(),
+                Notice::DnsUnchanged | Notice::DnsUnprotected
+            ) {
                 ui.set_notice(Notice::None);
             }
             let error = match result {
@@ -233,7 +236,11 @@ impl Vpn {
                 ui.set_split_openvpn(session.split_openvpn);
                 ui.set_phase(phase);
                 if phase == Phase::Connected && session.dns_unchanged() {
-                    ui.set_notice(Notice::DnsUnchanged);
+                    ui.set_notice(if cfg!(windows) {
+                        Notice::DnsUnprotected
+                    } else {
+                        Notice::DnsUnchanged
+                    });
                 }
             }
             if phase != Phase::Connected {
