@@ -100,8 +100,9 @@ HTTP-прокси передаёт только TCP, сервер SOCKS може
 
 - В файле нужны одна секция `[Interface]` с `PrivateKey` и `Address` и хотя бы одна `[Peer]` с `PublicKey`, `AllowedIPs`
   и `Endpoint`.
-- Поддержаны `DNS` (только IP-адреса), `MTU`, `PresharedKey`, `PersistentKeepalive` и параметры AmneziaWG. Повторы
+- Поддержаны `DNS`, `MTU`, `PresharedKey`, `PersistentKeepalive` и параметры AmneziaWG. Повторы
   `Address`, `DNS` и `AllowedIPs` объединяются, как в `wg-quick`. Другие поля и повторы отклоняются.
+- Домены поиска в `DNS`, `ListenPort`, `FwMark` и `SaveConfig` пропускаются: порт и маршруты BYDLO выбирает сам.
 - Регистр в названиях разделов и полей не важен. Адрес без маски — это `/32`, для IPv6 — `/128`.
   `PersistentKeepalive = off` — то же, что отсутствие поля.
 - `MTU` — от 576 до 9000, а если в профиле есть IPv6 — от 1280. Без него действует значение по умолчанию.

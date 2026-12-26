@@ -423,6 +423,11 @@ fn wireguard_files_are_read_as_wg_reads_them() {
 
     let (interface, peer) = ("Address=10.8.0.2", "AllowedIPs=0.0.0.0/0");
     assert!(parse(interface, peer).is_ok());
+    // What `wg-quick save` adds, and a search domain.
+    let saved = "listenport=51820\nFwMark=0xca6c\nSaveConfig=true\nDNS=1.1.1.1, corp.example.org";
+    let wg = parse(&format!("{interface}\n{saved}"), peer).unwrap();
+    assert_eq!(wg.dns, ["1.1.1.1".parse::<std::net::IpAddr>().unwrap()]);
+    assert!(wg.awg.is_empty());
     for bad in [
         "Address=10.8.0.2/",
         "Address=10.8.0",
@@ -430,6 +435,11 @@ fn wireguard_files_are_read_as_wg_reads_them() {
         "MTU=1400\nmtu=1400",
         "Jc=4\njc=4",
         "postup=x",
+        "Table=off",
+        "DNS=1.1.1.1,",
+        "DNS=a b",
+        "DNS=10.8.0",
+        "ListenPort=1\nListenPort=2",
         "[interface]",
     ] {
         assert!(
