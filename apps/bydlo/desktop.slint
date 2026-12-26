@@ -232,16 +232,19 @@ component Modal inherits FocusScope {
     in property <bool> busy;
     /// Changes when the focused button may have been replaced.
     in property <int> step;
+    /// False while the last dialog closes: the focus then belongs to the page.
+    in property <bool> open;
     callback cancel();
+    function refocus() { if root.open { start.focus(); } }
     private property <int> taps: Metrics.taps;
     x: 0px; y: 0px; width: 100%; height: 100%;
     focus-on-click: false;
     focus-on-tab-navigation: false;
     forward-focus: start;
     init => { start.focus(); }
-    changed step => { start.focus(); }
-    changed busy => { start.focus(); }
-    changed taps => { start.focus(); }
+    changed step => { root.refocus(); }
+    changed busy => { root.refocus(); }
+    changed taps => { root.refocus(); }
     capture-key-pressed(e) => {
         if e.text == Key.Escape || e.text == Key.Back {
             if !root.busy { root.cancel(); }
@@ -2004,7 +2007,7 @@ export component Desktop inherits Window {
         }
     }
     if root.editing >= 0 && root.editing < root.profiles.length : editor := Modal {
-        surface: root.sheet-color; line: root.line; limit: 400px; gap: 12px;
+        open: root.dialog-open; surface: root.sheet-color; line: root.line; limit: 400px; gap: 12px;
         step: root.confirm-delete ? 1 : 0;
         cancel => { root.editing = -1; }
         Text {
@@ -2060,7 +2063,7 @@ export component Desktop inherits Window {
         }
     }
     if root.sharing >= 0 && root.sharing < root.profiles.length : share-sheet := Modal {
-        surface: root.sheet-color; line: root.line; limit: 400px; gap: 12px;
+        open: root.dialog-open; surface: root.sheet-color; line: root.line; limit: 400px; gap: 12px;
         step: root.share-picture ? 1 : 0;
         cancel => { root.sharing = -1; }
         Text {
@@ -2097,7 +2100,7 @@ export component Desktop inherits Window {
         }
     }
     if root.subscriptions-open : subscriptions := Modal {
-        surface: root.sheet-color; line: root.line; limit: 420px; gap: 10px;
+        open: root.dialog-open; surface: root.sheet-color; line: root.line; limit: 420px; gap: 10px;
         step: root.confirm-feed ? 1 : 0;
         cancel => { if root.confirm-feed { root.confirm-feed = false; } else { root.subscriptions-open = false; } }
         Text {
@@ -2175,7 +2178,7 @@ export component Desktop inherits Window {
     }
     // Modal sheets for the OpenVPN login and the consent to the driver or the helper service.
     if root.login-open || root.consent-open || root.helper-step != 0 : sheet := Modal {
-        surface: root.sheet-color; line: root.line; limit: 420px; gap: 12px;
+        open: root.dialog-open; surface: root.sheet-color; line: root.line; limit: 420px; gap: 12px;
         cancel => {
             if root.login-open { root.login-cancel(); }
             root.login-open = false; root.consent-open = false; root.helper-step = 0;
@@ -2241,7 +2244,7 @@ export component Desktop inherits Window {
         }
     }
     if root.migration-step != MigrationStep.closed : migration-sheet := Modal {
-        surface: root.sheet-color; line: root.line; limit: 440px; gap: 12px;
+        open: root.dialog-open; surface: root.sheet-color; line: root.line; limit: 440px; gap: 12px;
         step: root.migration-step == MigrationStep.complete ? 1 : 0;
         busy: root.transfer-busy;
         cancel => { root.migration-step = MigrationStep.closed; }
@@ -2279,7 +2282,7 @@ export component Desktop inherits Window {
     }
     // Sheet for .bydlo export and import (ADR-0014).
     if root.transfer-step != 0 : transfer-box := Modal {
-        surface: root.sheet-color; line: root.line; limit: 440px; gap: 12px;
+        open: root.dialog-open; surface: root.sheet-color; line: root.line; limit: 440px; gap: 12px;
         step: root.transfer-step;
         busy: root.transfer-busy;
         cancel => {
