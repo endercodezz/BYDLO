@@ -441,11 +441,16 @@ impl<K: KeyStore> Vault<K> {
         Ok((saved, sources))
     }
 
-    pub(crate) fn remove_locked(&self, id: &str) -> Result<(), VaultError> {
+    pub(crate) fn remove_locked(
+        &self,
+        ids: &std::collections::HashSet<&str>,
+    ) -> Result<(), VaultError> {
         let mut data = self.profiles()?;
-        if data.profiles_v1.remove(id).is_some() {
+        let count = data.profiles_v1.len();
+        data.profiles_v1.retain(|id, _| !ids.contains(id.as_str()));
+        if data.profiles_v1.len() != count {
             data.feeds.retain_mut(|feed| {
-                feed.members.retain(|member| member != id);
+                feed.members.retain(|member| !ids.contains(member.as_str()));
                 !feed.members.is_empty()
             });
             self.save_records(&data)?;

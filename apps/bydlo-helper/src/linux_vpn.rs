@@ -112,5 +112,15 @@ pub fn management(
     full: bool,
 ) -> io::Result<Vec<Net>> {
     let plan = crate::openvpn::management(input, full)?;
-    settings(link, env, plan.addresses, plan.routes, plan.dns, None)
+    let ipv6 = env.ipv6
+        && plan
+            .addresses
+            .iter()
+            .chain(&plan.routes)
+            .any(|p| p.ip.is_ipv6());
+    // Linux turns IPv6 off on an interface below 1280, and the default IPv6 route could not
+    // be set. OpenVPN itself reads packets of up to 1500 bytes whatever `tun-mtu` says.
+    let lowest = if ipv6 { 1280 } else { 576 };
+    let mtu = plan.mtu.map(|mtu| mtu.max(lowest));
+    settings(link, env, plan.addresses, plan.routes, plan.dns, mtu)
 }

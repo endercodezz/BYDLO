@@ -1,5 +1,7 @@
 //! User actions and the opt-in schedule use the same code. No state writer lock during HTTP.
-use super::{MAX_PROFILES, ProfileError, Profiles, Source, additions, finish_delete};
+use super::{
+    MAX_PROFILES, PENDING_DELETE, ProfileError, Profiles, Source, additions, finish_delete,
+};
 use crate::{
     IMPORT_BYTES,
     import::{ImportReport, Parsed, parse_text},
@@ -247,6 +249,16 @@ impl Profiles {
         let id = |index: Option<usize>| Some(state.profiles.get(index?)?.id.clone());
         let ids = (id(selected), id(always_on));
         (state.settings.selected, state.settings.last_android_vpn) = ids;
+        if remove {
+            // The next change or start finishes an interrupted deletion.
+            let ids: Vec<_> = obsolete.iter().map(String::as_str).collect();
+            crate::storage::atomic(
+                &store.directory().join(PENDING_DELETE),
+                ids.join("\n").as_bytes(),
+            )
+            .map_err(StoreError::Io)
+            .map_err(ProfileError::from)?;
+        }
         store.save_locked(&state).map_err(ProfileError::from)?;
         #[cfg(target_os = "android")]
         crate::vpn::profiles_changed(successor);
@@ -256,7 +268,12 @@ impl Profiles {
             *position = position.and_then(successor);
         }
         // The commit succeeded. Retry optional cleanup on the next change.
-        let _ = vault.compact_feeds(&live);
+        if remove {
+            let _ = finish_delete(store, &vault, &state);
+        } else {
+            // state.bak still refers to the previous revision.
+            let _ = vault.compact_feeds(&live);
+        }
         let shown = match active.or(selected) {
             Some(i) if refresh || remove => i,
             _ if remove => 0,
@@ -517,11 +534,75 @@ mod tests {
         fs::write(dir.path().join("state.json"), b"broken").unwrap();
         store.restore_backup().unwrap();
         let restored = Profiles::load_with(&store, &keys).unwrap();
-        assert!(restored.items().eq(updated.items()));
-        assert_eq!(
-            restored.subscription_names().collect::<Vec<_>>(),
-            ["B", "A"]
-        );
+        // A removed subscription does not return from the backup.
+        assert!(restored.items().eq(remaining.items()));
+        assert_eq!(restored.subscription_names().collect::<Vec<_>>(), ["B"]);
+    }
+
+    fn members(store: &Store) -> Vec<String> {
+        let Loaded::Current(state) = store.load().unwrap() else {
+            panic!()
+        };
+        state.profiles.into_iter().map(|p| p.id).collect()
+    }
+
+    #[test]
+    fn removing_a_subscription_leaves_nothing_in_the_backup_or_the_vault() {
+        for interrupted in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::at(dir.path().into());
+            let keys = Keys::default();
+            let (manual, _) = Profiles::default()
+                .import_with(&store, &keys, parse_subscription(MANUAL).unwrap(), None)
+                .unwrap();
+            let kept = members(&store);
+            let mut client = Client::new(Fake(Some(NEW)));
+            let (first, _) = manual
+                .change_with(&store, &keys, Some(&mut client), Change::add("A", URL))
+                .unwrap();
+            let mut old: Vec<_> = members(&store).split_off(1);
+            // The refreshed revision keeps the previous one for the backup.
+            let (second, _) = first
+                .change_with(&store, &keys, Some(&mut client), Change::Refresh(0))
+                .unwrap();
+            old.extend(members(&store).split_off(1));
+            let backup = dir.path().join("state.bak");
+            if interrupted {
+                // The deletion reached state.json only.
+                let Loaded::Current(mut state) = store.load().unwrap() else {
+                    panic!()
+                };
+                let removed = state.profiles.pop().unwrap();
+                fs::write(dir.path().join(PENDING_DELETE), &removed.id).unwrap();
+                store.save(&state).unwrap();
+                assert!(fs::read_to_string(&backup).unwrap().contains(&removed.id));
+                // Any later change completes it.
+                Profiles::load_with(&store, &keys)
+                    .unwrap()
+                    .edit_with(
+                        Some(&store),
+                        &keys,
+                        0,
+                        crate::profiles::ProfileEdit::Rename("Renamed".into()),
+                        None,
+                    )
+                    .unwrap();
+            } else {
+                second
+                    .change_with(&store, &keys, None::<&mut Client<Fake>>, Change::Remove(0))
+                    .unwrap();
+            }
+            assert!(!dir.path().join(PENDING_DELETE).exists());
+            assert_eq!(members(&store), kept);
+            let backup = fs::read_to_string(&backup).unwrap();
+            let vault = Vault::new(&store, &keys).read().unwrap();
+            let vault = std::str::from_utf8(vault.expose()).unwrap();
+            assert!(backup.contains(&kept[0]) && vault.contains(&kept[0]));
+            assert!(!vault.contains(TOKEN));
+            for id in &old {
+                assert!(!backup.contains(id) && !vault.contains(id));
+            }
+        }
     }
 
     fn enable(store: &Store) {

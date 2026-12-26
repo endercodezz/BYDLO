@@ -201,10 +201,19 @@ fn auth(scheme: &str, raw: &str, legacy: bool) -> Result<(Protocol, Credentials)
             let credentials = if raw.is_empty() {
                 Credentials::Anonymous
             } else {
-                let (username, pw) = raw.split_once(':').ok_or(E::Credentials)?;
+                let (username, pw) = match raw.split_once(':') {
+                    Some((username, pw)) => (decode(username)?, decode(pw)?),
+                    // v2rayN writes `user:password` of SOCKS in base64.
+                    None if scheme == "socks" => {
+                        let login = base64(&decode(raw)?)?;
+                        let (username, pw) = login.split_once(':').ok_or(E::Credentials)?;
+                        (username.to_owned(), pw.to_owned())
+                    }
+                    None => return Err(E::Credentials),
+                };
                 Credentials::Login {
-                    username: password(&decode(username)?)?,
-                    password: password(&decode(pw)?)?,
+                    username: password(&username)?,
+                    password: password(&pw)?,
                 }
             };
             Ok((protocol, credentials))
@@ -272,7 +281,10 @@ pub fn parse_link(input: &str) -> Result<ImportedProfile> {
         return Err(E::Link);
     }
     let (scheme, body) = input.split_once("://").ok_or(E::Link)?;
-    let scheme = scheme.to_ascii_lowercase();
+    let mut scheme = scheme.to_ascii_lowercase();
+    if scheme == "socks5" {
+        scheme = "socks".into();
+    }
     let (body, name) = body
         .split_once('#')
         .map_or((body, None), |(b, n)| (b, Some(n)));
@@ -310,7 +322,12 @@ pub fn parse_link(input: &str) -> Result<ImportedProfile> {
         return Err(E::Endpoint);
     }
     let url = Url::parse(&format!("profile://{server}")).map_err(|_| E::Endpoint)?;
-    let port = url.port().and_then(NonZeroU16::new).ok_or(E::Endpoint)?;
+    let port = match url.port() {
+        // The port is optional in the Hysteria 2 link format.
+        None if protocol == Protocol::Hysteria2 => Some(443),
+        port => port,
+    };
+    let port = port.and_then(NonZeroU16::new).ok_or(E::Endpoint)?;
     let mut profile = Profile {
         name: name.map(decode).transpose()?,
         host: host(url.host_str().ok_or(E::Endpoint)?)?,

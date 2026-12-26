@@ -12,7 +12,7 @@ pub mod service;
 mod tool;
 pub use config::{Config, DOMAINS_URL, DomainSource, domain_source};
 use routes::{Connected, Router};
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 pub use tool::{Form, Telegram, ToolError, regenerate, save};
 type Journal = dyn Fn(&str) + Send + Sync;
 
@@ -116,6 +116,28 @@ pub enum Error {
     Timeout,
     #[error("too many local Telegram clients")]
     Busy,
+}
+
+/// What happened while serving. Clients report from their own tasks.
+#[derive(Debug)]
+pub enum Event {
+    /// A client reached Telegram.
+    Connected,
+    /// The CF domain list was downloaded.
+    Domains,
+    Failed(Error),
+    /// A session that had reached Telegram was interrupted. Clients reconnect on their own.
+    Ended(Error),
+}
+
+impl Event {
+    fn session(connected: bool, error: Error) -> Self {
+        if connected {
+            Self::Ended(error)
+        } else {
+            Self::Failed(error)
+        }
+    }
 }
 
 // Keep peer-provided headers, body, close reason and nested I/O messages out of errors.
@@ -250,8 +272,9 @@ impl TgWsProxy {
         self,
         shutdown: impl Future<Output = ()>,
         journal: impl Fn(&str) + Send + Sync + 'static,
-        mut on_error: impl FnMut(Error),
+        on_event: impl Fn(Event) + Send + Sync + 'static,
     ) -> Result<()> {
+        let on_event = Arc::new(on_event);
         let mut tasks = JoinSet::new();
         let mut fillers = JoinSet::new();
         let (tx, mut rx) = tokio::sync::mpsc::channel(32);
@@ -262,7 +285,7 @@ impl TgWsProxy {
             .then_some(self.domains)
             .flatten();
         if router.cfg.refresh_domains && router.cfg.cf_domains.is_empty() && refresh.is_none() {
-            on_error(Error::Domains);
+            on_event(Event::Failed(Error::Domains));
         }
         let mut refreshes = JoinSet::new();
         let mut timer = tokio::time::interval(Duration::from_secs(3600));
@@ -278,14 +301,17 @@ impl TgWsProxy {
                     }
                 }
                 Some(done) = refreshes.join_next(), if !refreshes.is_empty() => match done {
-                    Ok(Ok(names)) => router.update_domains(names).await,
-                    _ => on_error(Error::Domains),
+                    Ok(Ok(names)) => {
+                        router.update_domains(names).await;
+                        on_event(Event::Domains);
+                    }
+                    _ => on_event(Event::Failed(Error::Domains)),
                 },
-                Some(done) = tasks.join_next(), if !tasks.is_empty() => match done {
-                    Ok(Ok(())) => {},
-                    Ok(Err(e)) => on_error(e),
-                    Err(_) => on_error(Error::Socket),
-                },
+                Some(done) = tasks.join_next(), if !tasks.is_empty() => {
+                    if done.is_err() {
+                        on_event(Event::Failed(Error::Socket));
+                    }
+                }
                 Some(_) = fillers.join_next(), if !fillers.is_empty() => {},
                 Some(route) = rx.recv(), if fillers.len()<2 => {
                     let shared=router.clone();
@@ -298,28 +324,35 @@ impl TgWsProxy {
                         if accept_failures >= 10 {
                             break Err(Error::Socket);
                         }
-                        on_error(Error::Socket);
+                        on_event(Event::Failed(Error::Socket));
                         tokio::time::sleep(ACCEPT_RETRY).await;
                         continue;
                     };
                     accept_failures = 0;
                     if tasks.len() >= MAX_CLIENTS {
                         drop(client);
-                        on_error(Error::Busy);
+                        on_event(Event::Failed(Error::Busy));
                         continue;
                     }
                     let std::net::IpAddr::V4(ip)=peer.ip() else {continue};
-                    if config::check_peer(&router.cfg,ip).is_err(){on_error(Error::Peer);continue}
+                    if config::check_peer(&router.cfg,ip).is_err(){on_event(Event::Failed(Error::Peer));continue}
                     let key=Arc::clone(&self.secret);
                     let shared=router.clone();
+                    let on_event=on_event.clone();
                     tasks.spawn(async move {
                         let stats=&shared.stats;
                         stats.total.fetch_add(1,Relaxed);
                         stats.active.fetch_add(1,Relaxed);
-                        let result=handle(client,key.expose(),&shared).await;
+                        let connected=AtomicBool::new(false);
+                        let result=handle(client,key.expose(),&shared,&|| {
+                            connected.store(true,Relaxed);
+                            on_event(Event::Connected);
+                        }).await;
                         stats.active.fetch_sub(1,Relaxed);
-                        if result.is_err(){stats.errors.fetch_add(1,Relaxed);}
-                        result
+                        if let Err(error)=result {
+                            stats.errors.fetch_add(1,Relaxed);
+                            on_event(Event::session(connected.load(Relaxed),error));
+                        }
                     });
                 }
             }
@@ -353,7 +386,12 @@ fn request(uri: &str) -> Result<tokio_tungstenite::tungstenite::handshake::clien
     Ok(request)
 }
 
-async fn handle(client: TcpStream, key: &[u8; 16], router: &Router) -> Result<()> {
+async fn handle(
+    client: TcpStream,
+    key: &[u8; 16],
+    router: &Router,
+    connected: &(dyn Fn() + Sync),
+) -> Result<()> {
     let mut client = tokio::io::BufReader::new(client);
     timeout(DEADLINE, async {
         if router.cfg.trusted_proxy.is_some() {
@@ -370,10 +408,10 @@ async fn handle(client: TcpStream, key: &[u8; 16], router: &Router) -> Result<()
         let (pipe, plain) = tokio::io::duplex(router.cfg.buffer_size);
         tokio::select! {
             result = records::pump(client,pipe) => result,
-            result = relay(plain,key,router) => result,
+            result = relay(plain,key,router,connected) => result,
         }
     } else {
-        relay(client, key, router).await
+        relay(client, key, router, connected).await
     }
 }
 
@@ -381,6 +419,7 @@ async fn relay<C: AsyncRead + AsyncWrite + Unpin>(
     mut client: C,
     key: &[u8; 16],
     router: &Router,
+    connected: &(dyn Fn() + Sync),
 ) -> Result<()> {
     let mut init = Zeroizing::new([0; 64]);
     timeout(DEADLINE, client.read_exact(&mut init[..]))
@@ -388,7 +427,9 @@ async fn relay<C: AsyncRead + AsyncWrite + Unpin>(
         .map_err(|_| Error::Timeout)??;
     let session = Session::accept(&init, key)?;
     let dc = session.dc;
-    match router.connect(&session).await? {
+    let upstream = router.connect(&session).await?;
+    connected();
+    match upstream {
         Connected::Web(ws) => bridge(client, *ws, session, &router.stats)
             .await
             .map_err(|source| Error::Route {

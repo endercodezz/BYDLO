@@ -344,3 +344,49 @@ fn vmess_options_of_a_wrong_type_are_refused_instead_of_lost() {
         }
     }
 }
+
+#[test]
+fn socks_and_hysteria_links_of_other_clients_are_accepted_and_shared() {
+    let share = |link: &str| {
+        let profile = parse_link(link).unwrap();
+        let text = bydlo_core::share::link(&profile).unwrap();
+        assert!(parse_link(text.expose()).unwrap() == profile, "{link}");
+        text.expose().to_string()
+    };
+    let plain = "socks://user:p%40ss@example.org:1080";
+    let login = STANDARD.encode("user:p@ss");
+    for link in [
+        plain.to_owned(),
+        plain.replace("socks", "socks5"),
+        plain.replace("socks", "SOCKS5"),
+        format!("socks://{login}@example.org:1080"),
+        format!("socks5://{}@example.org:1080", login.replace('=', "%3D")),
+        format!(
+            "socks://{}@example.org:1080",
+            URL_SAFE_NO_PAD.encode("user:p@ss")
+        ),
+    ] {
+        assert_eq!(share(&link), share(plain), "{link}");
+    }
+    assert!(parse_link("socks5://example.org:1080").is_ok());
+    for scheme in ["hy2", "hysteria2"] {
+        for tail in ["", "/", "?sni=example.net", "/?sni=example.net#Name"] {
+            let profile = parse_link(&format!("{scheme}://fake@example.org{tail}")).unwrap();
+            assert_eq!(profile.profile.port.get(), 443);
+        }
+    }
+    share("hy2://fake@example.org");
+    for bad in [
+        // Not base64, base64 of a text without a colon, and a scheme that has no base64 form.
+        "socks://us!er@example.org:1080".to_owned(),
+        format!("socks://{}@example.org:1080", STANDARD.encode("user")),
+        format!("http://{login}@example.org:8080"),
+        "socks5://example.org".into(),
+        "trojan://fake@example.org".into(),
+        "hy2://fake@example.org:0".into(),
+        "hy2://fake@example.org:443,5000-6000".into(),
+        "hy2://fake@example.org:5000-6000".into(),
+    ] {
+        assert!(parse_link(&bad).is_err(), "{bad}");
+    }
+}

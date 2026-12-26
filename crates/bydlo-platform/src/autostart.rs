@@ -50,6 +50,10 @@ pub trait Autostart {
     fn is_enabled(&self) -> io::Result<bool>;
     /// Create or replace the login entry.
     fn enable(&self, command: &LaunchCommand) -> io::Result<()>;
+    /// Point an existing entry at `program`, for example after an update moved the file.
+    /// Returns whether it changed. A missing entry is never created, and one that runs
+    /// anything besides a single program was edited by hand and stays as it is.
+    fn refresh(&self, program: &Path) -> io::Result<bool>;
     /// Remove the login entry. Removing a missing entry succeeds.
     fn disable(&self) -> io::Result<()>;
 }
@@ -62,6 +66,37 @@ fn write_replacing(path: &Path, contents: &str) -> io::Result<()> {
     temp.write_all(contents.as_bytes())?;
     temp.persist(path).map_err(|error| error.error)?;
     Ok(())
+}
+
+/// Rewrite an entry in place. Links belong to a configuration manager such as home-manager.
+fn refresh_file(path: &Path, update: impl Fn(&str) -> Option<String>) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(data) if data.is_file() => {}
+        Ok(_) => return Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    let old = fs::read_to_string(path)?;
+    match update(&old) {
+        Some(new) if new != old => write_replacing(path, &new).map(|()| true),
+        _ => Ok(false),
+    }
+}
+
+fn only(program: &Path) -> LaunchCommand {
+    LaunchCommand {
+        program: program.to_owned(),
+        args: Vec::new(),
+    }
+}
+
+/// `"program"` as BYDLO writes it, without arguments.
+fn is_one_quoted(command: &str) -> bool {
+    command
+        .trim()
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .is_some_and(|inner| !inner.is_empty() && !inner.contains("\" "))
 }
 
 fn remove_if_present(path: &Path) -> io::Result<()> {
@@ -112,12 +147,43 @@ fn desktop_entry(command: &LaunchCommand) -> io::Result<String> {
     ))
 }
 
+/// Everything but the command stays, so an entry disabled in the desktop settings
+/// (`Hidden`, `X-GNOME-Autostart-enabled`) remains disabled.
+fn with_exec(entry: &str, exec: &str) -> Option<String> {
+    let mut main = false;
+    let mut found = false;
+    let mut updated = String::with_capacity(entry.len() + exec.len());
+    for line in entry.split_inclusive('\n') {
+        let text = line.trim_end();
+        if text.starts_with('[') {
+            main = text == "[Desktop Entry]";
+        }
+        match text.strip_prefix("Exec=") {
+            Some(old) if main => {
+                if !is_one_quoted(old) {
+                    return None;
+                }
+                found = true;
+                updated.push_str("Exec=");
+                updated.push_str(exec);
+                updated.push_str(&line[text.len()..]);
+            }
+            _ => updated.push_str(line),
+        }
+    }
+    found.then_some(updated)
+}
+
 impl Autostart for XdgAutostart {
     fn is_enabled(&self) -> io::Result<bool> {
         self.file().try_exists()
     }
     fn enable(&self, command: &LaunchCommand) -> io::Result<()> {
         write_replacing(&self.file(), &desktop_entry(command)?)
+    }
+    fn refresh(&self, program: &Path) -> io::Result<bool> {
+        let exec = desktop_exec(&only(program).unix_parts()?);
+        refresh_file(&self.file(), |entry| with_exec(entry, &exec))
     }
     fn disable(&self) -> io::Result<()> {
         remove_if_present(&self.file())
@@ -173,12 +239,29 @@ fn launch_agent_plist(command: &LaunchCommand) -> io::Result<String> {
     ))
 }
 
+fn with_program(plist: &str, program: &str) -> Option<String> {
+    let key = plist.find("<key>ProgramArguments</key>")?;
+    let start = key + plist[key..].find("<string>")? + "<string>".len();
+    let end = start + plist[start..].find("</string>")?;
+    // One string between the key and the end of the array.
+    let array = key + plist[key..].find("</array>")?;
+    if end > array || plist[end..array].contains("<string>") {
+        return None;
+    }
+    Some([&plist[..start], &xml_text(program), &plist[end..]].concat())
+}
+
 impl Autostart for LaunchAgent {
     fn is_enabled(&self) -> io::Result<bool> {
         self.file().try_exists()
     }
     fn enable(&self, command: &LaunchCommand) -> io::Result<()> {
         write_replacing(&self.file(), &launch_agent_plist(command)?)
+    }
+    fn refresh(&self, program: &Path) -> io::Result<bool> {
+        let command = only(program);
+        let parts = command.unix_parts()?;
+        refresh_file(&self.file(), |plist| with_program(plist, parts[0]))
     }
     fn disable(&self) -> io::Result<()> {
         remove_if_present(&self.file())
@@ -254,6 +337,15 @@ impl<R: RunValues> Autostart for RunKey<R> {
     }
     fn enable(&self, command: &LaunchCommand) -> io::Result<()> {
         self.values.set(ENTRY_NAME, &windows_command_line(command)?)
+    }
+    fn refresh(&self, program: &Path) -> io::Result<bool> {
+        let line = windows_command_line(&only(program))?;
+        match self.values.get(ENTRY_NAME)? {
+            Some(old) if is_one_quoted(&old) && old != line => {
+                self.values.set(ENTRY_NAME, &line).map(|()| true)
+            }
+            _ => Ok(false),
+        }
     }
     fn disable(&self) -> io::Result<()> {
         self.values.delete(ENTRY_NAME)
