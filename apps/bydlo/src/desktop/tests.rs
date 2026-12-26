@@ -469,7 +469,7 @@ fn fields_and_lists_are_named(ui: &Desktop) {
         for title in ["Получено", "Отправлено"] {
             assert_eq!(shows(ui, title), !android, "{title}");
         }
-        assert!(shows(ui, "Длительность"));
+        assert!(shows(ui, "Время"));
     }
     ui.set_phase(Phase::Idle);
     let names = vec![slint::SharedString::from("A")];

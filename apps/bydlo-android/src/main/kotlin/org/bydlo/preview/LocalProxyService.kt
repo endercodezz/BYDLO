@@ -17,8 +17,8 @@ class LocalProxyService : LocalService(NOTIFICATION, TunnelService.CHANNEL) {
 
     /** Called from Rust (vpn.rs) with a value of ProxyState. */
     @Suppress("unused")
-    fun show(state: Int) {
-        val text = if (state == CONNECTED) R.string.vpn_connected else R.string.vpn_reconnecting
+    fun show(value: Int) {
+        val text = if (value == CONNECTED) R.string.vpn_connected else R.string.vpn_reconnecting
         if (!destroyed) getSystemService(NotificationManager::class.java).notify(NOTIFICATION, state(text))
     }
 

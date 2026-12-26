@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicInteger
  */
 abstract class LocalService(private val id: Int, private val channel: String) : Service() {
     private val workers = AtomicInteger()
+    @Volatile private var latest = 0
 
     /** Blocks until the proxy has ended and its port is free. Returns at once if none waits. */
     protected abstract fun serve()
@@ -28,29 +29,29 @@ abstract class LocalService(private val id: Int, private val channel: String) : 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latest = startId
         if (BuildConfig.MOCK) {
             stopSelf(startId)
             return START_NOT_STICKY
         }
         if (intent?.action == STOP) {
-            // The worker below ends the service.
             end(false)
-            stopSelf(startId)
+            // Otherwise the worker below ends the service when the port is free.
+            if (workers.get() == 0) stopSelf(startId)
             return START_NOT_STICKY
         }
         try {
             startForeground(id, starting())
         } catch (e: RuntimeException) {
             end(true)
-            stopSelf(startId)
+            if (workers.get() == 0) stopSelf(startId)
             return START_NOT_STICKY
         }
         workers.incrementAndGet()
         Thread({
             serve()
-            workers.decrementAndGet()
-            // A newer start keeps the service.
-            stopSelf(startId)
+            // A newer start keeps the service: it has its own worker or a newer number.
+            if (workers.decrementAndGet() == 0) stopSelf(latest)
         }, "bydlo-proxy").start()
         return START_NOT_STICKY
     }
