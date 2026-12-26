@@ -243,7 +243,12 @@ pub(crate) mod tests {
             *fake.opened.borrow(),
             [None, Some(Kind::Config), Some(Kind::Image)]
         );
-        let ask = |text: &str| importer.ask(&ui, import::parse_subscription(text).unwrap());
+        let ask = |text: &str| {
+            let Ok(Parsed::Ready(data)) = import::parse_text(text, None) else {
+                panic!("not a list of servers");
+            };
+            importer.ask(&ui, data);
+        };
         let skipped = || (ui.get_transfer_invalid(), ui.get_transfer_options());
         let home = "socks://user:secret@example.org:1080#Home";
         // Entries that cannot be imported are counted before and after the answer.

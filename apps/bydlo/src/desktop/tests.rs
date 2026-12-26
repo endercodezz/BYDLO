@@ -222,6 +222,9 @@ fn a_failed_subscription_can_be_corrected(ui: &Desktop) {
     // Cancelling clears the message and the fields.
     press(ui, "Отмена");
     assert_eq!(ui.get_notice(), Notice::None);
+    slint::platform::update_timers_and_animations();
+    let closed = ElementHandle::find_by_accessible_label(ui, "Ссылка HTTPS").next();
+    assert!(closed.is_none());
     ui.set_subscriptions_open(true);
     slint::platform::update_timers_and_animations();
     assert_eq!(field("Ссылка HTTPS").accessible_value().unwrap(), "");
