@@ -13,6 +13,7 @@ use crate::{
     storage::AndroidOptions,
 };
 use bydlo_core::{
+    byedpi::{self, Strategy},
     engine::Engine,
     generate::{self, Mode, Routing},
     profile::{Credentials, ImportedProfile, Protocol, Secret},
@@ -176,6 +177,19 @@ fn plan(
     })
 }
 
+fn byedpi_plan(strategy: Strategy, routing: Routing<'_>) -> Result<Plan, engines::Error> {
+    let dns = match routing {
+        Routing::Custom(rules) => rules.dns,
+        _ => None,
+    };
+    Ok(Plan {
+        kind: LibraryKind::ByeDpi,
+        config: byedpi::config(strategy, routing)?,
+        // The notification must not call it a VPN connection.
+        interface: Some(format!("title ByeDPI\n{}", byedpi::interface(dns))),
+    })
+}
+
 fn exclude_apps(interface: &mut String, apps: &str) -> Result<(), Error> {
     // Package names must never introduce extra Builder commands.
     for name in generate::parse_packages(apps).ok_or(Error::ExcludedApp)? {
@@ -210,10 +224,12 @@ fn missing(apps: &str, lookup: impl FnOnce(&str) -> Option<Vec<u8>>) -> String {
 fn engine_versions(text: &mut String) {
     const LOCK: &str = include_str!("../../../components/components.lock.json");
     const AMNEZIAWG: &str = include_str!("../../../components/amneziawg-go/pins.json");
+    const LIBRARY: &str = include_str!("../../../components/android-engines/pins.json");
     for (name, source, path) in [
         ("sing-box", LOCK, "/sing-box/schema"),
         ("xray", LOCK, "/xray/schema"),
         ("amneziawg", AMNEZIAWG, "/version"),
+        ("byedpi", LIBRARY, "/byedpi/version"),
     ] {
         let source: Option<serde_json::Value> = serde_json::from_str(source).ok();
         let version = source.as_ref().and_then(|v| v.pointer(path)?.as_str());
@@ -235,6 +251,8 @@ struct Shared {
     /// The engine has run, so its final failure is a lost connection.
     connected: bool,
     proxy: bool,
+    /// The connection is a DPI bypass. It stays after a failure, for the message.
+    byedpi: Option<Strategy>,
     #[cfg(target_os = "android")]
     manual: Option<Arc<ImportedProfile>>,
 }
@@ -276,6 +294,7 @@ impl<N: Native> Tunnel<N> {
                 attempts: engines::Attempts::new(0, engines::RECONNECT_DELAY),
                 connected: false,
                 proxy: false,
+                byedpi: None,
                 #[cfg(target_os = "android")]
                 manual: None,
             }),
@@ -310,11 +329,37 @@ impl<N: Native> Tunnel<N> {
         options: &AndroidOptions,
         retry: bool,
     ) -> Result<bool, Error> {
-        let config = self.config(profile, routing, options);
+        self.enqueue(
+            self.config(|| plan(profile, routing, options), &options.excluded_apps),
+            retry,
+            None,
+        )
+    }
+
+    /// The same for the DPI bypass. It takes the place of a VPN connection.
+    #[cfg_attr(not(target_os = "android"), allow(dead_code))]
+    fn prepare_byedpi(
+        &self,
+        strategy: Strategy,
+        routing: Routing<'_>,
+        excluded_apps: &str,
+        retry: bool,
+    ) -> Result<(), Error> {
+        let config = self.config(|| byedpi_plan(strategy, routing), excluded_apps);
+        self.enqueue(config, retry, Some(strategy)).map(drop)
+    }
+
+    fn enqueue(
+        &self,
+        config: Result<Plan, Error>,
+        retry: bool,
+        byedpi: Option<Strategy>,
+    ) -> Result<bool, Error> {
         let mut shared = lock(&self.shared);
         if !matches!(shared.status, Status::Idle | Status::Failed(_)) {
             return Err(engines::Error::Busy.into());
         }
+        shared.byedpi = byedpi;
         shared.session = shared.session.wrapping_add(1);
         shared.cancelled = Arc::default();
         match config {
@@ -342,19 +387,18 @@ impl<N: Native> Tunnel<N> {
 
     fn config(
         &self,
-        profile: &ImportedProfile,
-        routing: Routing<'_>,
-        options: &AndroidOptions,
+        plan: impl FnOnce() -> Result<Plan, engines::Error>,
+        excluded_apps: &str,
     ) -> Result<Plan, Error> {
         self.policy
             .ensure_allowed(GuardedAction::StartEngine)
             .map_err(engines::Error::from)?;
-        let mut plan = plan(profile, routing, options)?;
+        let mut plan = plan()?;
         if let Some(interface) = &mut plan.interface {
             self.policy
                 .ensure_allowed(GuardedAction::PrivilegedOperation)
                 .map_err(engines::Error::from)?;
-            exclude_apps(interface, &options.excluded_apps)?;
+            exclude_apps(interface, excluded_apps)?;
         }
         Ok(plan)
     }
@@ -547,8 +591,9 @@ impl<N: Native> Tunnel<N> {
 pub(crate) use process::profiles_changed;
 #[cfg(target_os = "android")]
 pub use process::{
-    active, begin, cancel_start, close_window, connect, disconnect, end, lost, missing_apps,
-    open_settings, report, restore, retry, run, run_proxy, session, status, stop_proxy, watch,
+    active, begin, byedpi, cancel_start, close_window, connect, disconnect, end, lost,
+    missing_apps, open_settings, report, restore, retry, run, run_proxy, session, start_byedpi,
+    status, stop_proxy, watch,
 };
 
 #[cfg(target_os = "android")]
@@ -601,6 +646,28 @@ mod process {
         }
     }
 
+    /// Asks for the VPN interface for ByeDPI. The result appears in [`status`] and [`byedpi`].
+    pub fn start_byedpi(
+        strategy: Strategy,
+        routing: Routing<'_>,
+        options: &AndroidOptions,
+        retry: bool,
+    ) {
+        let apps = &options.excluded_apps;
+        if tunnel()
+            .prepare_byedpi(strategy, routing, apps, retry)
+            .is_ok()
+            && request_vpn().is_err()
+        {
+            tunnel().end(Some(Error::Interface));
+        }
+    }
+
+    /// The strategy, if the connection of [`status`] is the DPI bypass.
+    pub fn byedpi() -> Option<Strategy> {
+        lock(&tunnel().shared).byedpi
+    }
+
     pub fn open_settings() -> bool {
         let policy = tunnel().policy.with_process();
         policy
@@ -640,7 +707,7 @@ mod process {
 
     /// The profile of the current connection, for a window that opens later.
     pub fn active() -> Option<usize> {
-        (!matches!(status(), Status::Idle | Status::Failed(_)))
+        (byedpi().is_none() && !matches!(status(), Status::Idle | Status::Failed(_)))
             .then(|| SELECTED.load(Relaxed))
             .filter(|index| *index != usize::MAX)
     }
@@ -783,7 +850,10 @@ mod tests {
             sink: Sink,
             cancelled: Arc<AtomicBool>,
         ) -> Option<i32> {
-            if engine == LibraryKind::AmneziaWg as i32 {
+            if engine == LibraryKind::ByeDpi as i32 {
+                assert_eq!(tun, 7);
+                assert!(config.starts_with("{\"args\":[\"-N\""));
+            } else if engine == LibraryKind::AmneziaWg as i32 {
                 assert_eq!(tun, 7);
                 assert!(config.starts_with("private_key="));
             } else {
@@ -859,6 +929,43 @@ mod tests {
             assert!(!tunnel.run(None));
         }
         assert_eq!(LIBRARY.with(|l| l.starts.load(SeqCst)), 0);
+    }
+
+    #[test]
+    fn byedpi_takes_the_place_of_a_connection() {
+        let blocked = tunnel(crate::safety::SAFE_DEV_VAR);
+        let start = |tunnel: &Tunnel<_>, apps| {
+            tunnel.prepare_byedpi(Strategy::AUTO, Routing::EXCEPT_RUSSIAN, apps, true)
+        };
+        assert!(matches!(
+            start(&blocked, ""),
+            Err(Error::Engine(engines::Error::Safety(_)))
+        ));
+        assert_eq!(blocked.begin(), None);
+
+        let tunnel = tunnel("");
+        start(&tunnel, "org.example.app").unwrap();
+        assert_eq!(lock(&tunnel.shared).byedpi, Some(Strategy::AUTO));
+        let settings = tunnel.begin().unwrap();
+        assert!(settings.starts_with("title ByeDPI\nmtu "));
+        assert!(settings.contains("exclude org.example.app\n") && !settings.contains("::"));
+        assert!(tunnel.run(Some(7)));
+        assert_eq!(
+            LIBRARY.with(|lib| lib.kind.load(SeqCst)),
+            LibraryKind::ByeDpi as i32
+        );
+        // Neither replaces the other.
+        assert_eq!(prepare(&tunnel, LINK), Err(engines::Error::Busy.into()));
+        assert_eq!(lock(&tunnel.shared).byedpi, Some(Strategy::AUTO));
+        tunnel.end(None);
+        prepare(&tunnel, LINK).unwrap();
+        assert_eq!(lock(&tunnel.shared).byedpi, None);
+        assert_eq!(start(&tunnel, ""), Err(engines::Error::Busy.into()));
+        assert_eq!(lock(&tunnel.shared).byedpi, None);
+        tunnel.end(None);
+        assert_eq!(start(&tunnel, "bad name"), Err(Error::ExcludedApp));
+        assert_eq!(tunnel.status(), Status::Failed(Error::ExcludedApp));
+        assert_eq!(lock(&tunnel.shared).byedpi, Some(Strategy::AUTO));
     }
 
     #[derive(Clone, Copy)]

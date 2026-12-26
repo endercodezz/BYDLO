@@ -11,7 +11,7 @@ pub mod engines;
 pub mod safety;
 pub mod tg_ws;
 
-pub use bydlo_core::{VERSION, color, generate::Routing, limits::IMPORT_BYTES, share};
+pub use bydlo_core::{VERSION, byedpi, color, generate::Routing, limits::IMPORT_BYTES, share};
 /// Android: read `Context.getFilesDir()` and connect Android Keystore. Call in every
 /// `android_main`, before [`storage::Store::local`] and [`vault::Vault::system`].
 #[cfg(target_os = "android")]
