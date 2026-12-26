@@ -389,46 +389,22 @@ fn merging_and_exporting_many_feeds_reads_one_vault_snapshot() {
 }
 
 #[test]
-fn android_preview_excludes_desktop_profiles_from_loose_and_subscribed_servers() {
-    let desktop = || {
-        bydlo_core::custom::profile(
-            bydlo_core::engine::Engine::SingBox,
-            r#"{"outbounds":[{"type":"direct"}]}"#,
-            None,
-        )
-        .unwrap()
-    };
-    let mut mixed = feed(
-        "Mixed",
-        "https://example.org/list",
-        "socks://example.net:1080",
-    );
-    mixed.profiles.push(desktop());
-    let mut only = feed(
-        "Desktop",
-        "https://example.org/other",
-        "socks://example.net:1080",
-    );
-    only.profiles = vec![desktop()];
-    let mut contents = Contents {
-        profiles: vec![
-            desktop(),
-            bydlo_core::import::parse_link("socks://example.org:1080").unwrap(),
-        ],
-        feeds: vec![mixed, only],
+fn own_json_is_transferred_whole() {
+    let text = r#"{"remarks":"Office","outbounds":[{"protocol":"freedom"}]}"#;
+    let own = || bydlo_core::custom::profile(bydlo_core::engine::Engine::Xray, text, None).unwrap();
+    let contents = Contents {
+        profiles: vec![own()],
         ..Contents::default()
     };
-    assert_eq!(contents.remove_desktop_profiles(), 3);
-    assert_eq!(contents.preview().feeds, [("Mixed".to_owned(), 1)]);
-    assert_eq!(contents.count(), 2);
-    assert_eq!(contents.remove_desktop_profiles(), 0);
-    let (_dir, store, keys, current) = device("");
+    let (dir, store, keys, current) = device("");
     let applied = apply_with(&store, &keys, &current, contents, None).unwrap();
-    assert_eq!(applied.added, 2);
-    assert!(
-        Profiles::load_with(&store, &keys)
-            .unwrap()
-            .labels()
-            .all(|(_, kind)| kind == "SOCKS")
+    assert_eq!(applied.added, 1);
+    let file = dir.path().join("own.bydlo");
+    export_with(&store, &keys, &file, &password(PASSWORD), false).unwrap();
+    let contents = open(&file, &password(PASSWORD)).unwrap();
+    assert!(contents.profiles == [own()]);
+    assert_eq!(
+        contents.preview().profiles,
+        [("Office".to_owned(), "Xray JSON")]
     );
 }

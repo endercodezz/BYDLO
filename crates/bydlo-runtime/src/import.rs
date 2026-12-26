@@ -30,8 +30,6 @@ pub enum Error {
     OpenVpn,
     #[error("own JSON refused: {0}")]
     Custom(#[from] bydlo_core::custom::Refused),
-    #[error("own JSON is for the desktop only")]
-    CustomDesktop,
 }
 
 #[allow(missing_debug_implementations)] // Holds credentials (ADR-0005).
@@ -61,9 +59,6 @@ pub fn parse_text(text: &str, name: Option<String>) -> Result<Parsed, Error> {
             .map_err(|_| Error::AmneziaWg);
     }
     if let Some(engine) = custom::detect(config) {
-        if cfg!(target_os = "android") {
-            return Err(Error::CustomDesktop);
-        }
         return Ok(Parsed::Ready(Subscription {
             profiles: vec![custom::profile(engine, config, name)?],
             skipped: Vec::new(),
