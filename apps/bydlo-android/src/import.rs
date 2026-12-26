@@ -175,7 +175,6 @@ fn parse(opened: Opened) -> Result<Parsed, Notice> {
         Error::AmneziaWg => Notice::AwgRejected,
         Error::OpenVpn => Notice::OpenvpnRejected,
         Error::Custom(_) => Notice::CustomRejected,
-        Error::CustomDesktop => Notice::CustomDesktop,
     })
 }
 
@@ -223,6 +222,14 @@ pub(crate) mod tests {
             Some(Notice::InvalidSubscription)
         );
         assert_eq!(failed(Kind::Image, "bad"), Some(Notice::InvalidQr));
+        // The user's own JSON follows the same rules as on the desktop.
+        let own = r#"{"outbounds":[{"type":"direct"}]}"#;
+        assert!(matches!(
+            parse(content(Kind::Config, None, own)),
+            Ok(Parsed::Ready(_))
+        ));
+        let tun = r#"{"inbounds":[{"type":"tun"}],"outbounds":[{"type":"direct"}]}"#;
+        assert_eq!(failed(Kind::Config, tun), Some(Notice::CustomRejected));
     }
 
     // Called from the crate's only Slint test.

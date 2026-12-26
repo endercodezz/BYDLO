@@ -255,7 +255,6 @@ impl Import {
             Err(import::Error::UnsupportedOptions) => Err(Notice::UnsupportedOptions),
             Err(import::Error::OpenVpn) => Err(Notice::OpenvpnRejected),
             Err(import::Error::Custom(_)) => Err(Notice::CustomRejected),
-            Err(import::Error::CustomDesktop) => Err(Notice::CustomDesktop),
         }
     }
 

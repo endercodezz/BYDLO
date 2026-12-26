@@ -114,11 +114,16 @@ fn plan(
         }
         return wireguard(profile);
     }
-    // Desktop only (ADR-0017). Such a profile can still arrive in a transfer file.
-    if matches!(protocol, Protocol::Custom { .. }) {
-        return Err(generate::Error::Protocol.into());
-    }
-    let proxy = options.proxy && !protocol.requires_device_mode();
+    // The user's own JSON names its engine and never gets the VPN interface (ADR-0017).
+    let own = match protocol {
+        Protocol::Custom { engine } => Some(*engine),
+        _ => None,
+    };
+    let proxy = own.is_some() || (options.proxy && !protocol.requires_device_mode());
+    let dns = match routing {
+        Routing::Custom(rules) => rules.dns,
+        _ => None,
+    };
     let mode = if proxy {
         let port = crate::storage::local_proxy(options.proxy_port, true).port();
         Mode::Proxy(NonZeroU16::new(port).ok_or(engines::Error::PortUnavailable)?)
@@ -143,13 +148,13 @@ fn plan(
             ),
             (Engine::Xray, LibraryKind::Xray, options.disable_xray),
         ] {
-            if disabled {
+            if disabled || own.is_some_and(|own| own != engine) {
                 continue;
             }
             match generate::generate(engine, profile, mode, routing) {
                 Ok(input) => {
                     let config = match engine {
-                        _ if proxy => input,
+                        _ if proxy => generate::android_proxy(engine, input, dns)?,
                         Engine::SingBox => generate::android_tun(input.expose())?,
                         Engine::Xray => generate::android_xray(input.expose())?,
                     };
@@ -165,11 +170,8 @@ fn plan(
         kind,
         config,
         interface: (!proxy).then(|| {
-            generate::android_vpn(match routing {
-                // An OpenVPN profile keeps its own DNS servers.
-                Routing::Custom(rules) if *protocol != Protocol::OpenVpn => rules.dns,
-                _ => None,
-            })
+            // An OpenVPN profile keeps its own DNS servers.
+            generate::android_vpn(dns.filter(|_| *protocol != Protocol::OpenVpn))
         }),
     })
 }
@@ -963,6 +965,8 @@ mod tests {
             assert!(proxy.interface.is_none());
             assert!(proxy.config.expose().contains("2080"));
             assert!(proxy.config.expose().contains("bank.example"));
+            // Xray resolves names with the system.
+            assert_eq!(proxy.config.expose().contains("9.9.9.9"), !xray);
         }
     }
 
@@ -998,6 +1002,43 @@ mod tests {
             tunnel.prepare(&profile, Routing::All, &options, false),
             Err(Error::Engine(engines::Error::Unsupported))
         );
+    }
+
+    #[test]
+    fn own_json_is_always_a_local_proxy_of_its_engine() {
+        let sing = r#"{"outbounds":[{"type":"direct","tag":"own"}]}"#;
+        let xray = r#"{"outbounds":[{"protocol":"freedom","tag":"own"}]}"#;
+        for (engine, text, kind) in [
+            (Engine::SingBox, sing, LibraryKind::SingBox),
+            (Engine::Xray, xray, LibraryKind::Xray),
+        ] {
+            let tunnel = tunnel("");
+            let profile = bydlo_core::custom::profile(engine, text, None).unwrap();
+            // Whole device mode is the default.
+            let mut options = AndroidOptions::default();
+            let plan = plan(&profile, Routing::EXCEPT_RUSSIAN, &options).unwrap();
+            assert!(plan.interface.is_none());
+            let config = plan.config.expose();
+            assert!(config.contains("127.0.0.1") && config.contains("1080"));
+            assert!(config.contains("own") && !config.contains("xn--p1ai"));
+            assert!(
+                !tunnel
+                    .prepare(&profile, Routing::All, &options, false)
+                    .unwrap()
+            );
+            assert_eq!(tunnel.begin(), None);
+            assert!(tunnel.run(None));
+            assert_eq!(LIBRARY.with(|lib| lib.kind.load(SeqCst)), kind as i32);
+            tunnel.end(None);
+            match engine {
+                Engine::SingBox => options.disable_sing_box = true,
+                Engine::Xray => options.disable_xray = true,
+            }
+            assert_eq!(
+                tunnel.prepare(&profile, Routing::All, &options, false),
+                Err(Error::Engine(engines::Error::Unsupported))
+            );
+        }
     }
 
     #[test]

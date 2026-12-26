@@ -1448,10 +1448,6 @@ msgid "This JSON is refused. BYDLO does not allow files, remote lists, TUN, an A
 msgstr "JSON отклонён. BYDLO не допускает файлы, удалённые списки, TUN, API и порты, открытые в сеть."
 
 msgctxt "Desktop"
-msgid "Your own JSON works only in the desktop app."
-msgstr "Свой JSON работает только в приложении для компьютера."
-
-msgctxt "Desktop"
 msgid "Mode: proxy (your own JSON never runs as whole device)"
 msgstr "Режим: прокси (свой JSON не запускается для всего устройства)"
 
@@ -1590,10 +1586,6 @@ msgstr "Работает, только пока открыто окно BYDLO."
 msgctxt "Desktop"
 msgid "The proxy keeps running after you close the window. Stop it here or in the notification."
 msgstr "Прокси продолжит работать после закрытия окна. Остановить его можно здесь или в уведомлении."
-
-msgctxt "Desktop"
-msgid "Android will skip {} desktop JSON profiles. Import the remaining items?"
-msgstr "Android пропустит профили JSON для ПК ({}). Импортировать остальные данные?"
 
 msgctxt "Desktop"
 msgid "The server refused the user name or password."
