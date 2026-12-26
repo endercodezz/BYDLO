@@ -259,6 +259,8 @@ fn directive(args: &[&str], line: usize) -> Result<Option<String>, Error> {
         // VPN services still write these. OpenVPN 2.7 ignores the first two, the third changes
         // nothing for a client with a remote, and the last one is a buffer reserve for TAP.
         ("fast-io" | "tun-ipv6" | "ping-timer-rem", []) => return Ok(None),
+        // Windows only: a refresh of the DNS cache and the way to add routes. The default way works.
+        ("register-dns", []) | ("route-method", ["adaptive" | "ipapi" | "exe"]) => return Ok(None),
         ("tun-mtu-extra", [n]) if number(n, 65_535) => return Ok(None),
         (
             "persist-key"
