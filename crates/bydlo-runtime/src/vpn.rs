@@ -1006,8 +1006,8 @@ mod tests {
 
     #[test]
     fn own_json_is_always_a_local_proxy_of_its_engine() {
-        let sing = r#"{"outbounds":[{"type":"direct","tag":"own"}]}"#;
-        let xray = r#"{"outbounds":[{"protocol":"freedom","tag":"own"}]}"#;
+        let sing = r#"{"outbounds":[{"type":"direct","tag":"own.example.org"}]}"#;
+        let xray = r#"{"outbounds":[{"protocol":"freedom","tag":"own.example.org"}]}"#;
         for (engine, text, kind) in [
             (Engine::SingBox, sing, LibraryKind::SingBox),
             (Engine::Xray, xray, LibraryKind::Xray),
