@@ -391,7 +391,6 @@ Helper принимает только безопасное подмножест
 | [#977](https://github.com/endercodezz/BYDLO/issues/977) | Обход DPI на macOS: zapret2 её не поддерживает, предпочтителен `tpws` через helper. Только TCP |
 | [#978](https://github.com/endercodezz/BYDLO/issues/978) | Обход DPI на Android: `nfqws2` требует root, поэтому ByeDPI библиотекой через `VpnService` |
 | [#979](https://github.com/endercodezz/BYDLO/issues/979) | Сборки для Windows ARM64 и Linux ARM64 |
-| [#981](https://github.com/endercodezz/BYDLO/issues/981) | Системный прокси с Xray |
 | [#982](https://github.com/endercodezz/BYDLO/issues/982) | TalkBack после обновления Slint. Если релиз Slint задержится, мейнтейнер решит, ждать ли его |
 | [#983](https://github.com/endercodezz/BYDLO/issues/983) | Свои JSON на Android в режиме «Прокси» |
 
@@ -478,7 +477,7 @@ sing-box, Xray и amneziawg-go написаны на Go, а несколько �
 - Вместо входов документа BYDLO ставит свой на `127.0.0.1` с портом из настроек. Раздел `log` тоже заменяется.
 - Весь текст хранится как секрет. Ссылки и QR нет, в `.bydlo` документ переносится целиком.
 - Пресет, исключения и DNS из настроек не применяются. Счётчики и проверка задержки недоступны.
-- Системный прокси работает с JSON sing-box, с Xray — после [#981](https://github.com/endercodezz/BYDLO/issues/981).
+- Системный прокси работает с обоими движками.
 
 Проверка не доказывает, что серверы в документе надёжны.
 

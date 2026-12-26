@@ -755,6 +755,40 @@ async fn through_proxy(proxy: u16, target: u16) -> Result<(), String> {
         .map_err(|_| "timeout".to_string())?
 }
 
+/// HTTP CONNECT through the same port: the system proxy speaks HTTP, not SOCKS.
+async fn through_http_proxy(proxy: u16, target: u16) -> Result<(), String> {
+    let exchange = async {
+        let io = |e: std::io::Error| e.to_string();
+        let mut s = TcpStream::connect((Ipv4Addr::LOCALHOST, proxy))
+            .await
+            .map_err(io)?;
+        let host = format!("localhost:{target}");
+        let request = format!("CONNECT {host} HTTP/1.1\r\nHost: {host}\r\n\r\n");
+        s.write_all(request.as_bytes()).await.map_err(io)?;
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            if head.len() > 4096 {
+                return Err("http reply is too long".into());
+            }
+            head.push(s.read_u8().await.map_err(io)?);
+        }
+        let head = String::from_utf8_lossy(&head);
+        if head.split(' ').nth(1) != Some("200") {
+            return Err(format!("http reply {:?}", head.lines().next()));
+        }
+        s.write_all(PAYLOAD).await.map_err(io)?;
+        let mut back = vec![0; PAYLOAD.len()];
+        s.read_exact(&mut back).await.map_err(io)?;
+        if back != PAYLOAD {
+            return Err("http echo mismatch".into());
+        }
+        Ok(())
+    };
+    timeout(Duration::from_secs(15), exchange)
+        .await
+        .map_err(|_| "http timeout".to_string())?
+}
+
 /// The test server. Its log goes to a file: readiness probes and the control request
 /// make it log aborted connections, which is only noise unless the case fails.
 struct Server {
@@ -853,7 +887,10 @@ async fn run_case(
         .await
         .map_err(|e| format!("client start: {e}"))?;
 
-    let result = through_proxy(proxy, target).await;
+    let mut result = through_proxy(proxy, target).await;
+    if result.is_ok() {
+        result = through_http_proxy(proxy, target).await;
+    }
     if result.is_err() {
         server.print_log();
         if case.tls && matches!(case.client, Kind::Xray) {

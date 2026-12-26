@@ -274,20 +274,17 @@ impl Options {
         if let Protocol::Custom { engine } = protocol {
             return Self {
                 tun: false,
-                system_proxy: system_proxy_available
-                    && prefs.system_proxy
-                    && *engine == Kind::SingBox,
+                system_proxy: system_proxy_available && prefs.system_proxy,
                 engine: Some(*engine),
             };
         }
         let tun = protocol.requires_device_mode() || (prefs.device_mode && DEVICE_MODE);
-        let system_proxy = !tun && system_proxy_available && prefs.system_proxy;
         // Only sing-box can tell programs apart.
         let by_program = tun && !protocol.requires_device_mode() && !prefs.network.apps.is_empty();
         Self {
             tun,
-            system_proxy,
-            engine: (system_proxy || by_program).then_some(Kind::SingBox),
+            system_proxy: !tun && system_proxy_available && prefs.system_proxy,
+            engine: by_program.then_some(Kind::SingBox),
         }
     }
 }
@@ -430,14 +427,14 @@ mod tests {
             system_proxy,
             ..Settings::default()
         };
-        // Proxy mode keeps the local proxy and the optional system proxy (sing-box only).
+        // Proxy mode keeps the local proxy and the optional system proxy, with either engine.
         let proxy = Options::new(&Protocol::Vless, &prefs(false, true), true);
         assert_eq!(
             proxy,
             Options {
                 tun: false,
                 system_proxy: true,
-                engine: Some(Kind::SingBox)
+                engine: None
             }
         );
         assert_eq!(
@@ -457,7 +454,7 @@ mod tests {
                 Options::new(&Protocol::Custom { engine }, &prefs(true, true), true),
                 Options {
                     tun: false,
-                    system_proxy: engine == Kind::SingBox,
+                    system_proxy: true,
                     engine: Some(engine),
                 }
             );

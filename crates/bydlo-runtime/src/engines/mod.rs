@@ -450,7 +450,7 @@ pub fn session(policy: SafetyPolicy) -> impl Engine {
     session_with_options(policy, false, Default::default(), watch::channel(true).1).0
 }
 
-/// System proxy requires the mixed HTTP/SOCKS listener on Windows and Linux.
+/// The system proxy needs the mixed HTTP/SOCKS listener, which both engines have.
 pub(crate) fn session_with_options(
     policy: SafetyPolicy,
     system_proxy: bool,

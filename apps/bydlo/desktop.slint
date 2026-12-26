@@ -1680,7 +1680,7 @@ export component Desktop inherits Window {
                         color: root.muted; wrap: word-wrap; font-size: 12px;
                     }
                     if root.system-proxy-available : SwitchRow {
-                        label: @tr("System proxy (sing-box)");
+                        label: @tr("System proxy");
                         ink: root.ink; accent: root.accent-color; checked <=> root.system-proxy; enabled: root.phase == Phase.idle && !(root.device-mode && root.device-mode-available);
                     }
                     if root.system-proxy-needs-helper : Text {

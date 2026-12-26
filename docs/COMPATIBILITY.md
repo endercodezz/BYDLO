@@ -18,7 +18,7 @@
 |---|---|---|---|---|
 | VLESS, VMess, Trojan, Shadowsocks, Hysteria 2, TUIC — режим «Прокси» (sing-box, Xray ¹¹) | ✅ | ✅ | ✅ | 🧩 локальный прокси ¹³ |
 | WireGuard (`.conf` и `wireguard://`) — «Всё устройство» | 🧩 через AmneziaWG ⁴ | 🧩 через AmneziaWG ⁴ | 🧩 через AmneziaWG, Apple Silicon ² | 🧩 через AmneziaWG ¹³ |
-| Системный прокси | 🧩 только sing-box | 🧩 только sing-box, GNOME и KDE | 🧩 только sing-box, через helper ² | ❌ ¹ |
+| Системный прокси | 🧩 | 🧩 GNOME и KDE | 🧩 через helper ² | ❌ ¹ |
 | Режим «Всё устройство» (TUN) с sing-box | 🧩 | ✅ | 🧩 ² | 🧩 `VpnService` ¹³ |
 | Режим «Всё устройство» (TUN) с Xray | 🧩 ³ | ✅ | 🧩 ² | 🧩 `VpnService` ¹³ |
 | AmneziaWG | 🧩 UAPI через helper ⁴ | 🧩 UAPI через helper ⁴ | 🧩 UAPI через helper, Apple Silicon ² | 🧩 через `VpnService` ¹³ |

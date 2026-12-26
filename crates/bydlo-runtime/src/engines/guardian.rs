@@ -57,7 +57,7 @@ impl Runner for Guardian {
         let Mode::Proxy(port) = plan.mode else {
             return Err(Error::HelperRequired);
         };
-        if self.system_proxy && (!SYSTEM_PROXY || plan.component.engine() != Kind::SingBox) {
+        if self.system_proxy && !SYSTEM_PROXY {
             return Err(Error::Proxy);
         }
         let config = plan.config.expose().as_bytes();
@@ -172,7 +172,7 @@ fn read_plan(args: &[OsString], mut input: impl Read) -> Result<(Plan, bool), Er
     }
     let mut proxy = [0];
     input.read_exact(&mut proxy).map_err(|_| Error::Process)?;
-    if proxy[0] > 1 || (proxy[0] == 1 && (!SYSTEM_PROXY || kind != Kind::SingBox)) {
+    if proxy[0] > 1 || (proxy[0] == 1 && !SYSTEM_PROXY) {
         return Err(Error::Proxy);
     }
     let mut bytes = vec![0; size];
