@@ -3,7 +3,7 @@
 Основные функции из [состава версии](ARCHITECTURE.md#adr-0006-состав-090) реализованы. Осталось:
 
 1. **Недостающие функции отдельных платформ** ([ADR-0018](ARCHITECTURE.md#adr-0015-adr-0018-одинаковые-функции-на-всех-платформах)):
-   обход DPI на macOS и Android, сборки для ARM64, TalkBack и свои JSON на Android. Задачи —
+   обход DPI на macOS и Android, TalkBack и свои JSON на Android. Задачи —
    в [milestone 0.9.0](https://github.com/endercodezz/BYDLO/milestone/10).
 2. **Ручная проверка:** пройти [чек-лист](TESTING.md#ручной-чек-лист-релиза) для всего, что отмечено 🧩
    в [матрице совместимости](COMPATIBILITY.md).

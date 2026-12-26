@@ -17,7 +17,8 @@
   #define Arch "x64"
 #endif
 #if Arch == "x64"
-  #define ArchAllowed "x64compatible"
+  ; Not "x64compatible": the drivers of this build do not load on ARM64, which has its own installer.
+  #define ArchAllowed "x64os"
   #define ArchName "x86_64"
 #elif Arch == "arm64"
   #define ArchAllowed "arm64"

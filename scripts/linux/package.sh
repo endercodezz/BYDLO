@@ -196,6 +196,7 @@ build_appimage() {
 
 build_deb
 build_rpm
-build_arch
+# Arch Linux and the image of makepkg exist only for x86_64.
+if [[ $arch == x86_64 ]]; then build_arch; fi
 build_appimage
 ls -l "$output/$name".*

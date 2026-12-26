@@ -55,14 +55,16 @@ these files, plus archives for manual extraction on desktop.
 
 | System | File |
 |---|---|
-| Windows x64 | `bydlo-<version>-windows-x86_64-setup.exe` |
-| Debian 13, Ubuntu 24.04 and later | `bydlo-<version>-linux-x86_64.deb` |
-| Fedora, openSUSE | `bydlo-<version>-linux-x86_64.rpm` |
+| Windows | `bydlo-<version>-windows-<arch>-setup.exe` |
+| Debian 13, Ubuntu 24.04 and later | `bydlo-<version>-linux-<arch>.deb` |
+| Fedora, openSUSE | `bydlo-<version>-linux-<arch>.rpm` |
 | Arch Linux | `bydlo-<version>-linux-x86_64.pkg.tar.zst` |
-| Other Linux distributions | `bydlo-<version>-linux-x86_64.AppImage` |
+| Other Linux distributions | `bydlo-<version>-linux-<arch>.AppImage` |
 | NixOS | `nix run github:endercodezz/BYDLO` · [module](docs/NIXOS.md) (in Russian) |
 | macOS, Apple Silicon | `bydlo-<version>-macos-aarch64.zip` with the `.pkg` and a guide |
 | Android 8.0 and later, arm64 | `bydlo-<version>-android-arm64-v8a.apk` |
+
+`<arch>` is `x86_64` for Intel and AMD processors or `aarch64` for ARM64. Zapret is not available on Windows ARM64.
 
 On a computer, Whole device mode, WireGuard, AmneziaWG, OpenVPN and Zapret require the BYDLO Helper service, and so does
 the system proxy on macOS. The Windows and macOS installers set it up, Linux packages need
