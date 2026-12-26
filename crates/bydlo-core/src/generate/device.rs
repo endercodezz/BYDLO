@@ -544,13 +544,14 @@ fn bind_xray(doc: &mut Value, link: &str, uplink: &str, dns: Ipv4Addr) -> Result
 }
 
 /// Darwin engines allocate the requested utun unit and configure its addresses.
-/// Bind outbound sockets to the original interface before installing split defaults.
+/// Bind outbound sockets to the original interface before installing split defaults. It may be
+/// the utun of another VPN that carries the default route, but never our own `link`.
 pub fn mac_tun(engine: Engine, input: &str, link: &str, uplink: &str) -> Result<Secret<String>> {
     if !link
         .strip_prefix("utun")
         .is_some_and(|s| s.parse::<u16>().is_ok())
         || !valid_interface(uplink)
-        || uplink.starts_with("utun")
+        || uplink == link
     {
         return Err(Error::Option);
     }
@@ -970,6 +971,10 @@ mod tests {
                     let mac = mac_tun(engine, original.expose(), "utun12", "en0").unwrap();
                     assert!(mac.expose().contains("utun12") && mac.expose().contains("en0"));
                     assert!(mac_tun(engine, original.expose(), "en1", "en0").is_err());
+                    // Another VPN owns the default route. The own interface is never the uplink.
+                    let nested = mac_tun(engine, original.expose(), "utun12", "utun4").unwrap();
+                    assert!(nested.expose().contains("utun4"));
+                    assert!(mac_tun(engine, original.expose(), "utun12", "utun12").is_err());
                     let checked = linux_tun(engine, original.expose(), "bydlo0000002a", 0x6279)
                         .unwrap_or_else(|e| panic!("{engine:?} {link}: {e}"));
                     let doc: Value = serde_json::from_str(checked.expose()).unwrap();
