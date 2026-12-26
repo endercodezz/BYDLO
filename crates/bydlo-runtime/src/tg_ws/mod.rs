@@ -58,6 +58,21 @@ const DEADLINE: Duration = Duration::from_secs(10);
 const MAX_CLIENTS: usize = 128;
 /// Pause after a failed `accept` so a persistent error (e.g. no free descriptors) cannot spin.
 const ACCEPT_RETRY: Duration = Duration::from_millis(100);
+/// How often the CF domain list is loaded, and the first pause after a failure.
+const DOMAINS_REFRESH: Duration = Duration::from_secs(3600);
+const DOMAINS_RETRY: Duration = Duration::from_secs(60);
+
+/// The pause before the next request. The network may be a few seconds late after a login, so
+/// a failure does not wait for the usual hour. `retry` is the pause of the next failure.
+fn domains_pause(loaded: bool, retry: &mut Duration) -> Duration {
+    if loaded {
+        *retry = DOMAINS_RETRY;
+        return DOMAINS_REFRESH;
+    }
+    let pause = *retry;
+    *retry = (pause * 2).min(DOMAINS_REFRESH);
+    pause
+}
 
 /// Session failures never carry client bytes, keys, URLs or peer error strings.
 #[derive(Debug, thiserror::Error)]
@@ -288,25 +303,32 @@ impl TgWsProxy {
             on_event(Event::Failed(Error::Domains));
         }
         let mut refreshes = JoinSet::new();
-        let mut timer = tokio::time::interval(Duration::from_secs(3600));
-        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let timer = tokio::time::sleep(Duration::ZERO);
+        tokio::pin!(timer);
+        let mut retry = DOMAINS_RETRY;
         let mut accept_failures = 0;
         let result = loop {
             tokio::select! {
                 biased;
                 _ = &mut shutdown => break Ok(()),
-                _ = timer.tick(), if refresh.is_some() && refreshes.is_empty() => {
+                // Armed again when the request ends.
+                () = &mut timer, if refresh.is_some() && refreshes.is_empty() => {
                     if let Some(source) = refresh.clone() {
                         refreshes.spawn(config::refresh(source));
                     }
                 }
-                Some(done) = refreshes.join_next(), if !refreshes.is_empty() => match done {
-                    Ok(Ok(names)) => {
+                Some(done) = refreshes.join_next(), if !refreshes.is_empty() => {
+                    let loaded = if let Ok(Ok(names)) = done {
                         router.update_domains(names).await;
                         on_event(Event::Domains);
-                    }
-                    _ => on_event(Event::Failed(Error::Domains)),
-                },
+                        true
+                    } else {
+                        on_event(Event::Failed(Error::Domains));
+                        false
+                    };
+                    let pause = domains_pause(loaded, &mut retry);
+                    timer.as_mut().reset(tokio::time::Instant::now() + pause);
+                }
                 Some(done) = tasks.join_next(), if !tasks.is_empty() => {
                     if done.is_err() {
                         on_event(Event::Failed(Error::Socket));

@@ -569,3 +569,15 @@ async fn domain_refresh_goes_through_the_network_journal() -> Result<()> {
     ));
     Ok(())
 }
+
+#[test]
+fn a_failed_domain_list_is_retried_soon_and_then_less_often() {
+    let mut retry = DOMAINS_RETRY;
+    let mut minutes = |loaded| domains_pause(loaded, &mut retry).as_secs() / 60;
+    assert_eq!(
+        [(); 8].map(|()| minutes(false)),
+        [1, 2, 4, 8, 16, 32, 60, 60]
+    );
+    assert_eq!(minutes(true), 60);
+    assert_eq!(minutes(false), 1);
+}
