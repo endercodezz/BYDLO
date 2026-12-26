@@ -109,7 +109,7 @@ HTTP-прокси передаёт только TCP, сервер SOCKS може
 - Параметры AmneziaWG: числа `Jc`, `Jmin`, `Jmax`, `S1`–`S4`; `H1`–`H4` — число или диапазон `a-b`; `I1`–`I5` — теги
   `<b 0x…>`, `<r N>`, `<rc N>`, `<rd N>`, `<t>`, всего до 4096 байт на пакет. Пустые `I1`–`I5` не учитываются.
 - Формат ссылки: `wireguard://ключ@хост:порт?address=адрес/префикс&publickey=ключ`. Можно добавить `dns`, `presharedkey`,
-  `keepalive`, `mtu` и `allowedips`. Пустой или нулевой `reserved` не учитывается, другой отклоняется. Без `allowedips` в туннель идёт весь IPv4 и IPv6. Спецсимволы в ключах кодируйте как `%XX`.
+  `keepalive`, `mtu` и `allowedips`. Название пишется после `#`. Пустой или нулевой `reserved` не учитывается, другой отклоняется. Без `allowedips` в туннель идёт весь IPv4 и IPv6. Спецсимволы в ключах кодируйте как `%XX`.
 
 На компьютере имя сервера из `Endpoint` определяется через системный DNS при подключении, а не при импорте. На Android
 нужен IP-адрес.
@@ -120,8 +120,8 @@ HTTP-прокси передаёт только TCP, сервер SOCKS може
 в блоках `ca`, `cert`, `key`, `tls-auth`, `tls-crypt`, `tls-crypt-v2`. Внешние файлы, плагины, скрипты, `management` и вложенные
 конфигурации запрещены. Сами сертификаты при импорте не проверяются.
 
-Строки `ignore-unknown-option`, `fast-io`, `tun-ipv6`, `ping-timer-rem` и `tun-mtu-extra` пропускаются: на соединение
-они не влияют. `setenv opt …` проверяется как обычная директива, `setenv FORWARD_COMPATIBLE` и `setenv CLIENT_CERT`
+Строки `ignore-unknown-option`, `fast-io`, `tun-ipv6`, `ping-timer-rem`, `tun-mtu-extra`, `register-dns` и `route-method`
+пропускаются: на соединение они не влияют. `setenv opt …` проверяется как обычная директива, `setenv FORWARD_COMPATIBLE` и `setenv CLIENT_CERT`
 пропускаются, другие `setenv` отклоняются. Кириллица и другие символы вне ASCII допустимы только в комментариях.
 
 ## Свой JSON

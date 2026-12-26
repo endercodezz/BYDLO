@@ -53,6 +53,12 @@ pub fn parse_text(text: &str, name: Option<String>) -> Result<Parsed, Error> {
             .split_once("://")
             .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("wireguard"))
     {
+        // The name in the link describes the server better than the name of its file.
+        let name = trimmed
+            .split_once('#')
+            .map(|(_, name)| bydlo_core::import::label(name))
+            .filter(|label| !label.trim().is_empty())
+            .or(name);
         return wireguard_link(trimmed)
             .and_then(|wg| device_profile(wg, name))
             .map(Parsed::Ready)
