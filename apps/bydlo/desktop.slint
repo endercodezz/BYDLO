@@ -1229,7 +1229,7 @@ export component Desktop inherits Window {
                         }
                         // Reserved in every phase so nothing above it moves.
                         if root.wide : Text {
-                            text: root.mock ? @tr("Simulation · No traffic") : root.android && root.device-active ? "" : @tr("SOCKS · {}", root.local-proxy);
+                            text: root.mock ? @tr("Simulation · No traffic") : root.device-active ? "" : @tr("SOCKS · {}", root.local-proxy);
                             color: root.muted; font-size: 13px; height: 28px; vertical-alignment: center;
                             opacity: root.phase != Phase.idle ? 1 : 0;
                             animate opacity { duration: 180ms * Metrics.motion-scale; }
@@ -1246,7 +1246,7 @@ export component Desktop inherits Window {
                                 }
                             }
                             Text {
-                                text: root.mock ? @tr("Simulation · No traffic") : root.android && root.device-active ? "" : @tr("SOCKS · {}", root.local-proxy);
+                                text: root.mock ? @tr("Simulation · No traffic") : root.device-active ? "" : @tr("SOCKS · {}", root.local-proxy);
                                 color: root.muted; font-size: 13px; vertical-alignment: center;
                                 opacity: root.waiting && root.phase != Phase.idle ? 1 : 0;
                             }

@@ -1161,3 +1161,70 @@ fn mock_desktop_session() {
     drop(ui);
     assert!(weak.upgrade().is_none());
 }
+
+/// #1068: the SOCKS address is shown only for a local proxy session, never for the whole device.
+#[test]
+fn whole_device_hides_the_socks_address() {
+    use i_slint_backend_testing::{ElementQuery, TestingBackend, TestingBackendOptions};
+    slint::platform::set_platform(Box::new(TestingBackend::new(TestingBackendOptions {
+        mock_time: true,
+        threading: false,
+        renderer_name: Some("software".into()),
+    })))
+    .unwrap();
+    let runtime = Runtime::new().unwrap();
+    let _guard = runtime.enter();
+    let ui = Desktop::new().unwrap();
+    ui.set_profiles(
+        Rc::new(slint::VecModel::from(vec![ProfileRow {
+            name: "P".into(),
+            protocol: "VLESS".into(),
+        }]))
+        .into(),
+    );
+    ui.set_selected(0);
+    ui.set_local_proxy("127.0.0.1:1080".into());
+    ui.set_device_mode_available(true);
+    // Texts of the address line; profile rows mention SOCKS only as a protocol name.
+    let address_lines = |ui: &Desktop| -> Vec<String> {
+        ElementQuery::from_root(ui)
+            .match_predicate(|e| {
+                e.accessible_label()
+                    .is_some_and(|label| label.starts_with("SOCKS · "))
+            })
+            .find_all()
+            .iter()
+            .filter_map(|e| e.accessible_label().map(|label| label.to_string()))
+            .collect()
+    };
+    // Narrow (footer) and wide (line above the footer) layouts.
+    for (width, height) in [(380., 580.), (820., 580.)] {
+        ui.window()
+            .set_size(slint::LogicalSize::new(width, height));
+        for (device_mode, phase) in [
+            (false, Phase::Idle),
+            (false, Phase::Connecting),
+            (false, Phase::Connected),
+            (true, Phase::Idle),
+            (true, Phase::Connecting),
+            (true, Phase::Connected),
+        ] {
+            ui.set_device_mode(device_mode);
+            ui.set_phase(phase);
+            slint::platform::update_timers_and_animations();
+            let lines = address_lines(&ui);
+            if device_mode {
+                assert!(
+                    lines.is_empty(),
+                    "whole device at {width}x{height} shows {lines:?}"
+                );
+            } else {
+                assert_eq!(
+                    lines,
+                    ["SOCKS · 127.0.0.1:1080"],
+                    "proxy at {width}x{height}"
+                );
+            }
+        }
+    }
+}
