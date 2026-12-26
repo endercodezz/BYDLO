@@ -18,8 +18,8 @@ pub mod engines;
 mod jni_keystore;
 #[cfg(target_os = "android")]
 pub use jni_keystore::{
-    OsKeyring, init, missing_packages, notify_lost, request_vpn, service_storage, start_proxy,
-    vpn_settings,
+    OsKeyring, init, missing_packages, request_local_proxy, request_vpn, service_storage,
+    start_proxy, vpn_settings,
 };
 #[cfg(target_os = "android")]
 pub(crate) use jni_keystore::{call, files_directory};

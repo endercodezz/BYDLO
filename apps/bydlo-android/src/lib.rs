@@ -21,11 +21,6 @@ mod generated {
 }
 use generated::{Desktop, Metrics, Notice, Phase, ProfileRow};
 
-// Only UI polling depends on visibility. Services and pending settings writes
-// must keep their own lifecycle.
-#[cfg(target_os = "android")]
-static VISIBLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 #[cfg(target_os = "android")]
 #[allow(unsafe_code, non_snake_case)]
 #[unsafe(no_mangle)]
@@ -34,7 +29,7 @@ extern "system" fn Java_org_bydlo_preview_Native_windowVisible<'l>(
     _this: jni::objects::JObject<'l>,
     visible: jni::sys::jboolean,
 ) {
-    VISIBLE.store(visible, std::sync::atomic::Ordering::Relaxed);
+    polls::set_visible(visible);
 }
 
 /// Set while Android replaces the window, see `Native.kt`.
@@ -51,18 +46,8 @@ extern "system" fn Java_org_bydlo_preview_Native_windowReplaced<'l>(
     REPLACED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn window_visible() -> bool {
-    #[cfg(target_os = "android")]
-    {
-        VISIBLE.load(std::sync::atomic::Ordering::Relaxed)
-    }
-    #[cfg(not(target_os = "android"))]
-    {
-        true
-    }
-}
-
 mod import;
+mod polls;
 #[cfg(target_os = "android")]
 mod proxy;
 mod settings;
@@ -94,7 +79,7 @@ fn storage(
     documents: std::rc::Rc<dyn transfer::Documents>,
 ) -> Option<(
     std::rc::Rc<RefCell<bydlo_runtime::profiles::Profiles>>,
-    [slint::Timer; 2],
+    [polls::Polling; 2],
 )> {
     use bydlo_runtime::profiles::Profiles;
     let ready = ui.get_storage_state() == generated::StorageState::Ready;
@@ -136,16 +121,18 @@ fn storage(
     subscriptions.bind(ui);
     let mut refresh = subscriptions.scheduled();
     let weak = ui.as_weak();
-    let schedule = slint::Timer::default();
-    schedule.start(
-        slint::TimerMode::Repeated,
-        std::time::Duration::from_secs(1),
-        move || {
-            if let Some(ui) = weak.upgrade() {
-                refresh(&ui);
-            }
-        },
-    );
+    let schedule = polls::start(std::time::Duration::from_secs(1), move |_| {
+        let Some(ui) = weak.upgrade() else {
+            return polls::Hidden::Stop;
+        };
+        refresh(&ui);
+        // The schedule counts minutes at least.
+        if ui.get_auto_update() {
+            polls::Hidden::Rarely
+        } else {
+            polls::Hidden::Stop
+        }
+    });
     let measured = profiles.clone();
     ui.bind_latency(SafetyPolicy::from_process(), log, move || {
         measured.borrow().clone()
@@ -246,21 +233,17 @@ fn android_main(app: slint::android::AndroidApp) {
         });
         let mut refresh = updates::bind(&ui, client);
         let weak = ui.as_weak();
-        let journal = slint::Timer::default();
-        journal.start(
-            slint::TimerMode::Repeated,
-            std::time::Duration::from_secs(1),
-            move || {
-                if window_visible()
-                    && let Some(ui) = weak.upgrade()
-                    && ui.get_journal_visible()
-                {
-                    refresh(&ui);
-                }
-            },
-        );
+        let journal = polls::start(std::time::Duration::from_secs(1), move |visible| {
+            if visible
+                && let Some(ui) = weak.upgrade()
+                && ui.get_journal_visible()
+            {
+                refresh(&ui);
+            }
+            polls::Hidden::Stop
+        });
         let _ = ui.run();
-        journal.stop();
+        drop(journal);
         // The next window follows the connections of this one.
         if !REPLACED.load(std::sync::atomic::Ordering::Relaxed) {
             bydlo_runtime::vpn::close_window();
@@ -333,6 +316,12 @@ mod tests {
                 .dispatch_event(WindowEvent::PointerReleased { position, button });
             assert_eq!(ui.get_page(), page);
             assert_eq!(ui.get_phase(), Phase::Connected);
+            // "Back" returns to the first page and leaves the connection alone.
+            slint::platform::update_timers_and_animations();
+            let text = slint::SharedString::from(slint::platform::Key::Back);
+            ui.window().dispatch_event(WindowEvent::KeyPressed { text });
+            assert_eq!(ui.get_page(), 0);
+            assert_eq!(ui.get_phase(), Phase::Connected);
         }
         ui.invoke_toggle();
         assert_eq!(ui.get_phase(), Phase::Idle);
@@ -342,6 +331,7 @@ mod tests {
         transfer::tests::bound_sheet_opens_the_picker_and_polls_events();
         import::tests::content_is_imported_or_previewed();
         settings::tests::changes_are_saved_and_restored();
+        polls::tests::a_hidden_window_stops_polling();
     }
 
     fn report_is_copied_exactly_as_shown(ui: &Desktop) {

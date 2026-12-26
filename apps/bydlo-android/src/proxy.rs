@@ -2,6 +2,7 @@
 //! module starts and stops it and follows its state.
 use super::{
     generated::{Desktop, Notice},
+    polls::{self, Hidden, Polling},
     telegram::failure,
 };
 use bydlo_runtime::{
@@ -23,13 +24,13 @@ use std::{
     time::Duration,
 };
 
-/// Returns the timer that follows the proxy; keep it as long as the window.
+/// Returns what follows the proxy, except in Mock Mode; keep it as long as the window.
 pub(crate) fn bind(
     ui: &Desktop,
     policy: SafetyPolicy,
     store: Arc<Store>,
     client: Option<Client<Https>>,
-) -> slint::Timer {
+) -> Option<Polling> {
     ui.bind_telegram_settings(policy, store);
     let weak = ui.as_weak();
     ui.on_copy_link(move || {
@@ -66,40 +67,34 @@ pub(crate) fn bind(
         }
     });
 
-    let timer = slint::Timer::default();
     if ui.get_mock() {
-        return timer;
+        return None;
     }
     let shown = Cell::new(Status::Stopped);
     let weak = ui.as_weak();
-    timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(500),
-        move || {
-            let Some(ui) = weak.upgrade() else { return };
-            if !super::window_visible() {
-                return;
-            }
-            let (status, client_failed, domains_failed) = service::status();
-            if ui.get_tg_client_failed() != client_failed {
-                ui.set_tg_client_failed(client_failed);
-            }
-            if ui.get_tg_domains_failed() != domains_failed {
-                ui.set_tg_domains_failed(domains_failed);
-            }
-            // Saving the settings also makes the tool busy, but only while it is stopped.
-            let again = asked.take();
-            if shown.replace(status) == status && !again {
-                return;
-            }
-            ui.set_tg(matches!(status, Status::Running | Status::Stopping));
-            ui.set_tool_busy(matches!(status, Status::Starting | Status::Stopping));
-            if let Status::Failed(error) = status {
-                ui.set_notice(failure(error));
-            }
-        },
-    );
-    timer
+    Some(polls::start(Duration::from_millis(500), move |visible| {
+        let Some(ui) = weak.upgrade().filter(|_| visible) else {
+            return Hidden::Stop;
+        };
+        let (status, client_failed, domains_failed) = service::status();
+        if ui.get_tg_client_failed() != client_failed {
+            ui.set_tg_client_failed(client_failed);
+        }
+        if ui.get_tg_domains_failed() != domains_failed {
+            ui.set_tg_domains_failed(domains_failed);
+        }
+        // Saving the settings also makes the tool busy, but only while it is stopped.
+        let again = asked.take();
+        if shown.replace(status) == status && !again {
+            return Hidden::Stop;
+        }
+        ui.set_tg(matches!(status, Status::Running | Status::Stopping));
+        ui.set_tool_busy(matches!(status, Status::Starting | Status::Stopping));
+        if let Status::Failed(error) = status {
+            ui.set_notice(failure(error));
+        }
+        Hidden::Stop
+    }))
 }
 
 #[allow(unsafe_code, non_snake_case)]

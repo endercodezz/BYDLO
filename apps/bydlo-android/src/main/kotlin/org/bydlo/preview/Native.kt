@@ -44,6 +44,15 @@ object Native {
 
     external fun end(reason: Int)
 
+    /**
+     * The connection in proxy mode: blocks until it has ended, returns at once if none waits.
+     * Calls LocalProxyService.show. True if a working proxy was lost.
+     */
+    external fun localRun(service: LocalProxyService): Boolean
+
+    /** Does not block. `failed`: Android did not start the service. */
+    external fun localStop(failed: Boolean)
+
     /** TgWsProxy: blocks until the proxy has stopped. Returns at once if no start waits. */
     external fun proxyRun()
 

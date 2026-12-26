@@ -72,6 +72,11 @@
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Local proxy for Telegram that the user starts and stops" />
         </service>
+        <service android:name=".LocalProxyService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local proxy for other apps that the user starts and stops" />
+        </service>
         <provider android:name=".TransferProvider"
             android:authorities="${applicationId}.transfer"
             android:exported="false"

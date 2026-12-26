@@ -192,25 +192,47 @@ class MainActivity : NativeActivity() {
             }
         }.joinToString("\n").toByteArray()
 
-    @Suppress("unused")
-    fun notifyLost(@Suppress("UNUSED_PARAMETER") input: ByteArray): ByteArray {
-        TunnelService.showLost(this)
-        return ByteArray(0)
-    }
-
     // Called from Rust after its safety check. The proxy also works without the notification.
     @Suppress("unused")
     fun startProxy(@Suppress("UNUSED_PARAMETER") input: ByteArray): ByteArray {
+        withNotifications(NOTIFY_PROXY)
+        return ByteArray(0)
+    }
+
+    // The same for the connection in proxy mode.
+    @Suppress("unused")
+    fun startLocalProxy(@Suppress("UNUSED_PARAMETER") input: ByteArray): ByteArray {
+        withNotifications(NOTIFY_LOCAL)
+        return ByteArray(0)
+    }
+
+    private fun withNotifications(request: Int) {
         runOnUiThread {
             if (Build.VERSION.SDK_INT >= 33 &&
                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
             ) {
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY_PROXY)
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), request)
             } else {
-                startProxyService()
+                answered(request)
             }
         }
-        return ByteArray(0)
+    }
+
+    // The services also work without the notification.
+    private fun answered(request: Int) {
+        when (request) {
+            NOTIFY -> prepareVpn()
+            NOTIFY_PROXY -> startProxyService()
+            NOTIFY_LOCAL -> startLocalProxyService()
+        }
+    }
+
+    private fun startLocalProxyService() {
+        try {
+            startForegroundService(Intent(this, LocalProxyService::class.java))
+        } catch (e: RuntimeException) {
+            Native.localStop(true)
+        }
     }
 
     private fun startProxyService() {
@@ -224,23 +246,13 @@ class MainActivity : NativeActivity() {
     // Called from Rust after its safety check. Android asks for the VPN consent once.
     @Suppress("unused")
     fun connectVpn(@Suppress("UNUSED_PARAMETER") input: ByteArray): ByteArray {
-        runOnUiThread {
-            if (Build.VERSION.SDK_INT >= 33 &&
-                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-            ) {
-                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), NOTIFY)
-            } else {
-                prepareVpn()
-            }
-        }
+        withNotifications(NOTIFY)
         return ByteArray(0)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        // The VPN also works without the notification.
-        if (requestCode == NOTIFY) prepareVpn()
-        if (requestCode == NOTIFY_PROXY) startProxyService()
+        answered(requestCode)
     }
 
     private fun prepareVpn() {
@@ -372,6 +384,7 @@ class MainActivity : NativeActivity() {
         const val CONSENT = 3
         const val NOTIFY = 4
         const val NOTIFY_PROXY = 5
+        const val NOTIFY_LOCAL = 6
         // Plus the kind.
         const val OPEN = 10
 

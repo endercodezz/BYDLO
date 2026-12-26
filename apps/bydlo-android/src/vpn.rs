@@ -1,5 +1,8 @@
 //! The connect button outside Mock Mode, and the native methods of `Native.kt`.
-use super::generated::{Desktop, Notice, Phase};
+use super::{
+    generated::{Desktop, Notice, Phase},
+    polls::{self, Hidden, Polling},
+};
 use bydlo_runtime::{
     Routing, engines,
     profiles::Profiles,
@@ -8,7 +11,8 @@ use bydlo_runtime::{
 use jni::{
     EnvUnowned,
     errors::ThrowRuntimeExAndDefault,
-    objects::JObject,
+    jni_sig, jni_str,
+    objects::{JObject, JValue},
     sys::{jboolean, jint, jlong},
 };
 use slint::ComponentHandle;
@@ -25,13 +29,11 @@ fn managed() -> bool {
 }
 
 /// Wire the connect button to the VPN connection of this process. It may already be running
-/// from an earlier window. Returns the timer that follows it; keep it as long as the window.
-pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> slint::Timer {
+/// from an earlier window. Returns what follows it; keep it as long as the window.
+pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> Polling {
     if let Some(index) = vpn::active().and_then(|index| i32::try_from(index).ok()) {
         ui.set_selected(index);
     }
-    ui.set_received("—".into());
-    ui.set_sent("—".into());
     let weak = ui.as_weak();
     ui.on_vpn_settings(move || {
         if !vpn::open_settings()
@@ -107,20 +109,15 @@ pub(crate) fn bind(ui: &Desktop, profiles: Option<Rc<RefCell<Profiles>>>) -> sli
     });
 
     let weak = ui.as_weak();
-    let timer = slint::Timer::default();
-    timer.start(
-        slint::TimerMode::Repeated,
-        Duration::from_millis(250),
-        move || {
-            if !super::window_visible() {
-                packages.forget();
-            } else if let Some(ui) = weak.upgrade() {
-                refresh(&ui);
-                packages.poll(&ui);
-            }
-        },
-    );
-    timer
+    polls::start(Duration::from_millis(250), move |visible| {
+        if !visible {
+            packages.forget();
+        } else if let Some(ui) = weak.upgrade() {
+            refresh(&ui);
+            packages.poll(&ui);
+        }
+        Hidden::Stop
+    })
 }
 
 /// Watches for excluded apps that are not on the device (#942). A typo would silently send
@@ -272,6 +269,39 @@ extern "system" fn Java_org_bydlo_preview_Native_retry<'l>(
     vpn::retry(session)
         .and_then(|delay| jlong::try_from(delay.as_millis()).ok())
         .unwrap_or(-1)
+}
+
+/// Runs the local proxy. True if a working proxy was lost.
+#[allow(unsafe_code, non_snake_case)]
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_bydlo_preview_Native_localRun<'l>(
+    mut env: EnvUnowned<'l>,
+    _this: JObject<'l>,
+    service: JObject<'l>,
+) -> jboolean {
+    env.with_env(|env| -> jni::errors::Result<_> {
+        Ok(vpn::run_proxy(|state| {
+            let state = [JValue::Int(state as jint)];
+            // The proxy also works without the notification.
+            if env
+                .call_method(&service, jni_str!("show"), jni_sig!("(I)V"), &state)
+                .is_err()
+            {
+                env.exception_clear();
+            }
+        }))
+    })
+    .resolve::<ThrowRuntimeExAndDefault>()
+}
+
+#[allow(unsafe_code, non_snake_case)]
+#[unsafe(no_mangle)]
+extern "system" fn Java_org_bydlo_preview_Native_localStop<'l>(
+    _env: EnvUnowned<'l>,
+    _this: JObject<'l>,
+    failed: jboolean,
+) {
+    vpn::stop_proxy(failed);
 }
 
 /// True once for a connection that worked and then failed for good.

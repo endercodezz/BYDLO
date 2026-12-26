@@ -143,9 +143,9 @@ pub fn missing_packages(names: &str) -> Result<Vec<u8>, KeyringUnavailable> {
     call(jni_str!("missingPackages"), names.as_bytes())
 }
 
-/// Tell the user that the local proxy has ended. The text names no server.
-pub fn notify_lost() -> Result<(), KeyringUnavailable> {
-    call(jni_str!("notifyLost"), &[]).map(drop)
+/// Start `LocalProxyService`. A local proxy needs no VPN consent.
+pub fn request_local_proxy() -> Result<(), KeyringUnavailable> {
+    call(jni_str!("startLocalProxy"), &[]).map(drop)
 }
 
 /// Start `ProxyService`. TgWsProxy needs no VPN consent.

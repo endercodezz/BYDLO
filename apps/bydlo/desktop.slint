@@ -146,6 +146,9 @@ export global Metrics {
     in-out property <bool> reduce-motion;
     out property <float> motion-scale: reduce-motion ? 0 : 1;
     out property <length> target: touch ? 48px : 36px;
+    /// Counts taps on touch screens. The window and its dialogs then take the focus: a tapped
+    /// button may disappear, and without a focused element Slint does not deliver "Back".
+    in-out property <int> taps;
 }
 
 // Shared keyboard, pointer and assistive technology activation.
@@ -153,6 +156,8 @@ component Command inherits Rectangle {
     in property <string> label;
     in property <color> ink;
     in property <bool> enabled: true;
+    /// Keeps the focus on a touch screen too: it returns here from the popup.
+    in property <bool> opens-popup;
     out property <bool> hovered: pointer.has-hover && enabled;
     out property <bool> pressed: pointer.pressed && enabled;
     // The ring is for keyboard users only: a click must not change the outline.
@@ -187,11 +192,82 @@ component Command inherits Rectangle {
         mouse-cursor: MouseCursor.pointer;
         clicked => {
             root.pointer-focus = true;
-            focus.focus();
+            if Metrics.touch && !root.opens-popup { Metrics.taps += 1; } else { focus.focus(); }
             root.activate();
         }
     }
     @children
+}
+
+/// The page under the dialogs. "Back" returns to the first page before it closes the window.
+component Shell inherits FocusScope {
+    in property <bool> covered;
+    callback back() -> bool;
+    private property <int> taps: Metrics.taps;
+    focus-on-tab-navigation: false;
+    changed covered => { if !root.covered { root.focus(); } }
+    changed taps => { if !root.covered { root.focus(); } }
+    key-pressed(e) => {
+        if e.text == Key.Back && root.back() {
+            // The focused field may be on the page that has just closed.
+            root.focus();
+            return accept;
+        }
+        reject
+    }
+    VerticalLayout { @children }
+}
+
+/// A dialog over the page. It takes the focus and keeps it until it closes.
+component Modal inherits FocusScope {
+    in property <color> surface;
+    in property <color> line;
+    in property <length> limit;
+    in property <length> gap;
+    /// A running operation: Escape and "Back" wait for its end.
+    in property <bool> busy;
+    /// Changes when the focused button may have been replaced.
+    in property <int> step;
+    /// False while the last dialog closes: the focus then belongs to the page.
+    in property <bool> open;
+    callback cancel();
+    function refocus() { if root.open { start.focus(); } }
+    private property <int> taps: Metrics.taps;
+    x: 0px; y: 0px; width: 100%; height: 100%;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+    forward-focus: start;
+    init => { start.focus(); }
+    changed step => { root.refocus(); }
+    changed busy => { root.refocus(); }
+    changed taps => { root.refocus(); }
+    capture-key-pressed(e) => {
+        if e.text == Key.Escape || e.text == Key.Back {
+            if !root.busy { root.cancel(); }
+            return accept;
+        }
+        // Slint moves the focus after this, so it goes round inside the dialog.
+        if e.text == Key.Backtab || (e.text == Key.Tab && e.modifiers.shift) {
+            if start.has-focus { end.focus(); }
+        } else if e.text == Key.Tab && end.has-focus {
+            start.focus();
+        }
+        reject
+    }
+    Rectangle { background: #000000.with-alpha(0.45); }
+    TouchArea { }
+    start := FocusScope { x: 0px; y: 0px; width: 1px; height: 1px; focus-on-click: false; }
+    Rectangle {
+        width: min(root.width - 32px, root.limit);
+        height: content.preferred-height;
+        background: root.surface;
+        border-color: root.line; border-width: 1px; border-radius: 8px;
+        content := VerticalLayout {
+            padding: 18px; spacing: root.gap;
+            @children
+        }
+    }
+    end := FocusScope { x: 0px; y: 0px; width: 1px; height: 1px; focus-on-click: false; }
 }
 
 component Action inherits Command {
@@ -339,10 +415,12 @@ component SessionSummary inherits HorizontalLayout {
     in property <string> elapsed;
     in property <string> received;
     in property <string> sent;
+    /// Android has no counters yet.
+    in property <bool> counted;
     in property <color> ink;
     in property <color> muted;
     height: 54px;
-    for title[i] in [@tr("Duration"), @tr("Received"), @tr("Sent")] : VerticalLayout {
+    for title[i] in root.counted ? [@tr("Duration"), @tr("Received"), @tr("Sent")] : [@tr("Duration")] : VerticalLayout {
         alignment: center; spacing: 5px;
         Text { text: title; color: root.muted; font-size: 13px; horizontal-alignment: center; }
         Text {
@@ -626,6 +704,9 @@ export component Desktop inherits Window {
     in property <int> skipped-count;
     out property <string> migration-summary: @tr("Copied: {}. Already present: {}. Skipped: {}.", migrated-count, existing-count, skipped-count);
     callback migrate-profiles();
+    private property <bool> dialog-open: (editing >= 0 && editing < profiles.length) || (sharing >= 0 && sharing < profiles.length)
+        || subscriptions-open || login-open || consent-open || helper-step != 0 || migration-step != MigrationStep.closed || transfer-step != 0;
+    forward-focus: shell;
     out property <bool> can-drop-file: editing < 0 && sharing < 0 && !loading && !subscriptions-open && !login-open && !consent-open
         && helper-step == 0 && transfer-step == 0 && migration-step == MigrationStep.closed && !transfer-busy;
     in property <bool> share-available;
@@ -694,6 +775,7 @@ export component Desktop inherits Window {
     private property <bool> wide: self.width >= 740px;
     private property <length> margin: wide ? 28px : 16px;
     private property <color> canvas: dark ? (tinted ? #10141d : #101013) : (tinted ? #edf2fa : #fafafa);
+    private property <color> sheet-color: dark ? canvas.brighter(0.45) : #ffffff;
     private property <color> ink: dark ? #f5f5f2 : #1b2022;
     private property <color> muted: dark ? #afb4b7 : #575f65;
     private property <color> line: dark ? #2a2a31 : #dedee4;
@@ -828,8 +910,14 @@ export component Desktop inherits Window {
         if notice == Notice.version-mismatch { return @tr("The helper or a component does not match this BYDLO version. Reinstall BYDLO and the helper."); }
         return "";
     }
-    VerticalLayout {
+    shell := Shell {
         x: 0px; y: 0px; width: root.width; height: root.height;
+        covered: root.dialog-open;
+        back => {
+            if root.page == 0 { return false; }
+            root.page = 0;
+            true
+        }
         // Status text appears and disappears at the right; the tabs are centred on
         // the window independently of it, so they never shift.
         Rectangle {
@@ -937,7 +1025,7 @@ export component Desktop inherits Window {
                         opacity: root.phase == Phase.connected ? 1 : 0;
                         animate opacity { duration: 180ms * Metrics.motion-scale; }
                         SessionSummary {
-                            elapsed: root.elapsed; received: root.received; sent: root.sent;
+                            elapsed: root.elapsed; received: root.received; sent: root.sent; counted: !root.android;
                             ink: root.ink; muted: root.muted;
                         }
                     }
@@ -976,6 +1064,7 @@ export component Desktop inherits Window {
                             add := Command {
                                 width: max(32px, Metrics.target); height: self.width;
                                 label: @tr("Import profiles");
+                                opens-popup: true;
                                 ink: root.ink; enabled: !root.loading && (!root.android || root.transfer-available);
                                 opacity: self.enabled ? 1 : 0.5;
                                 activate => { sources.show(); }
@@ -988,14 +1077,14 @@ export component Desktop inherits Window {
                                     forward-focus: keys;
                                     keys := FocusScope {
                                         key-pressed(e) => {
-                                            if e.text == Key.Escape {
+                                            if e.text == Key.Escape || e.text == Key.Back {
                                                 sources.close();
                                                 return accept;
                                             }
                                             reject
                                         }
                                         Rectangle {
-                                            background: root.dark ? root.canvas.brighter(0.45) : #ffffff;
+                                            background: root.sheet-color;
                                             border-color: root.line; border-width: 1px; border-radius: 6px;
                                             VerticalLayout {
                                                 padding: 6px;
@@ -1137,7 +1226,7 @@ export component Desktop inherits Window {
                             Rectangle {
                                 opacity: root.phase == Phase.connected ? 1 : 0;
                                 SessionSummary {
-                                    elapsed: root.elapsed; received: root.received; sent: root.sent;
+                                    elapsed: root.elapsed; received: root.received; sent: root.sent; counted: !root.android;
                                     ink: root.ink; muted: root.muted;
                                 }
                             }
@@ -1907,444 +1996,393 @@ export component Desktop inherits Window {
             }
         }
     }
-    if root.editing >= 0 && root.editing < root.profiles.length : Rectangle {
-        x: 0px; y: 0px; width: root.width; height: root.height;
-        background: #000000.with-alpha(0.45);
-        TouchArea { }
-        Rectangle {
-            width: min(root.width - 32px, 400px);
-            height: editor.preferred-height;
-            background: root.dark ? root.canvas.brighter(0.45) : #ffffff;
-            border-color: root.line; border-width: 1px; border-radius: 8px;
-            editor := VerticalLayout {
-                padding: 18px; spacing: 12px;
-                Text {
-                    text: root.confirm-delete ? @tr("Delete profile?") : @tr("Profile name");
-                    color: root.ink; font-size: 16px; font-weight: 600;
-                }
-                if !root.confirm-delete : LineEdit {
-                    text <=> root.draft-name;
-                    accessible-label: @tr("Profile name");
-                }
-                if root.confirm-delete : Text {
-                    text: @tr("“{}” and its saved credentials will be removed from this device.", root.profiles[root.editing].name);
-                    color: root.ink; wrap: word-wrap;
-                }
-                if root.confirm-delete && root.subscription-names.length > 0 : Text {
-                    text: @tr("Deleting the last profile of a subscription also removes that subscription.");
-                    color: root.muted; wrap: word-wrap;
-                }
-                if root.editing-active : Text {
-                    text: @tr("Disconnect before deleting this profile.");
-                    color: root.muted; wrap: word-wrap;
-                }
-                if !root.confirm-delete && root.profiles[root.editing].protocol != "OpenVPN"
-                    && root.profiles[root.editing].protocol != "AmneziaWG"
-                    && !root.is-json(root.profiles[root.editing].protocol) : Action {
-                    label: @tr("Link or QR code…"); ink: root.highlight;
-                    activate => {
-                        root.share-picture = false;
-                        root.sharing = root.editing;
-                        root.editing = -1;
-                    }
-                }
-                if !root.confirm-delete : Action {
-                    label: @tr("Delete…"); ink: root.danger;
-                    enabled: !root.editing-active;
-                    activate => { root.confirm-delete = true; }
-                }
-                HorizontalLayout {
-                    spacing: 8px;
-                    Action {
-                        label: @tr("Dialog" => "Cancel"); ink: root.muted;
-                        activate => { root.editing = -1; }
-                    }
-                    Action {
-                        label: root.confirm-delete ? @tr("Delete") : @tr("Save");
-                        ink: root.confirm-delete ? root.danger : root.highlight;
-                        enabled: root.confirm-delete ? !root.editing-active : root.draft-name != "";
-                        activate => {
-                            root.edit-profile(root.editing, root.draft-name, root.confirm-delete);
-                            root.editing = -1;
-                        }
-                    }
+    if root.editing >= 0 && root.editing < root.profiles.length : editor := Modal {
+        open: root.dialog-open; surface: root.sheet-color; line: root.line; limit: 400px; gap: 12px;
+        step: root.confirm-delete ? 1 : 0;
+        cancel => { root.editing = -1; }
+        Text {
+            text: root.confirm-delete ? @tr("Delete profile?") : @tr("Profile name");
+            color: root.ink; font-size: 16px; font-weight: 600;
+        }
+        if !root.confirm-delete : LineEdit {
+            text <=> root.draft-name;
+            accessible-label: @tr("Profile name");
+        }
+        if root.confirm-delete : Text {
+            text: @tr("“{}” and its saved credentials will be removed from this device.", root.profiles[root.editing].name);
+            color: root.ink; wrap: word-wrap;
+        }
+        if root.confirm-delete && root.subscription-names.length > 0 : Text {
+            text: @tr("Deleting the last profile of a subscription also removes that subscription.");
+            color: root.muted; wrap: word-wrap;
+        }
+        if root.editing-active : Text {
+            text: @tr("Disconnect before deleting this profile.");
+            color: root.muted; wrap: word-wrap;
+        }
+        if !root.confirm-delete && root.profiles[root.editing].protocol != "OpenVPN"
+            && root.profiles[root.editing].protocol != "AmneziaWG"
+            && !root.is-json(root.profiles[root.editing].protocol) : Action {
+            label: @tr("Link or QR code…"); ink: root.highlight;
+            activate => {
+                root.share-picture = false;
+                root.sharing = root.editing;
+                root.editing = -1;
+            }
+        }
+        if !root.confirm-delete : Action {
+            label: @tr("Delete…"); ink: root.danger;
+            enabled: !root.editing-active;
+            activate => { root.confirm-delete = true; }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Action {
+                label: @tr("Dialog" => "Cancel"); ink: root.muted;
+                activate => { editor.cancel(); }
+            }
+            Action {
+                label: root.confirm-delete ? @tr("Delete") : @tr("Save");
+                ink: root.confirm-delete ? root.danger : root.highlight;
+                enabled: root.confirm-delete ? !root.editing-active : root.draft-name != "";
+                activate => {
+                    root.edit-profile(root.editing, root.draft-name, root.confirm-delete);
+                    root.editing = -1;
                 }
             }
         }
     }
-    if root.sharing >= 0 && root.sharing < root.profiles.length : Rectangle {
-        x: 0px; y: 0px; width: root.width; height: root.height;
-        background: #000000.with-alpha(0.45);
-        TouchArea { }
-        Rectangle {
-            width: min(root.width - 32px, 400px);
-            height: share-sheet.preferred-height;
-            background: root.dark ? root.canvas.brighter(0.45) : #ffffff;
-            border-color: root.line; border-width: 1px; border-radius: 8px;
-            share-sheet := VerticalLayout {
-                padding: 18px; spacing: 12px;
-                Text {
-                    text: @tr("Share “{}”", root.profiles[root.sharing].name);
-                    color: root.ink; font-size: 16px; font-weight: 600; wrap: word-wrap;
+    if root.sharing >= 0 && root.sharing < root.profiles.length : share-sheet := Modal {
+        open: root.dialog-open; surface: root.sheet-color; line: root.line; limit: 400px; gap: 12px;
+        step: root.share-picture ? 1 : 0;
+        cancel => { root.sharing = -1; }
+        Text {
+            text: @tr("Share “{}”", root.profiles[root.sharing].name);
+            color: root.ink; font-size: 16px; font-weight: 600; wrap: word-wrap;
+        }
+        Text {
+            text: @tr("The link and the QR code contain the access key of this server. Anyone who gets them can use it. Other apps can read the clipboard.");
+            color: root.danger; wrap: word-wrap; font-size: 13px;
+        }
+        if root.share-picture : Rectangle {
+            height: 260px;
+            Image {
+                width: 260px; height: 260px;
+                source: root.share-image; image-rendering: pixelated;
+                accessible-role: image;
+                accessible-label: @tr("QR code of the profile");
+            }
+        }
+        if !root.share-picture : Action {
+            label: @tr("Show QR code"); ink: root.highlight; outlined: true;
+            activate => { root.share-link(root.sharing, true); }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            Action {
+                label: @tr("Close"); ink: root.ink;
+                activate => { share-sheet.cancel(); }
+            }
+            Action {
+                label: @tr("Copy link"); ink: root.highlight; outlined: true;
+                activate => { root.share-link(root.sharing, false); }
+            }
+        }
+    }
+    if root.subscriptions-open : subscriptions := Modal {
+        open: root.dialog-open; surface: root.sheet-color; line: root.line; limit: 420px; gap: 10px;
+        step: root.confirm-feed ? 1 : 0;
+        cancel => { if root.confirm-feed { root.confirm-feed = false; } else { root.subscriptions-open = false; } }
+        Text {
+            text: root.confirm-feed ? @tr("Remove subscription?") : @tr("Subscription by URL");
+            color: root.ink; font-size: 16px; font-weight: 600;
+        }
+        if root.confirm-feed && root.feed < root.subscription-names.length : VerticalLayout {
+            spacing: 10px;
+            Text {
+                text: @tr("“{0}”, its saved URL and its servers ({1}) will be removed from this device. BYDLO cannot show the URL again.",
+                    root.subscription-names[root.feed], root.subscription-sizes[root.feed]);
+                color: root.ink; wrap: word-wrap;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Action {
+                    label: @tr("Dialog" => "Cancel"); ink: root.ink;
+                    activate => { subscriptions.cancel(); }
                 }
-                Text {
-                    text: @tr("The link and the QR code contain the access key of this server. Anyone who gets them can use it. Other apps can read the clipboard.");
-                    color: root.danger; wrap: word-wrap; font-size: 13px;
+                Action {
+                    label: @tr("Remove"); ink: root.danger; outlined: true;
+                    activate => { root.subscription(root.feed, true, "", ""); root.subscriptions-open = false; }
                 }
-                if root.share-picture : Rectangle {
-                    height: 260px;
-                    Image {
-                        width: 260px; height: 260px;
-                        source: root.share-image; image-rendering: pixelated;
-                        accessible-role: image;
-                        accessible-label: @tr("QR code of the profile");
-                    }
-                }
-                if !root.share-picture : Action {
-                    label: @tr("Show QR code"); ink: root.highlight; outlined: true;
-                    activate => { root.share-link(root.sharing, true); }
+            }
+        }
+        if !root.confirm-feed : VerticalLayout {
+            spacing: 10px;
+            if root.subscription-names.length > 0 : VerticalLayout {
+                spacing: 6px;
+                ComboBox {
+                    model: root.subscription-names; current-index <=> root.feed;
+                    accessible-label: @tr("Subscription");
                 }
                 HorizontalLayout {
                     spacing: 8px;
                     Action {
-                        label: @tr("Close"); ink: root.ink;
-                        activate => { root.sharing = -1; }
+                        label: @tr("Refresh"); ink: root.highlight; outlined: true;
+                        enabled: root.can-manage-subscriptions;
+                        activate => { root.subscription(root.feed, false, "", ""); root.subscriptions-open = false; }
                     }
                     Action {
-                        label: @tr("Copy link"); ink: root.highlight; outlined: true;
-                        activate => { root.share-link(root.sharing, false); }
+                        label: @tr("Remove with servers…"); ink: root.danger;
+                        enabled: !root.loading;
+                        activate => { root.confirm-feed = true; }
                     }
                 }
             }
-        }
-    }
-    if root.subscriptions-open : Rectangle {
-        width: root.width; height: root.height; background: #000000.with-alpha(0.45);
-        TouchArea { }
-        Rectangle {
-            width: min(root.width - 32px, 420px); height: subscriptions.preferred-height;
-            background: root.dark ? root.canvas.brighter(0.45) : #ffffff;
-            border-color: root.line; border-width: 1px; border-radius: 8px;
-            subscriptions := VerticalLayout {
-                padding: 18px; spacing: 10px;
-                Text {
-                    text: root.confirm-feed ? @tr("Remove subscription?") : @tr("Subscription by URL");
-                    color: root.ink; font-size: 16px; font-weight: 600;
+            feed-name := LineEdit {
+                placeholder-text: @tr("New subscription name");
+                accessible-label: self.placeholder-text;
+            }
+            address := LineEdit {
+                placeholder-text: @tr("HTTPS URL"); input-type: InputType.password;
+                accessible-label: self.placeholder-text;
+            }
+            if root.loading : Text {
+                text: @tr("Working…"); color: root.highlight; font-size: 13px;
+            }
+            if root.feed-sent && !root.loading && root.notice != Notice.none : Text {
+                text: root.notice-text; color: root.danger; wrap: word-wrap; font-size: 13px;
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Action {
+                    label: @tr("Dialog" => "Cancel"); ink: root.ink;
+                    activate => { subscriptions.cancel(); }
                 }
-                if root.confirm-feed && root.feed < root.subscription-names.length : VerticalLayout {
-                    spacing: 10px;
-                    Text {
-                        text: @tr("“{0}”, its saved URL and its servers ({1}) will be removed from this device. BYDLO cannot show the URL again.",
-                            root.subscription-names[root.feed], root.subscription-sizes[root.feed]);
-                        color: root.ink; wrap: word-wrap;
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Action {
-                            label: @tr("Dialog" => "Cancel"); ink: root.ink;
-                            activate => { root.confirm-feed = false; }
-                        }
-                        Action {
-                            label: @tr("Remove"); ink: root.danger; outlined: true;
-                            activate => { root.subscription(root.feed, true, "", ""); root.subscriptions-open = false; }
-                        }
-                    }
-                }
-                if !root.confirm-feed : VerticalLayout {
-                    spacing: 10px;
-                    if root.subscription-names.length > 0 : VerticalLayout {
-                        spacing: 6px;
-                        ComboBox {
-                            model: root.subscription-names; current-index <=> root.feed;
-                            accessible-label: @tr("Subscription");
-                        }
-                        HorizontalLayout {
-                            spacing: 8px;
-                            Action {
-                                label: @tr("Refresh"); ink: root.highlight; outlined: true;
-                                enabled: root.can-manage-subscriptions;
-                                activate => { root.subscription(root.feed, false, "", ""); root.subscriptions-open = false; }
-                            }
-                            Action {
-                                label: @tr("Remove with servers…"); ink: root.danger;
-                                enabled: !root.loading;
-                                activate => { root.confirm-feed = true; }
-                            }
-                        }
-                    }
-                    feed-name := LineEdit {
-                        placeholder-text: @tr("New subscription name");
-                        accessible-label: self.placeholder-text;
-                    }
-                    address := LineEdit {
-                        placeholder-text: @tr("HTTPS URL"); input-type: InputType.password;
-                        accessible-label: self.placeholder-text;
-                    }
-                    if root.loading : Text {
-                        text: @tr("Working…"); color: root.highlight; font-size: 13px;
-                    }
-                    if root.feed-sent && !root.loading && root.notice != Notice.none : Text {
-                        text: root.notice-text; color: root.danger; wrap: word-wrap; font-size: 13px;
-                    }
-                    HorizontalLayout {
-                        spacing: 8px;
-                        Action {
-                            label: @tr("Dialog" => "Cancel"); ink: root.ink;
-                            activate => { root.subscriptions-open = false; }
-                        }
-                        Action {
-                            label: @tr("Add"); ink: root.highlight; outlined: true;
-                            enabled: root.can-manage-subscriptions && feed-name.text != "" && address.text != "";
-                            activate => { root.feed-sent = true; root.subscription(-1, false, feed-name.text, address.text); }
-                        }
-                    }
+                Action {
+                    label: @tr("Add"); ink: root.highlight; outlined: true;
+                    enabled: root.can-manage-subscriptions && feed-name.text != "" && address.text != "";
+                    activate => { root.feed-sent = true; root.subscription(-1, false, feed-name.text, address.text); }
                 }
             }
         }
     }
     // Modal sheets for the OpenVPN login and the consent to the driver or the helper service.
-    if root.login-open || root.consent-open || root.helper-step != 0 : Rectangle {
-        x: 0px; y: 0px; width: root.width; height: root.height;
-        background: #000000.with-alpha(0.45);
-        TouchArea { }
-        Rectangle {
-            width: min(root.width - 32px, 420px);
-            height: sheet.preferred-height;
-            background: root.dark ? root.canvas.brighter(0.45) : #ffffff;
-            border-color: root.line; border-width: 1px; border-radius: 8px;
-            sheet := VerticalLayout {
-                padding: 18px; spacing: 12px;
-                if root.login-open : Text {
-                    text: @tr("OpenVPN login");
-                    color: root.ink; font-size: 16px; font-weight: 600;
-                }
-                if root.login-open : Text {
-                    text: @tr("This server asks for a username and password. They are stored encrypted with the profile.");
-                    color: root.muted; wrap: word-wrap; font-size: 13px;
-                }
-                user := LineEdit {
-                    visible: root.login-open; height: root.login-open ? self.preferred-height : 0px;
-                    placeholder-text: @tr("Username"); accessible-label: self.placeholder-text;
-                }
-                password := LineEdit {
-                    visible: root.login-open; height: root.login-open ? self.preferred-height : 0px;
-                    placeholder-text: @tr("Password"); input-type: InputType.password;
-                    accessible-label: self.placeholder-text;
-                }
-                if root.consent-open : Text {
-                    text: @tr("Install the OpenVPN DCO driver?");
-                    color: root.ink; font-size: 16px; font-weight: 600;
-                }
-                if root.consent-open : Text {
-                    text: @tr("The BYDLO helper takes the signed OpenVPN DCO driver from the verified OpenVPN {} package, installs it with Windows pnputil and creates the BYDLO-OpenVPN network adapter. Other adapters are not changed. The driver stays installed; the adapter can be removed in Device Manager.", root.openvpn-version);
-                    color: root.muted; wrap: word-wrap; font-size: 13px;
-                }
-                if root.helper-step != 0 : Text {
-                    text: root.helper-step == 2 ? @tr("Remove the BYDLO Helper service?") : @tr("Install the BYDLO Helper service?");
-                    color: root.ink; font-size: 16px; font-weight: 600; wrap: word-wrap;
-                }
-                if root.helper-step != 0 : Text {
-                    text: root.helper-step == 2 ? @tr("The service stops and /opt/bydlo-helper is deleted. Profiles and settings stay. The system will ask for an administrator password.")
-                        : @tr("BYDLO copies the helper and the engines from this AppImage to /opt/bydlo-helper and registers a background service with administrator rights. It accepts commands only from your user account. The system will ask for an administrator password.");
-                    color: root.muted; wrap: word-wrap; font-size: 13px;
-                }
-                HorizontalLayout {
-                    spacing: 8px; alignment: end;
-                    Action {
-                        width: 110px; label: @tr("Dialog" => "Cancel"); ink: root.ink;
-                        activate => {
-                            if root.login-open { root.login-cancel(); }
-                            root.login-open = false; root.consent-open = false; root.helper-step = 0;
-                            user.text = ""; password.text = "";
-                        }
+    if root.login-open || root.consent-open || root.helper-step != 0 : sheet := Modal {
+        open: root.dialog-open; surface: root.sheet-color; line: root.line; limit: 420px; gap: 12px;
+        cancel => {
+            if root.login-open { root.login-cancel(); }
+            root.login-open = false; root.consent-open = false; root.helper-step = 0;
+            user.text = ""; password.text = "";
+        }
+        if root.login-open : Text {
+            text: @tr("OpenVPN login");
+            color: root.ink; font-size: 16px; font-weight: 600;
+        }
+        if root.login-open : Text {
+            text: @tr("This server asks for a username and password. They are stored encrypted with the profile.");
+            color: root.muted; wrap: word-wrap; font-size: 13px;
+        }
+        user := LineEdit {
+            visible: root.login-open; height: root.login-open ? self.preferred-height : 0px;
+            placeholder-text: @tr("Username"); accessible-label: self.placeholder-text;
+        }
+        password := LineEdit {
+            visible: root.login-open; height: root.login-open ? self.preferred-height : 0px;
+            placeholder-text: @tr("Password"); input-type: InputType.password;
+            accessible-label: self.placeholder-text;
+        }
+        if root.consent-open : Text {
+            text: @tr("Install the OpenVPN DCO driver?");
+            color: root.ink; font-size: 16px; font-weight: 600;
+        }
+        if root.consent-open : Text {
+            text: @tr("The BYDLO helper takes the signed OpenVPN DCO driver from the verified OpenVPN {} package, installs it with Windows pnputil and creates the BYDLO-OpenVPN network adapter. Other adapters are not changed. The driver stays installed; the adapter can be removed in Device Manager.", root.openvpn-version);
+            color: root.muted; wrap: word-wrap; font-size: 13px;
+        }
+        if root.helper-step != 0 : Text {
+            text: root.helper-step == 2 ? @tr("Remove the BYDLO Helper service?") : @tr("Install the BYDLO Helper service?");
+            color: root.ink; font-size: 16px; font-weight: 600; wrap: word-wrap;
+        }
+        if root.helper-step != 0 : Text {
+            text: root.helper-step == 2 ? @tr("The service stops and /opt/bydlo-helper is deleted. Profiles and settings stay. The system will ask for an administrator password.")
+                : @tr("BYDLO copies the helper and the engines from this AppImage to /opt/bydlo-helper and registers a background service with administrator rights. It accepts commands only from your user account. The system will ask for an administrator password.");
+            color: root.muted; wrap: word-wrap; font-size: 13px;
+        }
+        HorizontalLayout {
+            spacing: 8px; alignment: end;
+            Action {
+                width: 110px; label: @tr("Dialog" => "Cancel"); ink: root.ink;
+                activate => { sheet.cancel(); }
+            }
+            Action {
+                width: 130px; ink: root.highlight; outlined: true;
+                label: root.login-open ? @tr("Save") : root.helper-step == 2 ? @tr("Remove") : @tr("Install");
+                activate => {
+                    if root.login-open {
+                        root.login-submit(user.text, password.text);
+                        root.login-open = false;
+                    } else if root.helper-step != 0 {
+                        root.setup-helper(root.helper-step == 1);
+                        root.helper-step = 0;
+                    } else {
+                        root.consent-open = false;
+                        root.install-driver();
                     }
-                    Action {
-                        width: 130px; ink: root.highlight; outlined: true;
-                        label: root.login-open ? @tr("Save") : root.helper-step == 2 ? @tr("Remove") : @tr("Install");
-                        activate => {
-                            if root.login-open {
-                                root.login-submit(user.text, password.text);
-                                root.login-open = false;
-                            } else if root.helper-step != 0 {
-                                root.setup-helper(root.helper-step == 1);
-                                root.helper-step = 0;
-                            } else {
-                                root.consent-open = false;
-                                root.install-driver();
-                            }
-                            user.text = ""; password.text = "";
-                        }
-                    }
+                    user.text = ""; password.text = "";
                 }
             }
         }
     }
-    if root.migration-step != MigrationStep.closed : Rectangle {
-        x: 0px; y: 0px; width: root.width; height: root.height;
-        background: #000000.with-alpha(0.45);
-        TouchArea { }
-        Rectangle {
-            width: min(root.width - 32px, 440px);
-            height: migration-sheet.preferred-height;
-            background: root.dark ? root.canvas.brighter(0.45) : #ffffff;
-            border-color: root.line; border-width: 1px; border-radius: 8px;
-            migration-sheet := VerticalLayout {
-                padding: 18px; spacing: 12px;
-                Text {
-                    text: @tr("Profiles from BYDLO 0.4");
-                    color: root.ink; font-size: 16px; font-weight: 600; wrap: word-wrap;
-                }
-                Text {
-                    text: root.transfer-busy ? @tr("Working…")
-                        : root.migration-step == MigrationStep.confirm
-                            ? @tr("Copy supported profiles with their passwords and keys? The language is copied if unset. BYDLO 0.4 data stays unchanged.")
-                        : root.migration-step == MigrationStep.failed
-                            ? @tr("Could not copy profiles. Check the files and unlock the keyring before retrying.")
-                        : root.migration-summary;
-                    color: root.ink; wrap: word-wrap; font-size: 14px;
-                }
-                if root.migration-step == MigrationStep.retry && !root.transfer-busy : Text {
-                    text: @tr("Unlock the keyring and retry to copy the remaining profiles.");
-                    color: root.muted; wrap: word-wrap; font-size: 13px;
-                }
-                HorizontalLayout {
-                    spacing: 8px; alignment: end;
-                    Action {
-                        label: root.migration-step == MigrationStep.confirm ? @tr("Dialog" => "Cancel") : @tr("Close");
-                        ink: root.ink; enabled: !root.transfer-busy;
-                        activate => { root.migration-step = MigrationStep.closed; }
-                    }
-                    if root.migration-step != MigrationStep.complete : Action {
-                        label: root.migration-step == MigrationStep.confirm ? @tr("Copy profiles") : @tr("Retry");
-                        ink: root.highlight; outlined: self.enabled;
-                        enabled: !root.transfer-busy && !root.loading && root.phase == Phase.idle;
-                        activate => { root.migrate-profiles(); }
-                    }
-                }
+    if root.migration-step != MigrationStep.closed : migration-sheet := Modal {
+        open: root.dialog-open; surface: root.sheet-color; line: root.line; limit: 440px; gap: 12px;
+        step: root.migration-step == MigrationStep.complete ? 1 : 0;
+        busy: root.transfer-busy;
+        cancel => { root.migration-step = MigrationStep.closed; }
+        Text {
+            text: @tr("Profiles from BYDLO 0.4");
+            color: root.ink; font-size: 16px; font-weight: 600; wrap: word-wrap;
+        }
+        Text {
+            text: root.transfer-busy ? @tr("Working…")
+                : root.migration-step == MigrationStep.confirm
+                    ? @tr("Copy supported profiles with their passwords and keys? The language is copied if unset. BYDLO 0.4 data stays unchanged.")
+                : root.migration-step == MigrationStep.failed
+                    ? @tr("Could not copy profiles. Check the files and unlock the keyring before retrying.")
+                : root.migration-summary;
+            color: root.ink; wrap: word-wrap; font-size: 14px;
+        }
+        if root.migration-step == MigrationStep.retry && !root.transfer-busy : Text {
+            text: @tr("Unlock the keyring and retry to copy the remaining profiles.");
+            color: root.muted; wrap: word-wrap; font-size: 13px;
+        }
+        HorizontalLayout {
+            spacing: 8px; alignment: end;
+            Action {
+                label: root.migration-step == MigrationStep.confirm ? @tr("Dialog" => "Cancel") : @tr("Close");
+                ink: root.ink; enabled: !root.transfer-busy;
+                activate => { migration-sheet.cancel(); }
+            }
+            if root.migration-step != MigrationStep.complete : Action {
+                label: root.migration-step == MigrationStep.confirm ? @tr("Copy profiles") : @tr("Retry");
+                ink: root.highlight; outlined: self.enabled;
+                enabled: !root.transfer-busy && !root.loading && root.phase == Phase.idle;
+                activate => { root.migrate-profiles(); }
             }
         }
     }
     // Sheet for .bydlo export and import (ADR-0014).
-    if root.transfer-step != 0 : Rectangle {
-        x: 0px; y: 0px; width: root.width; height: root.height;
-        background: #000000.with-alpha(0.45);
-        TouchArea { }
-        transfer-box := Rectangle {
-            width: min(root.width - 32px, 440px);
-            height: transfer-sheet.preferred-height;
-            background: root.dark ? root.canvas.brighter(0.45) : #ffffff;
-            border-color: root.line; border-width: 1px; border-radius: 8px;
-            property <bool> exporting: root.transfer-step == 1;
-            property <bool> strong: first.text.character-count >= 8;
-            property <bool> matching: !self.exporting || first.text == second.text;
-            transfer-sheet := VerticalLayout {
-                padding: 18px; spacing: 12px;
-                Text {
-                    text: root.transfer-step == 1 ? @tr("Export profiles") : @tr("Import profiles");
-                    color: root.ink; font-size: 16px; font-weight: 600;
+    if root.transfer-step != 0 : transfer-box := Modal {
+        open: root.dialog-open; surface: root.sheet-color; line: root.line; limit: 440px; gap: 12px;
+        step: root.transfer-step;
+        busy: root.transfer-busy;
+        cancel => {
+            root.cancel-transfer();
+            root.transfer-step = 0;
+            first.text = ""; second.text = ""; appearance.checked = false;
+        }
+        property <bool> exporting: root.transfer-step == 1;
+        property <bool> strong: first.text.character-count >= 8;
+        property <bool> matching: !self.exporting || first.text == second.text;
+        Text {
+            text: root.transfer-step == 1 ? @tr("Export profiles") : @tr("Import profiles");
+            color: root.ink; font-size: 16px; font-weight: 600;
+        }
+        if root.transfer-step == 1 : Text {
+            text: @tr("The file contains every profile with its keys and passwords, the subscription addresses and the exclusions. Anyone who has the file and its password can use them. Keep the password separate from the file.");
+            color: root.muted; wrap: word-wrap; font-size: 13px;
+        }
+        if root.transfer-step == 2 : Text {
+            text: @tr("Enter the password that was set during export.");
+            color: root.muted; wrap: word-wrap; font-size: 13px;
+        }
+        first := LineEdit {
+            visible: root.transfer-step != 3; height: root.transfer-step != 3 ? self.preferred-height : 0px;
+            enabled: !root.transfer-busy;
+            placeholder-text: @tr("Password"); input-type: InputType.password;
+            accessible-label: self.placeholder-text;
+        }
+        second := LineEdit {
+            visible: root.transfer-step == 1; height: root.transfer-step == 1 ? self.preferred-height : 0px;
+            enabled: !root.transfer-busy;
+            placeholder-text: @tr("Repeat password"); input-type: InputType.password;
+            accessible-label: self.placeholder-text;
+        }
+        if root.transfer-step == 1 && first.text != "" && !transfer-box.strong : Text {
+            text: @tr("Use at least 8 characters.");
+            color: root.danger; wrap: word-wrap; font-size: 13px;
+        }
+        if root.transfer-step == 1 && second.text != "" && !transfer-box.matching : Text {
+            text: @tr("The passwords do not match.");
+            color: root.danger; wrap: word-wrap; font-size: 13px;
+        }
+        if root.transfer-step == 2 && root.transfer-wrong : Text {
+            text: @tr("Wrong password, or the file is damaged.");
+            color: root.danger; wrap: word-wrap; font-size: 13px;
+        }
+        if root.transfer-step == 3 : Text {
+            text: root.transfer-desktop-skipped > 0 ? @tr("Android will skip {} desktop JSON profiles. Import the remaining items?", root.transfer-desktop-skipped)
+                : root.transfer-preview.length == 0 ? @tr("The file has no profiles.")
+                : @tr("Profiles in the file: {}. Existing profiles, subscriptions and exclusions are kept; identical ones are skipped.", root.transfer-count);
+            color: root.muted; wrap: word-wrap; font-size: 13px;
+        }
+        if root.transfer-step == 3 && root.transfer-invalid > 0 : Text {
+            text: @tr("Invalid or unsupported entries that will be skipped: {}.", root.transfer-invalid);
+            color: root.danger; wrap: word-wrap; font-size: 13px;
+        }
+        if root.transfer-step == 3 && root.transfer-options > 0 : Text {
+            text: @tr("Profiles with ignored options: {}.", root.transfer-options);
+            color: root.danger; wrap: word-wrap; font-size: 13px;
+        }
+        if root.transfer-blocked : Text {
+            text: @tr("The file changes what goes outside the VPN. Disconnect to import it.");
+            color: root.danger; wrap: word-wrap; font-size: 13px;
+        }
+        if root.transfer-step == 3 : ScrollView {
+            height: min(180px, root.transfer-preview.length * 22px + 4px);
+            VerticalLayout {
+                for item in root.transfer-preview : Text {
+                    text: item; color: root.ink; font-size: 13px; height: 22px; overflow: elide;
                 }
-                if root.transfer-step == 1 : Text {
-                    text: @tr("The file contains every profile with its keys and passwords, the subscription addresses and the exclusions. Anyone who has the file and its password can use them. Keep the password separate from the file.");
-                    color: root.muted; wrap: word-wrap; font-size: 13px;
+            }
+        }
+        appearance := SwitchRow {
+            visible: root.transfer-step == 1 || (root.transfer-step == 3 && root.transfer-has-appearance);
+            height: self.visible ? self.preferred-height : 0px;
+            label: root.transfer-step == 1 ? @tr("Include theme and accent") : @tr("Apply theme and accent from the file");
+            ink: root.ink; accent: root.accent-color;
+        }
+        if root.transfer-busy : Text {
+            text: @tr("Working…"); color: root.highlight; font-size: 13px;
+        }
+        HorizontalLayout {
+            spacing: 8px; alignment: end;
+            Action {
+                width: root.share-available ? 90px : 110px; label: @tr("Dialog" => "Cancel"); ink: root.ink;
+                enabled: !root.transfer-busy;
+                activate => { transfer-box.cancel(); }
+            }
+            if root.transfer-step == 1 && root.share-available : Action {
+                width: 100px; ink: root.highlight; label: @tr("Share…");
+                enabled: !root.transfer-busy && transfer-box.strong && transfer-box.matching;
+                activate => {
+                    root.share-transfer(first.text, appearance.checked);
+                    first.text = ""; second.text = ""; appearance.checked = false;
                 }
-                if root.transfer-step == 2 : Text {
-                    text: @tr("Enter the password that was set during export.");
-                    color: root.muted; wrap: word-wrap; font-size: 13px;
-                }
-                first := LineEdit {
-                    visible: root.transfer-step != 3; height: root.transfer-step != 3 ? self.preferred-height : 0px;
-                    enabled: !root.transfer-busy;
-                    placeholder-text: @tr("Password"); input-type: InputType.password;
-                    accessible-label: self.placeholder-text;
-                }
-                second := LineEdit {
-                    visible: root.transfer-step == 1; height: root.transfer-step == 1 ? self.preferred-height : 0px;
-                    enabled: !root.transfer-busy;
-                    placeholder-text: @tr("Repeat password"); input-type: InputType.password;
-                    accessible-label: self.placeholder-text;
-                }
-                if root.transfer-step == 1 && first.text != "" && !transfer-box.strong : Text {
-                    text: @tr("Use at least 8 characters.");
-                    color: root.danger; wrap: word-wrap; font-size: 13px;
-                }
-                if root.transfer-step == 1 && second.text != "" && !transfer-box.matching : Text {
-                    text: @tr("The passwords do not match.");
-                    color: root.danger; wrap: word-wrap; font-size: 13px;
-                }
-                if root.transfer-step == 2 && root.transfer-wrong : Text {
-                    text: @tr("Wrong password, or the file is damaged.");
-                    color: root.danger; wrap: word-wrap; font-size: 13px;
-                }
-                if root.transfer-step == 3 : Text {
-                    text: root.transfer-desktop-skipped > 0 ? @tr("Android will skip {} desktop JSON profiles. Import the remaining items?", root.transfer-desktop-skipped)
-                        : root.transfer-preview.length == 0 ? @tr("The file has no profiles.")
-                        : @tr("Profiles in the file: {}. Existing profiles, subscriptions and exclusions are kept; identical ones are skipped.", root.transfer-count);
-                    color: root.muted; wrap: word-wrap; font-size: 13px;
-                }
-                if root.transfer-step == 3 && root.transfer-invalid > 0 : Text {
-                    text: @tr("Invalid or unsupported entries that will be skipped: {}.", root.transfer-invalid);
-                    color: root.danger; wrap: word-wrap; font-size: 13px;
-                }
-                if root.transfer-step == 3 && root.transfer-options > 0 : Text {
-                    text: @tr("Profiles with ignored options: {}.", root.transfer-options);
-                    color: root.danger; wrap: word-wrap; font-size: 13px;
-                }
-                if root.transfer-blocked : Text {
-                    text: @tr("The file changes what goes outside the VPN. Disconnect to import it.");
-                    color: root.danger; wrap: word-wrap; font-size: 13px;
-                }
-                if root.transfer-step == 3 : ScrollView {
-                    height: min(180px, root.transfer-preview.length * 22px + 4px);
-                    VerticalLayout {
-                        for item in root.transfer-preview : Text {
-                            text: item; color: root.ink; font-size: 13px; height: 22px; overflow: elide;
-                        }
+            }
+            Action {
+                width: root.share-available ? 116px : 130px; ink: root.highlight; outlined: self.enabled;
+                label: root.transfer-step == 1 ? @tr("Export…") : root.transfer-step == 2 ? @tr("Open") : @tr("Import");
+                enabled: !root.transfer-busy && (root.transfer-step == 1 ? transfer-box.strong && transfer-box.matching
+                    : root.transfer-step == 2 ? first.text != "" : root.transfer-preview.length > 0 && !root.transfer-blocked);
+                activate => {
+                    if root.transfer-step == 1 {
+                        root.export-transfer(first.text, appearance.checked);
+                    } else if root.transfer-step == 2 {
+                        root.open-transfer(first.text);
+                    } else {
+                        root.apply-transfer(appearance.checked);
                     }
-                }
-                appearance := SwitchRow {
-                    visible: root.transfer-step == 1 || (root.transfer-step == 3 && root.transfer-has-appearance);
-                    height: self.visible ? self.preferred-height : 0px;
-                    label: root.transfer-step == 1 ? @tr("Include theme and accent") : @tr("Apply theme and accent from the file");
-                    ink: root.ink; accent: root.accent-color;
-                }
-                if root.transfer-busy : Text {
-                    text: @tr("Working…"); color: root.highlight; font-size: 13px;
-                }
-                HorizontalLayout {
-                    spacing: 8px; alignment: end;
-                    Action {
-                        width: root.share-available ? 90px : 110px; label: @tr("Dialog" => "Cancel"); ink: root.ink;
-                        enabled: !root.transfer-busy;
-                        activate => {
-                            root.cancel-transfer();
-                            root.transfer-step = 0;
-                            first.text = ""; second.text = ""; appearance.checked = false;
-                        }
-                    }
-                    if root.transfer-step == 1 && root.share-available : Action {
-                        width: 100px; ink: root.highlight; label: @tr("Share…");
-                        enabled: !root.transfer-busy && transfer-box.strong && transfer-box.matching;
-                        activate => {
-                            root.share-transfer(first.text, appearance.checked);
-                            first.text = ""; second.text = ""; appearance.checked = false;
-                        }
-                    }
-                    Action {
-                        width: root.share-available ? 116px : 130px; ink: root.highlight; outlined: self.enabled;
-                        label: root.transfer-step == 1 ? @tr("Export…") : root.transfer-step == 2 ? @tr("Open") : @tr("Import");
-                        enabled: !root.transfer-busy && (root.transfer-step == 1 ? transfer-box.strong && transfer-box.matching
-                            : root.transfer-step == 2 ? first.text != "" : root.transfer-preview.length > 0 && !root.transfer-blocked);
-                        activate => {
-                            if root.transfer-step == 1 {
-                                root.export-transfer(first.text, appearance.checked);
-                            } else if root.transfer-step == 2 {
-                                root.open-transfer(first.text);
-                            } else {
-                                root.apply-transfer(appearance.checked);
-                            }
-                            first.text = ""; second.text = ""; appearance.checked = false;
-                        }
-                    }
+                    first.text = ""; second.text = ""; appearance.checked = false;
                 }
             }
         }
