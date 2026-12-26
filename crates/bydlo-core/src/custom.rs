@@ -143,7 +143,7 @@ pub(crate) fn config(engine: Engine, text: &str, port: NonZeroU16) -> Result<Sec
             json!({"disabled":true}),
         ),
         Engine::Xray => (
-            json!({"protocol":"socks","listen":"127.0.0.1","port":port,"settings":{"udp":true}}),
+            json!({"protocol":"mixed","listen":"127.0.0.1","port":port,"settings":{"udp":true}}),
             json!({"loglevel":"none"}),
         ),
     };
@@ -353,7 +353,7 @@ mod tests {
         let port = NonZeroU16::new(2080).unwrap();
         for (engine, text, kind) in [
             (Engine::SingBox, SING, "mixed"),
-            (Engine::Xray, XRAY_DOC, "socks"),
+            (Engine::Xray, XRAY_DOC, "mixed"),
         ] {
             assert_eq!(detect(text), Some(engine));
             let input = profile(engine, text, None).unwrap();

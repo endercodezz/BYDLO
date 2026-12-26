@@ -472,8 +472,8 @@ msgid "The helper changes HTTP and HTTPS proxy settings for all users of the pri
 msgstr "Helper меняет настройки прокси HTTP и HTTPS основной сетевой службы для всех пользователей."
 
 msgctxt "Desktop"
-msgid "System proxy (sing-box)"
-msgstr "Системный прокси (sing-box)"
+msgid "System proxy"
+msgstr "Системный прокси"
 
 msgctxt "Desktop"
 msgid "Components"

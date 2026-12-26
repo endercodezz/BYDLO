@@ -80,7 +80,7 @@ fn base(engine: Engine, mode: Mode, routing: Routing<'_>) -> Result<Value> {
         Engine::Xray => {
             let inbound = match mode {
                 Mode::Proxy(port) => {
-                    json!({"protocol":"socks","listen":"127.0.0.1","port":port,"settings":{"udp":true}})
+                    json!({"protocol":"mixed","listen":"127.0.0.1","port":port,"settings":{"udp":true}})
                 }
                 Mode::Tun => json!({"protocol":"tun","settings":{"mtu":1500}}),
             };
