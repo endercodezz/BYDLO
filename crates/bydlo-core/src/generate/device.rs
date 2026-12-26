@@ -192,13 +192,54 @@ pub fn windows_tun(input: &str, session: u64) -> Result<Secret<String>> {
     doc["route"]["auto_detect_interface"] = json!(true);
     // sing-box answers the system resolver itself here. The server name of the proxy is looked
     // up directly, everything else through the VPN, as with the routes of the other platforms.
-    let dns = dns.unwrap_or(DEVICE_DNS);
-    if !dns.is_private() && !shared(dns) {
-        let servers = doc["dns"]["servers"].as_array_mut().ok_or(Error::Schema)?;
-        servers.push(json!({"type":"tcp","tag":"remote","server":dns,"detour":"proxy"}));
-        doc["dns"]["final"] = json!("remote");
-    }
+    remote_dns(&mut doc, dns.unwrap_or(DEVICE_DNS))?;
     Ok(Secret::new(doc.to_string()))
+}
+
+/// sing-box asks a public server over TCP through the VPN. A private server stays direct.
+fn remote_dns(doc: &mut Value, dns: Ipv4Addr) -> Result<bool> {
+    if dns.is_private() || shared(dns) {
+        return Ok(false);
+    }
+    let servers = doc["dns"]["servers"].as_array_mut().ok_or(Error::Schema)?;
+    servers.push(json!({"type":"tcp","tag":"remote","server":dns,"detour":"proxy"}));
+    doc["dns"]["final"] = json!("remote");
+    Ok(true)
+}
+
+/// An HTTP proxy carries only TCP and a SOCKS server may refuse UDP. The DNS queries of the
+/// device go through such a proxy over TCP, never past it.
+fn tcp_dns(doc: &mut Value, engine: Engine, dns: Ipv4Addr) -> Result<()> {
+    let (kind, section, local) = match engine {
+        Engine::SingBox => ("type", "route", "ip_cidr"),
+        Engine::Xray => ("protocol", "routing", "ip"),
+    };
+    let proxy = doc["outbounds"][0][kind].as_str();
+    if !matches!(proxy, Some("http" | "socks")) {
+        return Ok(());
+    }
+    let rule = match engine {
+        Engine::SingBox => {
+            if !remote_dns(doc, dns)? {
+                return Ok(());
+            }
+            json!({"port":53,"action":"hijack-dns"})
+        }
+        Engine::Xray => {
+            // Repeats every query over TCP to the server it was sent to.
+            doc["outbounds"].as_array_mut().ok_or(Error::Schema)?.push(
+                json!({"protocol":"dns","tag":"dns",
+                    "settings":{"rewriteNetwork":"tcp","rules":[{"action":"direct"}]},
+                    "streamSettings":{"sockopt":{"dialerProxy":"proxy"}}}),
+            );
+            json!({"type":"field","port":53,"outboundTag":"dns"})
+        }
+    };
+    // Servers in local networks are still asked directly.
+    let rules = doc[section]["rules"].as_array_mut().ok_or(Error::Schema)?;
+    let after = rules.iter().position(|r| r.get(local).is_some());
+    rules.insert(after.ok_or(Error::Schema)? + 1, rule);
+    Ok(())
 }
 
 /// 100.64.0.0/10 is in the list of local networks that go directly.
@@ -222,7 +263,16 @@ pub fn android_vpn(dns: Option<Ipv4Addr>) -> String {
 /// keeps the app itself outside the VPN, so the engine looks up the proxy server directly.
 pub fn android_tun(input: &str) -> Result<Secret<String>> {
     let (mut doc, dns) = rebuild(Engine::SingBox, input)?;
-    bind_android(&mut doc, dns.unwrap_or(DEVICE_DNS));
+    let dns = dns.unwrap_or(DEVICE_DNS);
+    bind_android(&mut doc, dns);
+    tcp_dns(&mut doc, Engine::SingBox, dns)?;
+    Ok(Secret::new(doc.to_string()))
+}
+
+/// The same for Xray, which needs no settings of the interface.
+pub fn android_xray(input: &str) -> Result<Secret<String>> {
+    let (mut doc, dns) = rebuild(Engine::Xray, input)?;
+    tcp_dns(&mut doc, Engine::Xray, dns.unwrap_or(DEVICE_DNS))?;
     Ok(Secret::new(doc.to_string()))
 }
 
@@ -409,6 +459,7 @@ pub fn linux_tun(
             }
         }
     }
+    tcp_dns(&mut doc, engine, dns)?;
     Ok(Secret::new(doc.to_string()))
 }
 
@@ -444,7 +495,7 @@ fn bind_xray(doc: &mut Value, link: &str, uplink: &str, dns: Ipv4Addr) -> Result
             opts["domainStrategy"] = json!("ForceIP");
         }
     }
-    Ok(())
+    tcp_dns(doc, Engine::Xray, dns)
 }
 
 /// Darwin engines allocate the requested utun unit and configure its addresses.
@@ -469,6 +520,7 @@ pub fn mac_tun(engine: Engine, input: &str, link: &str, uplink: &str) -> Result<
             doc["route"]["default_interface"] = json!(uplink);
             doc["dns"]["servers"] =
                 json!([{"type":"udp","tag":"local","server":dns,"bind_interface":uplink}]);
+            tcp_dns(&mut doc, engine, dns)?;
         }
         Engine::Xray => {
             bind_xray(&mut doc, link, uplink, dns)?;
@@ -599,6 +651,75 @@ mod tests {
         let default = sample(Engine::SingBox, LINK, Routing::All);
         let default = linux_tun(Engine::SingBox, default.expose(), "bydlo1", 1).unwrap();
         assert_eq!(device_dns(&default).unwrap(), DEVICE_DNS);
+    }
+
+    /// The documents of all platforms for one profile.
+    fn documents(engine: Engine, link: &str, routing: Routing<'_>) -> [Value; 4] {
+        let input = sample(engine, link, routing);
+        let input = input.expose();
+        let (windows, android) = match engine {
+            Engine::SingBox => (windows_tun(input, 1), android_tun(input)),
+            Engine::Xray => (windows_xray(input, 1, "Ethernet"), android_xray(input)),
+        };
+        [
+            linux_tun(engine, input, "bydlo1", 1),
+            mac_tun(engine, input, "utun12", "en0"),
+            android,
+            windows,
+        ]
+        .map(|doc| serde_json::from_str(doc.unwrap().expose()).unwrap())
+    }
+
+    #[test]
+    fn a_proxy_without_udp_gets_dns_over_tcp_on_every_platform() {
+        for link in ["https://u:p@example.org:443", "socks://example.org:1080"] {
+            for routing in [Routing::All, Routing::EXCEPT_RUSSIAN] {
+                for (at, doc) in documents(Engine::SingBox, link, routing).iter().enumerate() {
+                    let server =
+                        json!({"type":"tcp","tag":"remote","server":DEVICE_DNS,"detour":"proxy"});
+                    assert_eq!(doc["dns"]["servers"][1], server);
+                    assert_eq!(doc["dns"]["final"], "remote");
+                    // The name of the proxy server is still looked up directly.
+                    assert_eq!(doc["route"]["default_domain_resolver"], "local");
+                    // sing-box takes the queries itself on Windows.
+                    if at < 3 {
+                        let rule = json!({"port":53,"action":"hijack-dns"});
+                        assert_eq!(doc["route"]["rules"][1], rule);
+                    }
+                }
+                for doc in documents(Engine::Xray, link, routing) {
+                    let dns = &doc["outbounds"][2];
+                    assert_eq!(dns["settings"]["rewriteNetwork"], "tcp");
+                    assert_eq!(dns["streamSettings"]["sockopt"]["dialerProxy"], "proxy");
+                    let rules = doc["routing"]["rules"].as_array().unwrap();
+                    let at = rules.iter().position(|r| r["port"] == 53).unwrap();
+                    assert_eq!(rules[at]["outboundTag"], "dns");
+                    assert_eq!(rules[at - 1]["ip"], json!(LOCAL));
+                    // Only the lookup of the proxy server and local networks come first.
+                    assert!(rules[..at].iter().all(|r| r["outboundTag"] == "direct"));
+                    assert!(at <= 2);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn other_profiles_and_a_private_dns_server_keep_their_dns() {
+        let trojan = "trojan://fake-secret@example.org:443";
+        for doc in documents(Engine::Xray, trojan, Routing::All) {
+            assert_eq!(doc["outbounds"].as_array().unwrap().len(), 2);
+        }
+        let private = Rules {
+            dns: Some([192, 168, 1, 1].into()),
+            ..Rules::default()
+        };
+        let http = "https://u:p@example.org:443";
+        for (link, routing) in [(trojan, Routing::All), (http, Routing::Custom(&private))] {
+            for doc in &documents(Engine::SingBox, link, routing)[..3] {
+                assert_eq!(doc["dns"]["servers"].as_array().unwrap().len(), 1);
+                assert_eq!(doc["route"]["rules"].as_array().unwrap().len(), 1);
+            }
+        }
     }
 
     #[test]
@@ -748,7 +869,7 @@ mod tests {
                 "BYDLO-000000000000002a"
             );
             assert_eq!(doc["routing"]["rules"][0]["outboundTag"], "direct");
-            for o in doc["outbounds"].as_array().unwrap() {
+            for o in &doc["outbounds"].as_array().unwrap()[..2] {
                 assert_eq!(o["streamSettings"]["sockopt"]["interface"], "Ethernet 2");
             }
             assert_eq!(
@@ -790,7 +911,7 @@ mod tests {
                         }
                         Engine::Xray => {
                             assert_eq!(doc["inbounds"][0]["settings"]["name"], "bydlo0000002a");
-                            for o in doc["outbounds"].as_array().unwrap() {
+                            for o in &doc["outbounds"].as_array().unwrap()[..2] {
                                 assert_eq!(o["streamSettings"]["sockopt"]["mark"], 0x6279);
                             }
                             assert_eq!(doc["routing"]["rules"][0]["outboundTag"], "direct");

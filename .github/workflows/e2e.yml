@@ -211,6 +211,8 @@ jobs:
           sudo ip -n bydlo-t addr add 198.51.100.1/24 dev veth-t
           sudo ip -n bydlo-t addr add 203.0.113.10/32 dev lo
           for ns in bydlo-c bydlo-t; do sudo ip -n "$ns" link set lo up; done
+          # The DNS server of the target runs without root.
+          sudo ip netns exec bydlo-t sysctl -qw net.ipv4.ip_unprivileged_port_start=53
           sudo ip -n bydlo-c link set veth-c up
           sudo ip -n bydlo-t link set veth-t up
           sudo ip -n bydlo-c route add default via 198.51.100.1
