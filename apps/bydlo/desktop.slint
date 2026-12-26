@@ -485,6 +485,10 @@ export component Desktop inherits Window {
     out property <string> tray-open: @tr("Open");
     out property <string> tray-toggle: phase == Phase.idle ? @tr("Connect") : @tr("Disconnect");
     out property <string> tray-quit: @tr("Quit");
+    // Everything the tray menu shows. A hidden window has no frequent timer to notice a change.
+    callback tray-changed();
+    property <string> tray-text: root.status + root.tray-open + root.tray-toggle + root.tray-quit + (root.connection-lost ? "1" : "0") + (root.can-toggle ? "1" : "0");
+    changed tray-text => { root.tray-changed(); }
     in-out property <int> theme;
     /// Saved seed as `#rrggbb`; the runtime derives readable variants per theme.
     in-out property <string> accent-hex;

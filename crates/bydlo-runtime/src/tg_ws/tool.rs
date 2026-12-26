@@ -17,7 +17,10 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
 };
-use tokio::{sync::oneshot, task::JoinHandle};
+use tokio::{
+    sync::{oneshot, watch},
+    task::JoinHandle,
+};
 
 #[derive(Debug, Clone, Copy, thiserror::Error, PartialEq, Eq)]
 pub enum ToolError {
@@ -231,22 +234,24 @@ fn set(flag: &Option<Arc<AtomicBool>>) -> bool {
     flag.as_ref().is_some_and(|f| f.load(Ordering::Relaxed))
 }
 
-/// A warning stays only while the problem does.
-fn note(event: &Event, client: &AtomicBool, domains: &AtomicBool) {
+/// A warning stays only while the problem does. Returns whether a warning changed.
+fn note(event: &Event, client: &AtomicBool, domains: &AtomicBool) -> bool {
     let (flag, failed) = match event {
         Event::Failed(Error::Domains) => (domains, true),
         Event::Domains => (domains, false),
         Event::Failed(_) => (client, true),
         Event::Connected => (client, false),
-        Event::Ended(_) => return,
+        Event::Ended(_) => return false,
     };
-    flag.store(failed, Ordering::Relaxed);
+    flag.swap(failed, Ordering::Relaxed) != failed
 }
 
 #[allow(missing_debug_implementations)] // Contains the Telegram URI.
 pub struct Telegram {
     stop: oneshot::Sender<()>,
     task: JoinHandle<super::Result<()>>,
+    /// Closed when the proxy ends.
+    changes: watch::Receiver<()>,
     link: Secret<Zeroizing<String>>,
     client_error: Arc<AtomicBool>,
     domains_error: Arc<AtomicBool>,
@@ -280,6 +285,7 @@ impl Telegram {
         let client_error = Arc::new(AtomicBool::new(false));
         let domains_error = Arc::new(AtomicBool::new(false));
         let (failed, no_domains) = (client_error.clone(), domains_error.clone());
+        let (changed, changes) = watch::channel(());
         let task = tokio::spawn(async move {
             let _lock = lock;
             proxy
@@ -288,13 +294,18 @@ impl Telegram {
                         let _ = rx.await;
                     },
                     move |host| log.telegram(host),
-                    move |event| note(&event, &failed, &no_domains),
+                    move |event| {
+                        if note(&event, &failed, &no_domains) {
+                            changed.send_replace(());
+                        }
+                    },
                 )
                 .await
         });
         Ok(Self {
             stop,
             task,
+            changes,
             link,
             client_error,
             domains_error,
@@ -306,7 +317,12 @@ impl Telegram {
     }
 
     pub fn finished(&self) -> bool {
-        self.task.is_finished()
+        self.task.is_finished() || self.changes.has_changed().is_err()
+    }
+
+    /// Notified about a new or cleared warning and closed at the end of the proxy.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changes.clone()
     }
 
     pub fn client_failed(&self) -> bool {
@@ -561,9 +577,12 @@ pub(super) mod tests {
 
     pub(in crate::tg_ws) fn fake(crash: bool) -> Telegram {
         let (stop, rx) = oneshot::channel();
+        let (changed, changes) = watch::channel(());
         Telegram {
             stop,
+            changes,
             task: tokio::spawn(async move {
+                let _changed = changed;
                 if crash {
                     return Err(Error::Socket);
                 }
@@ -579,9 +598,8 @@ pub(super) mod tests {
     #[tokio::test]
     async fn failure_invalidates_link_and_restart_can_stop_cleanly() {
         let mut slot = Some(fake(true));
-        while !slot.as_ref().unwrap().finished() {
-            tokio::task::yield_now().await;
-        }
+        let mut changes = slot.as_ref().unwrap().changes();
+        assert!(changes.changed().await.is_err());
         let failed = slot.take_if(|t| t.finished()).unwrap();
         assert!(failed.link().is_none());
         assert_eq!(failed.finish(false).await, Err(ToolError::Stopped));

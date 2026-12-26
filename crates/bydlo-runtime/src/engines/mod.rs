@@ -233,6 +233,8 @@ struct Supervisor<R> {
     active: Option<Active>,
     /// BYDLO itself runs with administrator rights.
     elevated: bool,
+    /// The user sees the traffic counters.
+    traffic_shown: watch::Receiver<bool>,
 }
 impl<R: Runner> Supervisor<R> {
     fn new(policy: SafetyPolicy, runner: R) -> Self {
@@ -256,6 +258,7 @@ impl<R: Runner> Supervisor<R> {
             tun_stop_limit: limits::APP_TUN_STOP,
             active: None,
             elevated: false,
+            traffic_shown: watch::channel(true).1,
         }
     }
     async fn launch(&mut self, connection: &Connection<'_>) -> Result<(), Error> {
@@ -330,6 +333,7 @@ impl<R: Runner> Supervisor<R> {
         limit: Duration,
     ) -> Result<(), Error> {
         let meter = self.streams.meter.clone();
+        let shown = self.traffic_shown.clone();
         let (tx, rx) = oneshot::channel();
         let state = self.streams.state.clone();
         let logs = self.streams.logs.clone();
@@ -343,7 +347,7 @@ impl<R: Runner> Supervisor<R> {
             // The reader is cancelled with this engine, including restart and shutdown.
             let result = tokio::select! {
                 _ = async {
-                    if let Some(client) = counters { client.observe(meter).await; }
+                    if let Some(client) = counters { client.observe(meter, shown).await; }
                     std::future::pending::<()>().await
                 } => unreachable!(),
                 _ = rx => {
@@ -443,7 +447,7 @@ pub fn install_openvpn_driver(policy: SafetyPolicy) -> Result<(), Error> {
 
 /// Session factory. Mock selection happens before resolving a component or reading a profile.
 pub fn session(policy: SafetyPolicy) -> impl Engine {
-    session_with_options(policy, false, Default::default()).0
+    session_with_options(policy, false, Default::default(), watch::channel(true).1).0
 }
 
 /// System proxy requires the mixed HTTP/SOCKS listener on Windows and Linux.
@@ -451,6 +455,7 @@ pub(crate) fn session_with_options(
     policy: SafetyPolicy,
     system_proxy: bool,
     journal: crate::network::RequestLog,
+    traffic_shown: watch::Receiver<bool>,
 ) -> (impl Engine, watch::Receiver<Meter>) {
     let policy = policy.with_process();
     let engine = if policy.engine_mode() == EngineMode::Mock {
@@ -464,6 +469,7 @@ pub(crate) fn session_with_options(
             guardian::Guardian { system_proxy },
         );
         supervisor.journal = journal;
+        supervisor.traffic_shown = traffic_shown;
         supervisor.elevated = bydlo_platform::is_elevated();
         Session::Desktop(supervisor)
     };

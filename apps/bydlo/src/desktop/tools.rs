@@ -17,11 +17,14 @@ use std::{
 };
 use tokio::runtime::Runtime;
 
+use super::Wake;
+
 pub(super) fn telegram(
     ui: &Desktop,
     policy: SafetyPolicy,
     store: Arc<Store>,
     client: Option<Client<Https>>,
+    wake: Wake,
 ) -> Rc<RefCell<Option<Telegram>>> {
     let tool = Rc::new(RefCell::new(None::<Telegram>));
     let state = tool.clone();
@@ -61,6 +64,7 @@ pub(super) fn telegram(
         let store = store.clone();
         let state = state.clone();
         let weak = weak.clone();
+        let wake = wake.clone();
         let log = client.as_ref().map(Client::request_log).unwrap_or_default();
         let domains = client
             .clone()
@@ -79,6 +83,9 @@ pub(super) fn telegram(
             match result {
                 Ok(next) => {
                     ui.set_tg(next.is_some());
+                    if let Some(proxy) = &next {
+                        wake.follow(proxy.changes());
+                    }
                     *state.borrow_mut() = next;
                 }
                 Err(error) => {
@@ -97,7 +104,10 @@ pub(super) fn telegram(
 }
 
 /// Zapret runs in the helper. Returns the poll step for the UI timer.
-pub(super) fn zapret(ui: &Desktop) -> Box<dyn Fn(&Desktop)> {
+pub(super) fn zapret(
+    ui: &Desktop,
+    #[cfg_attr(not(any(windows, target_os = "linux")), allow(unused_variables))] wake: Wake,
+) -> Box<dyn Fn(&Desktop)> {
     use bydlo_runtime::zapret::Platform;
     let platform = if cfg!(windows) {
         Platform::Windows
@@ -143,6 +153,7 @@ pub(super) fn zapret(ui: &Desktop) -> Box<dyn Fn(&Desktop)> {
                 exclude: String::new(),
             };
             ui.set_zap_busy(true);
+            let wake = wake.clone();
             let state = state.clone();
             let weak = weak.clone();
             if slint::spawn_local(async move {
@@ -154,6 +165,7 @@ pub(super) fn zapret(ui: &Desktop) -> Box<dyn Fn(&Desktop)> {
                     }
                     None => match tokio::spawn(ZapretSession::start(settings)).await {
                         Ok(Ok(session)) => {
+                            wake.follow(session.changes());
                             *state.borrow_mut() = Some(session);
                             (true, true)
                         }

@@ -173,7 +173,8 @@ impl Profiles {
         let proxy = options.system_proxy;
         let (stop, shutdown) = oneshot::channel();
         let (first_start, connected) = oneshot::channel();
-        let (engine, meter) = engines::session_with_options(policy, proxy, log);
+        let (shown, traffic_shown) = watch::channel(true);
+        let (engine, meter) = engines::session_with_options(policy, proxy, log, traffic_shown);
         let state = engine.state();
         let events = engine.logs();
         let startup = if at_launch {
@@ -225,6 +226,7 @@ impl Profiles {
             split_openvpn,
             events,
             meter,
+            shown,
             stop: Some(stop),
             connected,
             waiting,
@@ -276,6 +278,8 @@ pub struct Session {
     pub split_openvpn: bool,
     events: tokio::sync::broadcast::Receiver<bydlo_core::redaction::Event>,
     meter: watch::Receiver<crate::network::counters::Meter>,
+    /// Nobody asks the engine for its counters while this is false.
+    shown: watch::Sender<bool>,
     stop: Option<oneshot::Sender<()>>,
     connected: oneshot::Receiver<()>,
     waiting: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -292,6 +296,22 @@ mod diagnostics;
 pub use crate::diagnostics::Diagnostics;
 
 impl Session {
+    /// Notified about each step of the connection and closed at its end.
+    pub fn changes(&self) -> watch::Receiver<engines::State> {
+        self.state.clone()
+    }
+
+    /// The engine is gone. The result of `task` is ready or a moment away.
+    pub fn finished(&self) -> bool {
+        self.task.is_finished() || self.state.has_changed().is_err()
+    }
+
+    /// The traffic counters are visible. The first ones after a pause come at once.
+    pub fn show_traffic(&self, shown: bool) {
+        self.shown
+            .send_if_modified(|now| std::mem::replace(now, shown) != shown);
+    }
+
     /// Current continuous connection. A reconnect starts a new engine and resets both totals.
     pub fn stats(&self) -> SessionStats {
         let meter = *self.meter.borrow();
@@ -310,7 +330,10 @@ impl Session {
 
     /// The first start failed for a reason that may pass, and another one follows.
     pub fn waiting(&self) -> bool {
-        self.stop.is_some() && self.waiting.load(std::sync::atomic::Ordering::Relaxed)
+        self.stop.is_some()
+            && self.waiting.load(std::sync::atomic::Ordering::Relaxed)
+            // The flag is cleared a moment after the state changes.
+            && *self.state.borrow() != engines::State::Running
     }
 
     /// Called only on terminal failure, after the retry loop has finished.
@@ -574,6 +597,7 @@ mod tests {
             stop: Some(stop),
             connected,
             meter: watch::channel(Default::default()).1,
+            shown: watch::channel(true).0,
             state: watch::channel(engines::State::Stopped).1,
             task: tokio::spawn(async { Err(engines::Error::Exited) }),
         };
@@ -613,7 +637,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(session.stats().bytes, None);
+        assert!(!session.finished());
         session.stop();
+        let mut changes = session.changes();
+        while changes.changed().await.is_ok() {}
+        assert!(session.finished());
         (&mut session.task).await.unwrap().unwrap();
         assert!(!session.take_disconnect());
     }

@@ -14,7 +14,13 @@ use slint::ComponentHandle;
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use tokio::runtime::Runtime;
 
-pub(super) fn bind(ui: &Desktop, policy: SafetyPolicy, state: Rc<RefCell<Vpn>>, store: Arc<Store>) {
+pub(super) fn bind(
+    ui: &Desktop,
+    policy: SafetyPolicy,
+    state: Rc<RefCell<Vpn>>,
+    store: Arc<Store>,
+    wake: super::Wake,
+) {
     openvpn_actions(ui, policy, state.clone(), store.clone());
     helper_action(ui, policy);
     restore_action(ui, policy);
@@ -34,6 +40,9 @@ pub(super) fn bind(ui: &Desktop, policy: SafetyPolicy, state: Rc<RefCell<Vpn>>, 
         if let Some(ui) = weak.upgrade() {
             let connecting = ui.get_phase() == Phase::Idle;
             state.borrow_mut().toggle(&ui, policy, &store);
+            if connecting && let Some(session) = &state.borrow().session {
+                wake.follow(session.changes());
+            }
             if connecting && ui.get_phase() == Phase::Connecting {
                 ui.invoke_profile_selected(ui.get_selected());
             }
@@ -164,7 +173,8 @@ impl Vpn {
             return;
         };
         self.diagnostics.collect(session);
-        if session.task.is_finished() {
+        session.show_traffic(ui.window().is_visible());
+        if session.finished() {
             let result = tokio::runtime::Handle::current().block_on(&mut session.task);
             self.diagnostics.collect(session);
             if let Ok(Err(error)) = &result {
