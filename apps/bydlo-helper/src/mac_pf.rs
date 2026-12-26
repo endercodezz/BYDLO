@@ -56,7 +56,8 @@ impl<R: FnMut(&[&str], &str) -> io::Result<String>> Pf<R> {
 
     /// Safe to repeat, also after a restart of the computer.
     pub fn remove(&mut self, dir: &Path) -> io::Result<()> {
-        // An empty ruleset replaces the rules and the table of the anchor.
+        // An empty ruleset replaces the rules. PF drops the table by itself when the last
+        // connection that the rules made expires.
         (self.0)(&["-a", ANCHOR, "-f", "-"], "")?;
         let path = dir.join(TOKEN);
         let token = match fs::read_to_string(&path) {
