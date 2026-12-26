@@ -21,7 +21,7 @@ const ACCESS: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 /// that an earlier version left there.
 pub(super) fn protect(state: &Path) -> io::Result<()> {
     match std::fs::create_dir(state) {
-        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
         _ => apply(state, ACCESS),
     }
 }
