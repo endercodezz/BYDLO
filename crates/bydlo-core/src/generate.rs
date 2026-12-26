@@ -289,6 +289,17 @@ fn valid_tuic(key: &str, value: &str) -> bool {
     }
 }
 
+/// Both engines know only Vision. In sing-box it never blocks UDP 443, so the separate Xray
+/// value for that has no other name there.
+fn flow(value: &str, sing: bool) -> Result<&str> {
+    const VISION: &str = "xtls-rprx-vision";
+    match value {
+        VISION => Ok(VISION),
+        "xtls-rprx-vision-udp443" => Ok(if sing { VISION } else { value }),
+        _ => Err(Error::Option),
+    }
+}
+
 struct Stream<'a> {
     security: &'a str,
     tls: Value,
@@ -332,17 +343,18 @@ fn stream_settings<'a>(
     let (mut obfs, mut obfs_password) = (None, None);
     for (key, value) in input.options.expose() {
         match key.as_str() {
-            "allowInsecure" | "insecure" if value == "0" => (),
-            "headerType" if !ws && !quic && value == "none" => (),
-            "headerType" if kind == Kind::Vless && matches!(value.as_str(), "" | "none") => (),
-            "host" if (ws || kind == Kind::Vless) && value.is_empty() => (),
+            "allowInsecure" | "insecure" | "allow_insecure" | "disable_sni"
+                if matches!(value.as_str(), "" | "0" | "false") => {}
+            "headerType" if value == "none" => (),
+            // Panels write every field of their form. An empty one says nothing.
+            "alpn" | "encryption" | "flow" | "fp" | "headerType" | "host" | "mode" | "path"
+            | "serviceName" | "sid" | "spx"
+                if value.is_empty() => {}
             // REALITY crawler path is optional and has no sing-box equivalent.
             "spx" if reality && value.starts_with('/') && !value.chars().any(char::is_control) => {}
             "pbk" if !reality && value.is_empty() => (),
-            "fp" | "alpn" if value.is_empty() => (),
-            "path" if value.is_empty() => (),
             "encryption" if kind == Kind::Vless && value == "none" => (),
-            "flow" if kind == Kind::Vless => auth["flow"] = json!(value),
+            "flow" if kind == Kind::Vless => auth["flow"] = json!(flow(value, sing)?),
             "path" | "host" if ws && value.chars().any(char::is_control) => {
                 return Err(Error::Option);
             }
@@ -351,6 +363,9 @@ fn stream_settings<'a>(
             "host" if ws => websocket["host"] = json!(value),
             "serviceName" | "path" | "host" | "type"
                 if kind == Kind::Vmess && (value.is_empty() || value == "none") => {}
+            // WebSocket runs over HTTP/1.1. Without a list both engines offer exactly that; with
+            // `h2` in it the server may choose HTTP/2, and the handshake fails.
+            "alpn" if ws && security != "none" => (),
             "fp" if security != "none" => options.fingerprint = Some(value),
             "pbk" if reality && !value.is_empty() => options.public_key = Some(value),
             "sid" if reality => options.short_id = value,
