@@ -1,10 +1,11 @@
 //! Reverse management channel. Only the helper chooses the endpoint and commands.
-use bydlo_helper::cancel;
+use bydlo_helper::{cancel, openvpn::monitor};
 use process_wrap::std::ChildWrapper;
 use std::{
     io::{self, BufRead, BufReader, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
     sync::mpsc,
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 use windows_sys::Win32::{
@@ -84,20 +85,29 @@ pub(super) fn accept(
     Err(io::ErrorKind::TimedOut.into())
 }
 
-pub(super) fn connect(mut socket: &TcpStream, deadline: Instant) -> io::Result<()> {
-    // Subscribe before releasing the initial hold. Do not hold subsequent reconnects.
+/// Returns the thread that follows the state for the rest of the session.
+pub(super) fn connect(mut socket: &TcpStream, deadline: Instant) -> io::Result<JoinHandle<()>> {
+    // Subscribe before releasing the initial hold.
     socket.write_all(b"state on\nhold off\nhold release\n")?;
-    let mut reader = BufReader::new(socket.try_clone()?);
+    let (rx, follower) = follow(BufReader::new(socket.try_clone()?))?;
+    cancel::receive(&rx, deadline.saturating_duration_since(Instant::now()))??;
+    Ok(follower)
+}
+
+type Ready = mpsc::Receiver<io::Result<()>>;
+
+/// Reports the first connection and then reads on until the tunnel changes. As on Linux and
+/// macOS, a reconnection ends the session, and the app starts the next one with a clean state.
+fn follow(mut input: impl BufRead + Send + 'static) -> io::Result<(Ready, JoinHandle<()>)> {
     let (tx, rx) = mpsc::sync_channel(1);
-    std::thread::Builder::new().spawn(move || {
-        let result = wait_ready(&mut reader);
+    let follower = std::thread::Builder::new().spawn(move || {
+        let result = wait_ready(&mut input);
         let ready = result.is_ok();
         if tx.send(result).is_ok() && ready {
-            // Keep consuming notifications for the lifetime of the child.
-            let _ = io::copy(&mut reader, &mut io::sink());
+            monitor(input);
         }
     })?;
-    cancel::receive(&rx, deadline.saturating_duration_since(Instant::now()))?
+    Ok((rx, follower))
 }
 
 fn wait_ready(input: &mut impl BufRead) -> io::Result<()> {
@@ -175,6 +185,32 @@ mod tests {
             wait_ready(&mut &vec![b'x'; 8192][..]).unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn a_reconnection_ends_the_session_and_notifications_do_not() {
+        for change in [
+            ">STATE:9,RECONNECTING,ping-restart,,,\r\n",
+            ">STATE:9,CONNECTED,SUCCESS,10.8.0.3,,\r\n",
+            ">FATAL:private detail\r\n",
+        ] {
+            let (output, mut input) = io::pipe().unwrap();
+            let (ready, follower) = follow(BufReader::new(output)).unwrap();
+            input
+                .write_all(b">INFO:hello\r\n>STATE:2,CONNECTED,SUCCESS,10.8.0.2,,\r\n")
+                .unwrap();
+            ready.recv().unwrap().unwrap();
+            input
+                .write_all(
+                    b">BYTECOUNT:1,2\r\n>LOG:3,I,TLS: soft reset\r\n>INFO:x\r\nSUCCESS: y\r\n",
+                )
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!follower.is_finished());
+            input.write_all(change.as_bytes()).unwrap();
+            // The pipe is still open, so only the change can end the thread.
+            follower.join().unwrap();
+        }
     }
 
     #[test]

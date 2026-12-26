@@ -75,6 +75,8 @@ impl<B: Platform> Network<B> {
         // A transient failure must leave RestoreNetwork available over IPC. A damaged
         // journal is reported there too instead of stopping the service.
         let _ = network.recover();
+        // The lease is held, so no other service uses these directories.
+        crate::files::sweep(dir);
         Ok(network)
     }
     fn idle(&self) -> Result<(), Refusal> {

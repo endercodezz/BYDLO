@@ -456,7 +456,7 @@ impl Os for WindowsAwg {
         }
         let package = Package::current(Id::AmneziaWg).map_err(io::Error::other)?;
         // A fresh directory prevents reuse of an unverified extracted binary.
-        let files = tempfile::tempdir_in(self.dir.join("helper-state"))?;
+        let files = bydlo_helper::files::session_dir(&self.dir.join("helper-state"))?;
         let binary = package
             .install_offline(files.path(), &self.dir)
             .map_err(io::Error::other)?;

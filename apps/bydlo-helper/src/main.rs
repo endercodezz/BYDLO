@@ -3,7 +3,8 @@
 //! ```text
 //! bydlo-helper serve --owner <UID|SID>     run as the system service
 //! bydlo-helper install --owner <UID|SID>   register the service (elevated)
-//! bydlo-helper uninstall                   remove the service (elevated)
+//! bydlo-helper uninstall [--purge]         remove the service (elevated). On Windows `--purge`
+//!                                          also removes its state after a complete rollback
 //! ```
 //!
 //! The safety policy is checked before anything else, so the helper never acts in a
@@ -19,6 +20,8 @@ mod windows_awg;
 mod windows_openvpn;
 #[cfg(windows)]
 mod windows_process;
+#[cfg(windows)]
+mod windows_state;
 #[cfg(windows)]
 mod windows_tun;
 #[cfg(windows)]
@@ -44,7 +47,7 @@ use std::process::ExitCode;
 enum Command {
     Serve(Owner),
     Install(Owner),
-    Uninstall,
+    Uninstall { purge: bool },
 }
 
 fn parse(args: &[String]) -> Result<Command> {
@@ -64,7 +67,10 @@ fn parse(args: &[String]) -> Result<Command> {
     match args.split_first() {
         Some((command, rest)) if command == "serve" => Ok(Command::Serve(owner(rest)?)),
         Some((command, rest)) if command == "install" => Ok(Command::Install(owner(rest)?)),
-        Some((command, [])) if command == "uninstall" => Ok(Command::Uninstall),
+        Some((command, [])) if command == "uninstall" => Ok(Command::Uninstall { purge: false }),
+        Some((command, [flag])) if cfg!(windows) && command == "uninstall" && flag == "--purge" => {
+            Ok(Command::Uninstall { purge: true })
+        }
         _ => bail!("usage: bydlo-helper serve|install --owner <UID|SID> | uninstall"),
     }
 }
@@ -77,11 +83,14 @@ fn execute(command: Command, policy: SafetyPolicy) -> Result<()> {
             let exe = std::env::current_exe().context("cannot locate the helper binary")?;
             install::install(&exe, &owner).context("cannot install the helper service")
         }
-        Command::Uninstall => {
+        #[cfg_attr(not(windows), allow(unused_variables))]
+        Command::Uninstall { purge } => {
             refuse_on_nixos()?;
             install::uninstall(
                 #[cfg(target_os = "macos")]
                 policy,
+                #[cfg(windows)]
+                purge,
             )
             .context("cannot remove the helper service")
         }
@@ -209,7 +218,11 @@ mod tests {
             parse(&args(&format!("install --owner {OWNER}"))),
             Ok(Command::Install(_))
         ));
-        assert!(matches!(parse(&args("uninstall")), Ok(Command::Uninstall)));
+        assert!(matches!(
+            parse(&args("uninstall")),
+            Ok(Command::Uninstall { purge: false })
+        ));
+        assert_eq!(parse(&args("uninstall --purge")).is_ok(), cfg!(windows));
         for bad in [
             "",
             "serve",

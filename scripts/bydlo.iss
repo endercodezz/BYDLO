@@ -64,6 +64,8 @@ ru.HelperTask=Установить службу BYDLO Helper (режим «Вс�
 en.HelperTask=Install the BYDLO Helper service (device mode, AmneziaWG, OpenVPN, Zapret)
 ru.HelperFailed=Не удалось установить службу BYDLO Helper. BYDLO работает в режиме «Прокси»; службу можно установить позже командой из docs/TESTING.md.
 en.HelperFailed=Could not install the BYDLO Helper service. BYDLO works in proxy mode; the service can be installed later with the command from docs/TESTING.md.
+ru.HelperBusy=Не удалось остановить службу BYDLO Helper. Отключитесь в BYDLO и повторите. Если не поможет, перезагрузите компьютер.
+en.HelperBusy=Could not stop the BYDLO Helper service. Disconnect in BYDLO and try again. If that does not help, restart the computer.
 ru.Launch=Запустить BYDLO
 en.Launch=Start BYDLO
 
@@ -93,19 +95,35 @@ Name: "{autodesktop}\BYDLO"; Filename: "{app}\bydlo.exe"; Tasks: desktopicon
 [Run]
 Filename: "{app}\bydlo.exe"; Description: "{cm:Launch}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
-[UninstallRun]
-; Stopping the service lets the helper roll back its network changes (ADR-0004).
-Filename: "{app}\bydlo-helper.exe"; Parameters: "uninstall"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveHelper"
-
 [Code]
-// Remove an earlier helper service so its executable can be replaced.
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+// The helper rolls back its network changes, stops and removes its service (ADR-0004).
+function RemoveHelper(const Parameters: String): Boolean;
 var
+  Helper: String;
   Code: Integer;
 begin
-  if FileExists(ExpandConstant('{app}\bydlo-helper.exe')) then
-    Exec(ExpandConstant('{app}\bydlo-helper.exe'), 'uninstall', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Helper := ExpandConstant('{app}\bydlo-helper.exe');
+  Result := True;
+  if FileExists(Helper) then
+    Result := Exec(Helper, Parameters, '', SW_HIDE, ewWaitUntilTerminated, Code) and (Code = 0);
+end;
+
+// Remove an earlier helper service so its executable can be replaced.
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
   Result := '';
+  if not RemoveHelper('uninstall') then
+    Result := CustomMessage('HelperBusy');
+end;
+
+// Before any file is removed. The journal stays if some changes could not be undone.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usUninstall) and not RemoveHelper('uninstall --purge') then
+  begin
+    SuppressibleMsgBox(CustomMessage('HelperBusy'), mbError, MB_OK, IDOK);
+    Abort;
+  end;
 end;
 
 // The helper accepts only its owner: the user who started Setup, not the administrator

@@ -36,7 +36,7 @@ fn status(state: ServiceState, accept: ServiceControlAccept, code: u32) -> Servi
         exit_code: ServiceExitCode::Win32(code),
         checkpoint: 0,
         // A stop first cancels a start in progress and rolls it back.
-        wait_hint: limits::app(limits::TUN_STOP),
+        wait_hint: limits::SERVICE_STOP,
         process_id: None,
     }
 }
