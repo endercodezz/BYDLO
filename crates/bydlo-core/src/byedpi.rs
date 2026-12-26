@@ -153,7 +153,7 @@ mod tests {
     #[test]
     fn exclusions_and_dns_of_the_user_apply() {
         let rules = Rules {
-            domains: vec!["example.org".into()],
+            domains: [String::from("example.org")].into(),
             dns: Some(Ipv4Addr::new(9, 9, 9, 9)),
             ..Rules::default()
         };

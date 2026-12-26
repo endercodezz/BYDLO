@@ -265,7 +265,10 @@ fn android_main(app: slint::android::AndroidApp) {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
-    use slint::platform::{PointerEventButton, WindowEvent};
+    use slint::{
+        Model,
+        platform::{PointerEventButton, WindowEvent},
+    };
 
     /// One testing backend for every test of this crate.
     pub(crate) fn platform() {
