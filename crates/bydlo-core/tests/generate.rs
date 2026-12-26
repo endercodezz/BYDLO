@@ -186,6 +186,68 @@ fn empty_websocket_host_and_path_are_omitted() {
 }
 
 #[test]
+fn a_websocket_name_missing_from_the_link_comes_from_the_other_one() {
+    let id = "12345678-1234-4123-8123-123456789abc";
+    // (options, name for TLS, `Host` header)
+    let cases = [
+        (
+            "&host=cdn.example.org",
+            Some("cdn.example.org"),
+            Some("cdn.example.org"),
+        ),
+        (
+            "&host=cdn.example.org:8443",
+            Some("cdn.example.org"),
+            Some("cdn.example.org:8443"),
+        ),
+        (
+            "&sni=cdn.example.org",
+            Some("cdn.example.org"),
+            Some("cdn.example.org"),
+        ),
+        (
+            "&sni=a.example.org&host=b.example.org",
+            Some("a.example.org"),
+            Some("b.example.org"),
+        ),
+        ("&host=192.0.2.2", None, Some("192.0.2.2")),
+        ("", None, None),
+    ];
+    let names = |url: &str, engine| {
+        let config = generate(engine, &parse_link(url).unwrap(), Mode::Tun, Routing::All).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(config.expose()).unwrap();
+        let out = &doc["outbounds"][0];
+        let (name, host) = match engine {
+            Engine::SingBox => (
+                &out["tls"]["server_name"],
+                &out["transport"]["headers"]["Host"],
+            ),
+            Engine::Xray => {
+                let stream = &out["streamSettings"];
+                (
+                    &stream["tlsSettings"]["serverName"],
+                    &stream["wsSettings"]["host"],
+                )
+            }
+        };
+        let text = |value: &serde_json::Value| value.as_str().map(str::to_owned);
+        (text(name), text(host))
+    };
+    for engine in [Engine::SingBox, Engine::Xray] {
+        for auth in [format!("vless://{id}"), "trojan://sample".into()] {
+            for (options, name, host) in cases {
+                let url = format!("{auth}@192.0.2.1:443?type=ws&security=tls{options}");
+                let expected = (name.map(str::to_owned), host.map(str::to_owned));
+                assert_eq!(names(&url, engine), expected, "{options}");
+            }
+        }
+        // Without TLS there is nothing to name.
+        let plain = format!("vless://{id}@192.168.0.1:80?type=ws&security=none&host=a.example.org");
+        assert_eq!(names(&plain, engine), (None, Some("a.example.org".into())));
+    }
+}
+
+#[test]
 fn explicit_link_defaults_match_omitted_options() {
     let prefix = "vless://12345678-1234-4123-8123-123456789abc@example.org:443?type=tcp&";
     for (security, option) in [

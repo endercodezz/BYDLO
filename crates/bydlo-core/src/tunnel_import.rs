@@ -61,6 +61,9 @@ fn field(name: &str) -> &str {
         "Address",
         "DNS",
         "MTU",
+        "ListenPort",
+        "FwMark",
+        "SaveConfig",
         "PublicKey",
         "PresharedKey",
         "Endpoint",
@@ -253,9 +256,20 @@ pub fn wireguard(input: &str) -> Result<WireGuard, Invalid> {
         .ok_or(Invalid(1))?;
     let mut dns = vec![];
     if let Some(list) = interface.remove("DNS") {
-        for ip in list.split(',') {
-            dns.push(ip.trim().parse().map_err(|_| Invalid(1))?)
+        for item in list.split(',').map(str::trim) {
+            match item.parse() {
+                Ok(ip) => dns.push(ip),
+                // A search domain, as in `wg-quick`. A short address such as `10.8.0` is an
+                // error: `host` completes it to an IP.
+                Err(_) if host(item).is_ok_and(|name| name.parse::<IpAddr>().is_err()) => (),
+                Err(_) => return Err(Invalid(1)),
+            }
         }
+    }
+    // `wg-quick save` writes these. BYDLO chooses the port and the routes itself and never
+    // changes the file.
+    for name in ["ListenPort", "FwMark", "SaveConfig"] {
+        interface.remove(name);
     }
     let mtu = match interface.remove("MTU") {
         Some(v) => Some(v.parse::<u16>().map_err(|_| Invalid(1))?),
