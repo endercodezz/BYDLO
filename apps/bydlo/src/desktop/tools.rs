@@ -103,23 +103,29 @@ pub(super) fn telegram(
     tool
 }
 
-/// Zapret runs in the helper. Returns the poll step for the UI timer.
+/// Zapret, or tpws on macOS, runs in the helper. Returns the poll step for the UI timer.
 pub(super) fn zapret(
     ui: &Desktop,
-    #[cfg_attr(not(any(windows, target_os = "linux")), allow(unused_variables))] wake: Wake,
+    #[cfg_attr(
+        not(any(windows, target_os = "linux", target_os = "macos")),
+        allow(unused_variables)
+    )]
+    wake: Wake,
 ) -> Box<dyn Fn(&Desktop)> {
     use bydlo_runtime::zapret::Platform;
     let platform = if cfg!(windows) {
         Platform::Windows
+    } else if cfg!(target_os = "macos") {
+        Platform::MacOs
     } else {
         Platform::Linux
     };
     let strategies = platform.strategies();
     let labels: Vec<slint::SharedString> = strategies.iter().map(|s| s.label().into()).collect();
     ui.set_zap_strategies(Rc::new(slint::VecModel::from(labels)).into());
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let slot = Rc::new(RefCell::new(None::<bydlo_runtime::zapret::ZapretSession>));
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     let state = slot.clone();
     let weak = ui.as_weak();
     ui.on_zapret(move || {
@@ -129,7 +135,7 @@ pub(super) fn zapret(
         if mock {
             ui.set_zap(!ui.get_zap());
         }
-        #[cfg(any(windows, target_os = "linux"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if !mock {
             use bydlo_runtime::zapret::{GameFilter, Settings, ZapretSession};
             if ui.get_zap_busy() {
@@ -144,6 +150,8 @@ pub(super) fn zapret(
             let settings = Settings {
                 strategy,
                 game_filter: match ui.get_zap_game() {
+                    // tpws has no game filter, and the choice is not shown.
+                    _ if ui.get_zap_tpws() => GameFilter::Off,
                     1 => GameFilter::Tcp,
                     2 => GameFilter::Udp,
                     3 => GameFilter::All,
@@ -186,7 +194,7 @@ pub(super) fn zapret(
             }
         }
     });
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     return Box::new(move |ui: &Desktop| {
         if slot.borrow().as_ref().is_some_and(|s| s.is_finished()) {
             slot.borrow_mut().take();
@@ -194,7 +202,7 @@ pub(super) fn zapret(
             ui.set_notice(Notice::ZapretStopped);
         }
     });
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     Box::new(|_: &Desktop| {})
 }
 

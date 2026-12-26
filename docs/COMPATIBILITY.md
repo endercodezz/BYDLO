@@ -39,7 +39,7 @@
 |---|---|---|---|---|
 | TgWsProxy: локальный порт, ключ, резервный TCP | ✅ | 🧩 | 🧩 | 🧩 работает и при закрытом окне ¹⁶ |
 | TgWsProxy: доступ из LAN, PROXY v1, Fake TLS, Worker и CF-домены | 🧩 | 🧩 | 🧩 | 🧩 |
-| Zapret | 🧩 x64: zapret2 + стратегии Flowseal; ARM64 ⏳ после 0.9.0 — нет подписанного WinDivert ([#980](https://github.com/endercodezz/BYDLO/issues/980)) | 🧩 `nfqws2` + nftables ⁷ | ⏳ ⁸ | ⏳ ⁸ |
+| Обход DPI | 🧩 x64: Zapret (zapret2 + стратегии Flowseal); ARM64 ⏳ после 0.9.0 — нет подписанного WinDivert ([#980](https://github.com/endercodezz/BYDLO/issues/980)) | 🧩 Zapret: `nfqws2` + nftables ⁷ | 🧩 Apple Silicon: `tpws`, только TCP ⁸ | ⏳ ⁸ |
 
 ### Приложение и система
 
@@ -101,8 +101,8 @@
    Через туннель идёт весь трафик. Профили с `route-nopull`, `net_gateway`, `block-local` или `tls-ciphersuites`
    не подключаются.
 7. Нужен `nft`. В 0.9.0 для Linux Zapret войдёт только после ручной проверки.
-8. Ядро zapret2 не поддерживает macOS, а `nfqws2` на Android требует root. В 0.9.0 войдут `tpws`
-   на macOS ([#977](https://github.com/endercodezz/BYDLO/issues/977)) и ByeDPI на Android
+8. Ядро zapret2 не поддерживает macOS, поэтому там работает [`tpws`](ARCHITECTURE.md#adr-0019-tpws-на-macos). Он не изменяет QUIC
+   и другой UDP и не действует на программы, запущенные от root. `nfqws2` на Android требует root, в 0.9.0 войдёт ByeDPI
    ([#978](https://github.com/endercodezz/BYDLO/issues/978)).
 9. Без трея закрытие окна завершает приложение.
 10. Подробнее — в [требованиях Linux](#требования-linux).

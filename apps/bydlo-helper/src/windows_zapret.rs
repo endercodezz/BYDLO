@@ -5,7 +5,7 @@
 use bydlo_runtime::{
     components::{Id, Package},
     safety::{GuardedAction, SafetyPolicy, ensure_process_allows},
-    zapret::{Backend, Driver, Nft, Plan, Platform, Session},
+    zapret::{Backend, Driver, Firewall, Plan, Platform, Session},
 };
 use process_wrap::std::{ChildWrapper, CommandWrap};
 use serde::{Deserialize, Serialize};
@@ -284,7 +284,7 @@ impl Backend for Zapret {
         Ok(())
     }
 
-    fn install_table(&mut self, _: &Nft) -> io::Result<()> {
+    fn install_table(&mut self, _: &Firewall) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 

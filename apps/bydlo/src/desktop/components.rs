@@ -4,12 +4,13 @@ use bydlo_runtime::components::{Id, Package, external_openvpn};
 use slint::{ModelRc, VecModel};
 
 /// Every catalog entry of this platform, in the order shown in Settings.
-const SHOWN: [(Id, &str); 6] = [
+const SHOWN: [(Id, &str); 7] = [
     (Id::SingBox, "sing-box"),
     (Id::Xray, "Xray"),
     (Id::AmneziaWg, "AmneziaWG"),
     (Id::OpenVpn, "OpenVPN"),
     (Id::Zapret2, "zapret2"),
+    (Id::Tpws, "tpws"),
     (Id::FlowsealZapret, "Flowseal zapret"),
 ];
 

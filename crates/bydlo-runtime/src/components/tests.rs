@@ -262,6 +262,25 @@ fn zapret2_installs_only_the_host_binaries_and_lua() {
 }
 
 #[test]
+fn tpws_installs_only_the_macos_program() {
+    let bytes = tar_gz(&[
+        ("zapret-v72.13/binaries/mac64/tpws", "mac"),
+        ("zapret-v72.13/binaries/mac64/mdig", "tool"),
+        ("zapret-v72.13/binaries/linux-arm64/tpws", "arm"),
+        ("zapret-v72.13/docs/LICENSE.txt", "MIT"),
+        ("zapret-v72.13/init.d/macos/zapret", "bad"),
+        ("zapret-v72.13/install_easy.sh", "bad"),
+    ]);
+    let p = package(Id::Tpws, "macos-aarch64", &bytes);
+    let dir = tempfile::tempdir().unwrap();
+    let binary = p.install(dir.path(), &bytes).unwrap();
+    assert_eq!(fs::read(binary.path()).unwrap(), b"mac");
+    let mut found = walk(&p.root(dir.path()).unwrap());
+    found.sort();
+    assert_eq!(found, ["LICENSE", "tpws"]);
+}
+
+#[test]
 fn flowseal_installs_strategy_data_without_programs() {
     let bytes = zip(&[
         ("zapret-discord-youtube-2.0.0/bin/winws2.exe", "bad"),
@@ -298,6 +317,7 @@ fn tool_catalog_matches_supported_platforms() {
             &["windows-x86_64", "linux-x86_64", "linux-aarch64"][..],
         ),
         (Id::FlowsealZapret, &["windows-x86_64"][..]),
+        (Id::Tpws, &["macos-aarch64"][..]),
         (
             Id::AmneziaWg,
             &[

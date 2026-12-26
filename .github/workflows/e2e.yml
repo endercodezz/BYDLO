@@ -350,6 +350,125 @@ jobs:
           sudo ip netns add bydlo-z
           sudo ip netns exec bydlo-z nft -f "$RUNNER_TEMP/zapret.nft"
 
+  # tpws through the helper with real PF rules (ADR-0019, #977). Only that web connections pass
+  # through it and that nothing remains afterwards, also after a crash of the helper. Whether a
+  # strategy gets past censorship is never checked. macOS only nightly or on a manual run.
+  tpws:
+    name: e2e tpws (macOS)
+    if: github.event_name == 'schedule' || inputs.macos
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain (rust-toolchain.toml)
+        run: rustup toolchain install && rustc --version
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Build the helper and the e2e binary
+        run: |
+          cargo build --locked -p bydlo-helper
+          bin=$(cargo test --locked -p bydlo-runtime --test e2e --no-run --message-format=json \
+            | jq -r 'select(.executable != null) | .executable')
+          echo "E2E_BIN=$bin" >> "$GITHUB_ENV"
+      - name: Install the helper with the pinned archive
+        run: |
+          set -euo pipefail
+          url=$(jq -r '.tpws.assets["macos-aarch64"].url' components/components.lock.json)
+          sha=$(jq -r '.tpws.assets["macos-aarch64"].sha256' components/components.lock.json)
+          archive="$RUNNER_TEMP/$(basename "$url")"
+          curl -fsSL --retry 3 -o "$archive" "$url"
+          echo "$sha  $archive" | shasum -a 256 -c -
+          dir="/Library/Application Support/BYDLO"
+          sudo install -d -o root -g wheel -m 0755 "$dir" "$dir/components"
+          sudo install -o root -g wheel -m 0755 target/debug/bydlo-helper "$dir/"
+          sudo install -o root -g wheel -m 0644 "$archive" "$dir/components/"
+          sudo "$dir/bydlo-helper" install --owner "$(id -u)"
+          for _ in $(seq 50); do [ -S /var/run/bydlo-helper.sock ] && break; sleep 0.2; done
+          test -S /var/run/bydlo-helper.sock
+      - name: Sessions, a crash and the removal
+        env:
+          BYDLO_E2E: "1"
+        run: |
+          set -euo pipefail
+          export BYDLO_DATA_DIR="$RUNNER_TEMP/bydlo-data"
+          signal="$RUNNER_TEMP/tpws-signal"
+          pf() { sudo pfctl "$@" 2>/dev/null; }
+          state() {
+            pf -s info | grep '^Status' | cut -d' ' -f2
+            pf -s nat; pf -s rules
+            pf -s References | grep -c pfctl || true
+          }
+          # The rules must be gone at once. PF keeps the table until the last connection that was
+          # made by a removed rule expires, so the table is checked at the end.
+          empty() {
+            [ -z "$(pf -a com.apple/bydlo -s nat)$(pf -a com.apple/bydlo -s rules)" ]
+          }
+          gone() {
+            empty || { echo "::error::rules are left"; pf -a com.apple/bydlo -s nat; pf -a com.apple/bydlo -s rules; exit 1; }
+            [ -z "$(pgrep -x tpws)" ] || { echo "::error::tpws still runs"; ps -axo pid,ppid,user,stat,command | grep '[t]pws'; exit 1; }
+          }
+          start() {
+            rm -f "$signal"
+            "$E2E_BIN" --tpws "$1" "$signal" &
+            client=$!
+            for _ in $(seq 200); do
+              [ -e "$signal" ] && return
+              kill -0 "$client" 2>/dev/null || break
+              sleep 0.2
+            done
+            echo "::error::$1 did not start"
+            sudo pfctl -s nat; sudo pfctl -s rules; sudo pfctl -s References
+            sudo ls -lR /private/var/db/bydlo-helper
+            exit 1
+          }
+          # The first site is on the list of tpws, the second is only passed through.
+          sites() {
+            curl -4 -sS --max-time 20 -o /dev/null https://www.youtube.com/generate_204
+            curl -4 -sS --max-time 20 -o /dev/null https://example.com/
+          }
+          state > "$RUNNER_TEMP/before"
+          cat "$RUNNER_TEMP/before"
+          sites
+          for strategy in tpws-split tpws-disorder tpws-tlsrec; do
+            start "$strategy"
+            pf -a com.apple/bydlo -s nat
+            pf -a com.apple/bydlo -s rules
+            sites
+            pf -s state > "$RUNNER_TEMP/connections"
+            grep -F -m 4 '127.0.0.1:988' "$RUNNER_TEMP/connections"
+            sudo curl -4 -sS --max-time 20 -o /dev/null https://example.com/
+            rm "$signal"
+            wait "$client"
+            gone
+            sites
+            state | diff -u "$RUNNER_TEMP/before" -
+            echo "ok    $strategy"
+          done
+          # launchd restarts a helper that was killed, and the new one removes the rules.
+          start tpws-split
+          sudo launchctl kill SIGKILL system/org.bydlo.helper
+          for _ in $(seq 150); do empty && break; sleep 0.2; done
+          wait "$client" && exit 1
+          gone
+          sites
+          state | diff -u "$RUNNER_TEMP/before" -
+          echo "ok    crash of the helper"
+          # Removing the service ends a running session as well.
+          sleep 2
+          start tpws-split
+          sudo "/Library/Application Support/BYDLO/bydlo-helper" uninstall
+          gone
+          sudo test ! -e /private/var/db/bydlo-helper/zapret.json
+          state | diff -u "$RUNNER_TEMP/before" -
+          echo "ok    removal of the service"
+          tables() { pf -a com.apple/bydlo -s Tables; }
+          for _ in $(seq 100); do [ -z "$(tables)" ] && break; sleep 3; done
+          if [ -n "$(tables)" ]; then
+            echo "::error::the table is left"; tables; pf -s state; exit 1
+          fi
+          echo "ok    the table is gone"
+
   # Settings → BYDLO Helper service of an AppImage (#690), with the real pkexec and systemd of
   # the disposable runner. The service only listens on its socket: no engine starts and the
   # runner's network is not changed.

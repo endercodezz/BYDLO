@@ -470,6 +470,10 @@ fn fields_and_lists_are_named(ui: &Desktop) {
     press(ui, "Дополнительно");
     press(ui, "Дополнительно");
     collect("tools", 8);
+    // tpws on macOS has no game filter.
+    ui.set_zap_tpws(true);
+    collect("tools with tpws", 7);
+    ui.set_zap_tpws(false);
     ui.set_page(2);
     press(ui, "Дополнительно");
     collect("settings", 7);
